@@ -1134,7 +1134,20 @@ Dart CI pins both the supported minimum, 3.13.0, and the selected stable version
 
 The Go generator and generated projects move together: database entry points use generic methods `DB.QueryRows[T]`, `DB.QueryRow[T]` and `DB.QueryScalar[T]`, retaining package-level call compatibility over one implementation. Existing `Query[T]`, create/update bases and DataLoader already share generic algorithms; model scanners, field selection and codecs remain schema-specialized. `NativeResolver` keeps concrete signatures because interface methods cannot declare independent type parameters.
 
-Go-based analysis tools must also be built with a compiler that understands the project's syntax. From this repository root, rebuild the pinned checker with `go install github.com/fzipp/gocyclo/cmd/gocyclo@v0.6.0` and inspect it with `go version -m "$(command -v gocyclo)"` after upgrading Go. The tracked pre-commit hook, `bash scripts/lint.sh`, and CI share [check-go.sh](../scripts/check-go.sh), checking `pkg/`, `cmd/`, `scripts/`, and `internal/`. Missing tools, parse failures, unexpected diagnostics, unformatted files, and complexity above 25 all fail the gate with diagnostics preserved. Nothing is automatically installed or skipped locally; reinstall the tracked hook if using an older copied version.
+#### Checking changes locally
+
+From the core checkout, run `./scripts/check` with Python 3.9+, the project Go toolchain and the tools for the affected packages. It compares staged, unstaged and untracked files with HEAD. No changes means no tests.
+
+| Command | When to use it |
+| --- | --- |
+| `./scripts/check --plan` | Inspect package reasons and commands before running them. |
+| `./scripts/check --run '^TestTransactionResultTypes$'` | Iterate on a matching Go test in affected packages. An empty or entirely skipped selection fails. |
+| `./scripts/check --base "$(git merge-base origin/main HEAD)"` | Include changes already committed on the branch. |
+| `./scripts/check --all` | Run full Go checks plus affected SDK checks. |
+
+A change to a Go test selects its package. Production changes also select reverse dependencies, test imports and known consumers of generated code. Unrecognized paths expand to full Go checks. Local SDK tests use the installed toolchains. CI and release checks still cover other platforms, performance and packaged consumers.
+
+The optional [pre-commit hook](../scripts/pre-commit) runs `./scripts/check --staged --static` against the index. It never rewrites a dependency file. Inspect an existing hook before replacing it. The hook, `bash scripts/lint.sh` and CI share [check-go.sh](../scripts/check-go.sh). Unformatted files, missing tools, parse errors and complexity above 25 fail the check. When upgrading Go, rebuild the checker with `go install github.com/fzipp/gocyclo/cmd/gocyclo@v0.6.0` and inspect it with `go version -m "$(command -v gocyclo)"`.
 
 For a standalone checkout, run `sh scripts/setup-modules.sh .` once to bind candidate modules locally; this is unnecessary when a complete parent workspace already exists. The script refuses to overwrite `go.work` and does not change release manifests. Since `go test ./pkg/...` excludes nested modules, local lint and CI check the CLI, PG, Redis, NATS, and S3 modules separately. Adapter integration tests still require their corresponding service configuration.
 

@@ -54,7 +54,7 @@ type qualityWorkflow struct {
 }
 
 func TestCIRequiresEncryptedColumnConversion(t *testing.T) {
-	job := readQualityWorkflow(t).Jobs["test"]
+	job := readQualityWorkflow(t).Jobs["go-coverage"]
 	const dsn = "postgres://postgres:postgres@127.0.0.1:5432/luxo_encrypt_convert?sslmode=disable"
 	if job.Env["LUXO_ENCRYPT_TEST_DATABASE_URL"] != dsn || job.Services["postgres"].Image == "" {
 		t.Fatal("conversion tests need the dedicated loopback database on the test job's PostgreSQL service")
@@ -81,7 +81,7 @@ func TestCIRequiresEncryptedColumnConversion(t *testing.T) {
 }
 
 func TestStorageCIRequiresRealS3(t *testing.T) {
-	job := readQualityWorkflow(t).Jobs["test"]
+	job := readQualityWorkflow(t).Jobs["go-coverage"]
 	for key, value := range map[string]string{
 		"STORAGE_ENDPOINT": "127.0.0.1:9000", "STORAGE_REGION": "us-east-1",
 		"STORAGE_ACCESS_KEY": "luxo-ci-storage", "STORAGE_SECRET_KEY": "luxo-ci-storage-secret",
@@ -124,7 +124,7 @@ func TestStorageCIRequiresRealS3(t *testing.T) {
 }
 
 func TestStorageCIBuildsPinnedOfficialSource(t *testing.T) {
-	job := readQualityWorkflow(t).Jobs["test"]
+	job := readQualityWorkflow(t).Jobs["go-coverage"]
 	checkout, build, start := -1, -1, -1
 	for i, step := range job.Steps {
 		switch step.Name {
@@ -154,7 +154,7 @@ func TestStorageCIBuildsPinnedOfficialSource(t *testing.T) {
 
 func TestStorageCIStartupPropagatesFailures(t *testing.T) {
 	var startup string
-	for _, step := range readQualityWorkflow(t).Jobs["test"].Steps {
+	for _, step := range readQualityWorkflow(t).Jobs["go-coverage"].Steps {
 		if step.Name == "Start MinIO and verify readiness" {
 			startup = step.Run
 		}
@@ -205,32 +205,41 @@ func readQualityWorkflowFile(t *testing.T, filename string) qualityWorkflow {
 	return workflow
 }
 
-func TestCodegenCoverageUsesSeparateTimeoutAndKeepsTheCombinedProfile(t *testing.T) {
-	var coverage, cli, generator string
-	for _, step := range readQualityWorkflow(t).Jobs["test"].Steps {
-		switch step.Name {
-		case "Run tests with coverage":
-			coverage = step.Run
-		case "Run CLI module tests":
-			if step.If != "" || step.ContinueOnError {
-				t.Fatal("CLI tests must run and block non-documentation changes on failure")
-			}
-			cli = step.Run
-		case "Run code generator tests with coverage":
-			generator = step.Run
+func TestCodegenCoverageRunsInParallelWithTheGoSuite(t *testing.T) {
+	workflow := readQualityWorkflow(t)
+	core, codegen, combined := workflow.Jobs["go-coverage"], workflow.Jobs["codegen-coverage"], workflow.Jobs["test"]
+	var dependencies []string
+	if err := combined.Needs.Decode(&dependencies); err != nil ||
+		!slices.Equal(dependencies, []string{"pr-test-scope", "go-coverage", "codegen-coverage"}) ||
+		combined.If != core.If || combined.ContinueOnError {
+		t.Fatalf("test must retain the Go scope and require both coverage jobs: %v (%v)", dependencies, err)
+	}
+	if core.Needs.Value != "pr-test-scope" || codegen.Needs.Value != "pr-test-scope" ||
+		core.If == "" || codegen.If != core.If || codegen.RunsOn != "ubuntu-latest" {
+		t.Fatal("both coverage jobs must be eligible to start in parallel")
+	}
+	for _, key := range []string{"DATABASE_HOST", "DATABASE_PORT", "DATABASE_USER", "DATABASE_PASSWORD",
+		"DATABASE_PREFIX", "DATABASE_SSL", "LUXO_TEST_DATABASE_URL", "NATS_URL"} {
+		if codegen.Env[key] == "" || codegen.Env[key] != core.Env[key] {
+			t.Errorf("codegen coverage lost the integration environment %s", key)
 		}
 	}
-	if coverage == "" || cli == "" || generator == "" {
-		t.Fatal("missing separate core, CLI, or generator test steps")
+	if postgres := codegen.Services["postgres"]; postgres.Image == "" || postgres.Options == "" || postgres != core.Services["postgres"] {
+		t.Fatal("codegen coverage requires the same healthy PostgreSQL service as core coverage")
 	}
+	start := performanceStep(t, "codegen-coverage", "Start NATS with JetStream and verify readiness")
+	if start != performanceStep(t, "go-coverage", "Start NATS with JetStream and verify readiness") ||
+		!strings.Contains(start, "-js -m 8222") || !strings.Contains(start, "/jsz") {
+		t.Fatal("codegen coverage requires the ready JetStream service")
+	}
+	coverage := performanceStep(t, "go-coverage", "Run tests with coverage")
+	cli := performanceStep(t, "go-coverage", "Run CLI module tests")
+	generator := performanceStep(t, "codegen-coverage", "Run code generator tests with coverage")
 	fixture := newQualityFixture(t)
-	fixture.write(t, "bin/tail", "#!/bin/sh\nexec /usr/bin/tail \"$@\"\n")
 	fixture.tool(t, "go", `
 case "$*" in
   "list ./pkg/codegen") printf '%s\n' example/pkg/codegen ;;
   "list ./pkg/... ./cmd/... ./scripts/... ./internal/...") printf '%s\n' example/pkg/codegen example/pkg/parser example/cmd/tool example/scripts example/internal/helper ;;
-  *-coverprofile=coverage.out*) printf 'mode: set\nparser.go:1.1,2.1 1 1\n' > coverage.out ;;
-  *-coverprofile=codegen-coverage.out*) printf 'mode: set\ncodegen.go:1.1,2.1 1 1\n' > codegen-coverage.out ;;
 esac`, false)
 	output, log, err := fixture.run(t, coverage+"\n"+cli+"\n"+generator)
 	if err != nil {
@@ -245,11 +254,88 @@ esac`, false)
 			t.Errorf("missing %q in:\n%s", want, log)
 		}
 	}
-	profile := readQualityFile(t, filepath.Join(string(fixture), "coverage.out"))
-	if profile != "mode: set\nparser.go:1.1,2.1 1 1\ncodegen.go:1.1,2.1 1 1\n" {
-		t.Errorf("combined profile lost coverage or duplicated its header:\n%s", profile)
+}
+
+func TestCICoverageRestoresOnlySuccessfulProducerArtifacts(t *testing.T) {
+	workflow := readQualityWorkflow(t)
+	for _, name := range []string{"go-coverage", "codegen-coverage"} {
+		job := workflow.Jobs[name]
+		artifactName := "${{ format('" + name + "-{0}', github.run_attempt) }}"
+		if job.Outputs["artifact"] != artifactName {
+			t.Fatalf("%s must report its own attempt's artifact", name)
+		}
+		found := false
+		for _, step := range job.Steps {
+			if strings.HasPrefix(step.Uses, "actions/upload-artifact@") {
+				found = step.If == "" && !step.ContinueOnError && step.With["name"] == artifactName &&
+					step.With["if-no-files-found"] == "error" && step.With["retention-days"] == "3"
+			}
+		}
+		if !found {
+			t.Fatalf("%s must upload its own profile only after success", name)
+		}
+	}
+	restore := performanceStep(t, "test", "Restore and combine coverage from both jobs")
+	for _, step := range workflow.Jobs["test"].Steps {
+		if step.Run != restore {
+			continue
+		}
+		for key, value := range map[string]string{
+			"CORE_RESULT": "needs.go-coverage.result", "CODEGEN_RESULT": "needs.codegen-coverage.result",
+			"CORE_ARTIFACT": "needs.go-coverage.outputs.artifact", "CODEGEN_ARTIFACT": "needs.codegen-coverage.outputs.artifact",
+		} {
+			if step.Env[key] != "${{ "+value+" }}" {
+				t.Errorf("coverage restore %s must come from the direct dependency", key)
+			}
+		}
+	}
+	for _, tc := range []struct{ name, override string }{
+		{"successful producer from first attempt", ""},
+		{"failed producer", "export CODEGEN_RESULT=failure"},
+		{"missing artifact output", "export CORE_ARTIFACT="},
+		{"wrong run", "export GITHUB_RUN_ID=41"},
+		{"missing adapter profile", "export FIXTURE=missing"},
+		{"empty codegen profile", "export FIXTURE=empty"},
+		{"wrong coverage mode", "export FIXTURE=mode"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newQualityFixture(t)
+			fixture.tool(t, "gh", fakeCoverageArtifactDownload, false)
+			output, log, err := fixture.run(t, `
+export PATH="$PATH:/usr/bin:/bin" RUNNER_TEMP="$PWD" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=2
+export CORE_RESULT=success CODEGEN_RESULT=success CORE_ARTIFACT=go-coverage-1 CODEGEN_ARTIFACT=codegen-coverage-2
+`+tc.override+"\n"+restore)
+			if (err == nil) != (tc.override == "") {
+				t.Fatalf("coverage restore = %v\n%s\n%s", err, output, log)
+			}
+			if err == nil {
+				profile := readQualityFile(t, filepath.Join(string(fixture), "coverage.out"))
+				if profile != "mode: set\nparser.go:1.1,2.1 1 1\ncodegen.go:1.1,2.1 1 1\n" {
+					t.Errorf("combined profile lost coverage or duplicated its header:\n%s", profile)
+				}
+			}
+		})
 	}
 }
+
+const fakeCoverageArtifactDownload = `
+[ "$1 $2 $3 $4 $6" = 'run download 42 --name --dir' ] || exit 9
+mkdir -p "$7/.tmp"
+case "$5" in
+  go-coverage-1)
+    printf 'mode: set\nparser.go:1.1,2.1 1 1\n' > "$7/coverage.out"
+    for file in .tmp/decimal-386-coverage.out s3-coverage.out redis-coverage.out nats-coverage.out pg-coverage.out; do
+      printf 'mode: set\nfixture.go:1.1,2.1 1 1\n' > "$7/$file"
+    done
+    if [ "$FIXTURE" = missing ]; then rm "$7/pg-coverage.out"; fi ;;
+  codegen-coverage-2)
+    case "$FIXTURE" in
+      empty) printf 'mode: set\n' ;;
+      mode) printf 'mode: count\ncodegen.go:1.1,2.1 1 1\n' ;;
+      *) printf 'mode: set\ncodegen.go:1.1,2.1 1 1\n' ;;
+    esac > "$7/codegen-coverage.out" ;;
+  *) exit 9 ;;
+esac`
 
 func TestCompilerRaceCIIncludesGeneratedChildren(t *testing.T) {
 	job := readQualityWorkflow(t).Jobs["race"]
@@ -295,7 +381,7 @@ func TestCompilerRaceCIIncludesGeneratedChildren(t *testing.T) {
 func qualityEntries(t *testing.T) []qualityEntry {
 	t.Helper()
 	entries := []qualityEntry{
-		{"pre-commit", readQualityFile(t, "pre-commit")},
+		{"pre-commit", "set -- --all\n" + readQualityFile(t, "pre-commit")},
 		{"lint", readQualityFile(t, "lint.sh")},
 	}
 	workflow := readQualityWorkflow(t)
@@ -381,7 +467,7 @@ func TestCIExecutesSharedInteropFixtureSuiteOnce(t *testing.T) {
 				continue
 			}
 			found++
-			if jobName != "test" || step.If != "" || step.ContinueOnError ||
+			if jobName != "go-coverage" || step.If != "" || step.ContinueOnError ||
 				step.Run != "go test ./tests/sdk-interop -count=1" {
 				t.Errorf("shared Go fixture suite must run as a required Linux check, got %s: %s", jobName, step.Run)
 			}
@@ -406,9 +492,11 @@ func TestCIIndependentModulesHaveOneVetStep(t *testing.T) {
 			t.Errorf("required lint vet does not include %s", module)
 		}
 	}
-	for _, step := range workflow.Jobs["test"].Steps {
-		if strings.Contains(step.Run, "go vet ") {
-			t.Errorf("test job repeats the dedicated lint vet: %s", step.Name)
+	for _, job := range []string{"go-coverage", "codegen-coverage", "test"} {
+		for _, step := range workflow.Jobs[job].Steps {
+			if strings.Contains(step.Run, "go vet ") {
+				t.Errorf("%s job repeats the dedicated lint vet: %s", job, step.Name)
+			}
 		}
 	}
 }
@@ -700,14 +788,14 @@ esac
 			if entry.name == "lint" {
 				for _, command := range []string{
 					"go list ./pkg/... ./cmd/... ./scripts/... ./internal/...\n",
-					"go test example.com/luxo/pkg/lexer example.com/luxo/cmd/luxo-lsp example.com/luxo/scripts example.com/luxo/internal/sqllex -cover -timeout=180s\n",
-					"go test example.com/luxo/pkg/codegen -cover -timeout=75m\n",
+					"go test example.com/luxo/pkg/lexer example.com/luxo/cmd/luxo-lsp example.com/luxo/scripts example.com/luxo/internal/sqllex -cover -timeout=180s -count=1\n",
+					"go test example.com/luxo/pkg/codegen -cover -timeout=75m -count=1\n",
 				} {
 					if strings.Count(log, command) != 1 {
 						t.Errorf("expected exactly one %q, got:\n%s", command, log)
 					}
 				}
-				if !strings.Contains(log, "go test ./cmd/luxo/... -timeout=5m\n") {
+				if !strings.Contains(log, "go test ./cmd/luxo/... -timeout=5m -count=1\n") {
 					t.Errorf("lint must allow five minutes for the CLI test suite:\n%s", log)
 				}
 				for _, module := range []string{"cmd/luxo", "pkg/lux/pg", "pkg/lux/nats", "pkg/lux/cache/redis", "pkg/lux/storage/s3"} {
@@ -720,10 +808,16 @@ esac
 	}
 }
 
+func TestLocalChangeChecks(t *testing.T) {
+	if output, err := exec.Command("python3", "-B", "-m", "unittest", "check_test", "changed_go_test", "changed_sdk_test").CombinedOutput(); err != nil {
+		t.Fatalf("local checks: %v\n%s", err, output)
+	}
+}
+
 func TestCIGoCommandsIncludeInternalPackages(t *testing.T) {
 	workflow := readQualityWorkflow(t)
 	for _, test := range []struct{ job, step, command string }{
-		{"test", "Run tests with coverage", "go list ./pkg/... ./cmd/... ./scripts/... ./internal/..."},
+		{"go-coverage", "Run tests with coverage", "go list ./pkg/... ./cmd/... ./scripts/... ./internal/..."},
 		{"lint", "Vet", "go vet ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/..."},
 		{"lint", "Build", "go build ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/..."},
 	} {

@@ -120,6 +120,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 2
           persist-credentials: false
 
       - uses: actions/setup-go@v7
@@ -128,22 +129,21 @@ jobs:
 
       - name: Check documentation release coordinates and Quick Start
         if: needs.pr-test-scope.outputs.kind == 'docs-only'
-        run: GOWORK=off go test ./scripts -run '^(TestGoModuleReleaseTagsDocumented|TestQuickStartPreparesPostgresBeforeRunning|TestSwiftCICheckoutIsDocumented|TestSDKInstallationExamplesMatchCandidate)$' -count=1
+        run: ./scripts/check --base HEAD^1
 
       - name: Check benchmark tooling and layout
         if: needs.pr-test-scope.outputs.kind == 'benchmark-only'
         run: GOWORK=off go test ./scripts/... ./internal/benchlayout -count=1
 
-  test:
+  go-coverage:
     needs: pr-test-scope
-    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.go != 'skip') }}
+    if: &run_go_tests ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.go != 'skip') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    permissions:
-      contents: read
-      id-token: write
+    outputs:
+      artifact: &go_coverage_artifact ${{ format('go-coverage-{0}', github.run_attempt) }}
 
-    services:
+    services: &coverage_postgres
       postgres:
         image: postgres:17-alpine
         env:
@@ -176,15 +176,18 @@ jobs:
       STORAGE_USE_SSL: "false"
 
     steps:
-      - uses: actions/checkout@v7
+      - &coverage_checkout
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - uses: actions/setup-go@v7
+      - &coverage_setup_go
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
-      - name: Start NATS with JetStream and verify readiness
+      - &coverage_start_nats
+        name: Start NATS with JetStream and verify readiness
         run: |
           set -euo pipefail
           docker run --detach --name luxo-ci-nats \
@@ -229,7 +232,8 @@ jobs:
             --retry-delay 1 --connect-timeout 2 --max-time 5 \
             "http://$STORAGE_ENDPOINT/minio/health/ready"
 
-      - name: Configure local module graph
+      - &coverage_setup_modules
+        name: Configure local module graph
         uses: ./.github/actions/setup-modules
 
       - name: Run tests with coverage
@@ -259,21 +263,126 @@ jobs:
       - name: Check generated Go interoperability fixture
         run: go test ./tests/sdk-interop -count=1
 
-      - name: Run code generator tests with coverage
-        run: |
-          set -euo pipefail
-          go test ./pkg/codegen -v -coverprofile=codegen-coverage.out -timeout=75m -count=1
-          IFS= read -r coverage_mode < coverage.out
-          IFS= read -r codegen_mode < codegen-coverage.out
-          test "$coverage_mode" = "$codegen_mode"
-          tail -n +2 codegen-coverage.out >> coverage.out
-
       - name: Verify independent adapters against this core revision
         run: |
           go test -race ./pkg/lux/storage/s3/... -coverprofile=s3-coverage.out -count=1 -timeout=120s
           go test -race ./pkg/lux/cache/redis/... -coverprofile=redis-coverage.out -count=1 -timeout=120s
           go test -race ./pkg/lux/nats/... -coverprofile=nats-coverage.out -count=1 -timeout=120s
           go test -race ./pkg/lux/pg/... -coverprofile=pg-coverage.out -count=1 -timeout=15m
+
+      - name: Save Go coverage inputs
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: *go_coverage_artifact
+          retention-days: 3
+          path: &final_coverage_profiles |
+            coverage.out
+            .tmp/decimal-386-coverage.out
+            s3-coverage.out
+            redis-coverage.out
+            nats-coverage.out
+            pg-coverage.out
+          include-hidden-files: true
+          if-no-files-found: error
+
+      - name: Stop MinIO test container
+        if: always()
+        run: |
+          docker logs luxo-ci-minio || true
+          docker rm --force luxo-ci-minio || true
+
+      - &coverage_stop_nats
+        name: Stop NATS test container
+        if: always()
+        run: |
+          docker logs luxo-ci-nats || true
+          docker rm --force luxo-ci-nats || true
+
+  codegen-coverage:
+    needs: pr-test-scope
+    if: *run_go_tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    outputs:
+      artifact: &codegen_coverage_artifact ${{ format('codegen-coverage-{0}', github.run_attempt) }}
+    services: *coverage_postgres
+    env:
+      DATABASE_HOST: localhost
+      DATABASE_PORT: 5432
+      DATABASE_USER: postgres
+      DATABASE_PASSWORD: postgres
+      DATABASE_PREFIX: luxo_test
+      DATABASE_SSL: disable
+      LUXO_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/luxo_test?sslmode=disable
+      NATS_URL: nats://127.0.0.1:4222
+    steps:
+      - *coverage_checkout
+      - *coverage_setup_go
+      - *coverage_start_nats
+      - *coverage_setup_modules
+
+      - name: Run code generator tests with coverage
+        run: go test ./pkg/codegen -v -coverprofile=codegen-coverage.out -timeout=75m -count=1
+
+      - name: Save code generator coverage input
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: *codegen_coverage_artifact
+          retention-days: 3
+          path: codegen-coverage.out
+          if-no-files-found: error
+
+      - *coverage_stop_nats
+
+  test:
+    needs: [pr-test-scope, go-coverage, codegen-coverage]
+    if: *run_go_tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - *coverage_checkout
+
+      - name: Restore and combine coverage from both jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CORE_RESULT: ${{ needs.go-coverage.result }}
+          CODEGEN_RESULT: ${{ needs.codegen-coverage.result }}
+          CORE_ARTIFACT: ${{ needs.go-coverage.outputs.artifact }}
+          CODEGEN_ARTIFACT: ${{ needs.codegen-coverage.outputs.artifact }}
+        run: |
+          set -euo pipefail
+          test "$CORE_RESULT" = success && test "$CODEGEN_RESULT" = success || exit 1
+          # A retry may reuse either successful producer from an earlier attempt of this run.
+          [[ "$CORE_ARTIFACT" =~ ^go-coverage-[1-9][0-9]*$ && "$CODEGEN_ARTIFACT" =~ ^codegen-coverage-[1-9][0-9]*$ ]]
+          profiles=$(mktemp -d "$RUNNER_TEMP/coverage.XXXXXXXX")
+          gh run download "$GITHUB_RUN_ID" --name "$CORE_ARTIFACT" --dir "$profiles/core"
+          gh run download "$GITHUB_RUN_ID" --name "$CODEGEN_ARTIFACT" --dir "$profiles/codegen"
+          validate_profile() {
+            local mode block
+            test -f "$1" && test ! -L "$1" || return 1
+            {
+              IFS= read -r mode
+              IFS= read -r block
+            } < "$1"
+            [[ "$mode" =~ ^mode:\ (atomic|count|set)$ && -n "$block" ]]
+          }
+          mkdir -p .tmp
+          for profile in coverage.out .tmp/decimal-386-coverage.out {s3,redis,nats,pg}-coverage.out; do
+            validate_profile "$profiles/core/$profile"
+            cp "$profiles/core/$profile" "$profile"
+          done
+          codegen_profile="$profiles/codegen/codegen-coverage.out"
+          validate_profile "$codegen_profile"
+          test "$(head -n 1 coverage.out)" = "$(head -n 1 "$codegen_profile")"
+          tail -n +2 "$codegen_profile" >> coverage.out
+
+      - *coverage_setup_go
+      - *coverage_setup_modules
 
       - name: Coverage summary
         run: |
@@ -313,29 +422,11 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: coverage-${{ github.event.number }}-${{ github.sha }}
-          path: |
-            coverage.out
-            .tmp/decimal-386-coverage.out
-            s3-coverage.out
-            redis-coverage.out
-            nats-coverage.out
-            pg-coverage.out
+          path: *final_coverage_profiles
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 3
           overwrite: true
-
-      - name: Stop MinIO test container
-        if: always()
-        run: |
-          docker logs luxo-ci-minio || true
-          docker rm --force luxo-ci-minio || true
-
-      - name: Stop NATS test container
-        if: always()
-        run: |
-          docker logs luxo-ci-nats || true
-          docker rm --force luxo-ci-nats || true
 
   main-coverage:
     needs: pr-test-scope

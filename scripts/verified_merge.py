@@ -11,7 +11,8 @@ SHA = re.compile("[0-9a-f]{40}")
 def full_checks_passed(jobs):
     names = {job["name"] for job in jobs if job["conclusion"] == "success"}
     expected = {
-        "pr-test-scope", "test", "lint", "fuzz", "runtime-race", "external-go-consumer",
+        "pr-test-scope", "test", "go-coverage", "codegen-coverage",
+        "lint", "fuzz", "runtime-race", "external-go-consumer",
         "performance-scope", "performance", "sdk-kotlin",
         "sdk-ts (client)", "sdk-ts (react)", "sdk-ts (vite-plugin)",
         "race (0)", "race (1)", "race (2)", "race (3)",

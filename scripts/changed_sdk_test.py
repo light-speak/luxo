@@ -1,0 +1,173 @@
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+from changed_sdk import dart_test_command, sdk_checks, sdk_notes
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CLIENT = "packages/client"
+REACT = "packages/react"
+VITE = "packages/vite-plugin"
+DART = "packages/dart"
+DART_TEST = ("python3", "-B", "../../scripts/changed_sdk.py")
+KOTLIN = "packages/kotlin"
+VSCODE = "editors/vscode"
+
+
+def pnpm_checks(directory):
+    return [(directory, ["pnpm", action]) for action in ("test", "build", "typecheck")]
+
+
+class ChangedSDKTest(unittest.TestCase):
+    def test_unrelated_paths_do_not_run_sdks(self):
+        self.assertEqual(sdk_checks([]), [])
+        self.assertEqual(sdk_checks([
+            "docs/reference.md", "pkg/lux/router.go", "go.mod",
+            "packages/react-extra/src/index.ts", "benchmark/compare/sdk/dart/pubspec.yaml",
+        ]), [])
+
+    def test_react_uses_compiled_client_and_only_checks_react(self):
+        self.assertEqual(
+            sdk_checks([f"{REACT}/src/use-query.ts", f"{REACT}/pnpm-lock.yaml"]),
+            [(CLIENT, ["pnpm", "build"])] + pnpm_checks(REACT),
+        )
+
+    def test_vite_is_a_dependency_of_the_react_consumer_test(self):
+        self.assertEqual(
+            sdk_checks([f"{VITE}/pnpm-workspace.yaml"]),
+            [(CLIENT, ["pnpm", "build"])] + pnpm_checks(VITE) + pnpm_checks(REACT),
+        )
+
+    def test_client_changes_check_both_consumers(self):
+        expected = pnpm_checks(CLIENT) + pnpm_checks(VITE) + pnpm_checks(REACT)
+        for path in ("src/index.ts", "package.json", "pnpm-lock.yaml"):
+            with self.subTest(path=path):
+                self.assertEqual(sdk_checks([f"{CLIENT}/{path}"]), expected)
+
+    def test_shared_node_configuration_includes_all_node_consumers(self):
+        expected = pnpm_checks(CLIENT) + pnpm_checks(VITE) + pnpm_checks(REACT)
+        expected += [(VSCODE, ["npm", "test"])]
+        for path in (".node-version", "pnpm-workspace.yaml", ".npmrc"):
+            with self.subTest(path=path):
+                self.assertEqual(sdk_checks([path]), expected)
+
+    def test_dart_runs_the_full_local_vm_suite(self):
+        expected = [
+            (DART, ["dart", "analyze", "--fatal-infos", "--packages=.dart_tool/package_config.json"]),
+            (DART, ["python3", "-B", "../../scripts/changed_sdk.py", "-p", "vm", "-j", "1", "test"]),
+        ]
+        for path in ("pubspec.yaml", "lib/src/transport.dart", "test/http2_integration_test.dart"):
+            with self.subTest(path=path):
+                self.assertEqual(sdk_checks([f"{DART}/{path}"]), expected)
+
+    def test_cross_language_inputs_select_their_consumers(self):
+        for fixture in ("sealed-generation-shapes", "sealed-model", "closed-generics"):
+            checks = sdk_checks([f"{VITE}/src/fixtures/{fixture}.json"])
+            self.assertIn((DART, [*DART_TEST, "-p", "vm", "-j", "1", "test/codegen_test.dart"]), checks)
+        inputs = ["tests/sdk-interop/main.go"]
+        checks = sdk_checks(inputs)
+        self.assertIn((VITE, ["pnpm", "test", "src/go-consumer.test.ts"]), checks)
+        self.assertIn((DART, [*DART_TEST, "-p", "vm", "-j", "1", "test/go_interop_test.dart"]), checks)
+        self.assertFalse(any(directory == REACT for directory, _ in checks))
+        both = sdk_checks(inputs + [f"{VITE}/src/codegen.ts", f"{DART}/lib/client.dart"])
+        self.assertEqual(sum(directory == DART and "-p" in cmd for directory, cmd in both), 1)
+        self.assertEqual(sum(directory == VITE and "test" in cmd for directory, cmd in both), 1)
+
+    def test_dart_web_selects_headless_node_and_no_browser(self):
+        for path in ("lib/src/socket.dart", "lib/src/int64_web.dart", "test/socket_web_test.dart"):
+            with self.subTest(path=path):
+                checks = sdk_checks([f"{DART}/{path}"])
+                self.assertEqual([directory for directory, _ in checks], [DART, DART, DART])
+                argv = checks[2][1]
+                self.assertEqual(argv[3:9], ["-p", "node", "-c", "dart2js", "-j", "1"])
+                self.assertIn("test/socket_web_test.dart", argv)
+                self.assertIn("test/int64_test.dart", argv)
+                for test in argv[9:]:
+                    self.assertTrue((ROOT / DART / test).is_file(), test)
+
+    def test_dart_runs_the_local_test_executable_without_pub(self):
+        config = ROOT / DART / ".dart_tool/package_config.json"
+        for root_uri, executable in (
+            ("../cached%20dart%20test", config.parent.parent / "cached dart test/bin/test.dart"),
+            (ROOT.as_uri(), ROOT / "bin/test.dart"),
+        ):
+            with self.subTest(root_uri=root_uri):
+                packages = {"packages": [{"name": "test", "rootUri": root_uri}]}
+                with patch.object(Path, "read_text", return_value=json.dumps(packages)), \
+                        patch.object(Path, "is_file", return_value=True) as is_file:
+                    argv = dart_test_command(config, ["test/generated_request_test.dart"])
+                is_file.assert_called_once_with()
+                self.assertEqual(argv, [
+                    "dart", "--disable-dart-dev", f"--packages={config}",
+                    str(executable), "test/generated_request_test.dart",
+                ])
+
+    def test_missing_or_non_file_dart_dependencies_fail_before_running(self):
+        config = ROOT / DART / ".dart_tool/package_config.json"
+        with patch.object(Path, "read_text", side_effect=FileNotFoundError(config)):
+            with self.assertRaises(FileNotFoundError):
+                dart_test_command(config, [])
+        for packages in ([], [{"name": "test", "rootUri": "https://pub.dev/test"}]):
+            with self.subTest(packages=packages):
+                with patch.object(Path, "read_text", return_value=json.dumps({"packages": packages})):
+                    with self.assertRaises(ValueError):
+                        dart_test_command(config, [])
+
+    def test_kotlin_uses_installed_gradle_and_offline_checks(self):
+        checks = sdk_checks([f"{KOTLIN}/gradle/libs.versions.toml"])
+        self.assertEqual(checks, sdk_checks(["VERSION"]))
+        self.assertEqual([directory for directory, _ in checks], [KOTLIN])
+        argv = checks[0][1]
+        self.assertEqual(argv[0], "gradle")
+        self.assertIn("--offline", argv)
+        self.assertIn(":test", argv)
+        self.assertIn(":gradle-plugin:test", argv)
+        self.assertEqual(argv[argv.index(":test"):], [
+            ":test", ":gradle-plugin:test",
+            "--tests", "*LuxoGradlePluginTest", "--tests", "*SelectionCompilationTest",
+        ])
+        self.assertNotIn("build", argv)
+
+    def test_kotlin_gradle_environment_tests_report_the_ci_boundary(self):
+        for path in (
+            "VERSION", "pkg/lux/codec/testdata/protocol-v1.json",
+            f"{KOTLIN}/build.gradle.kts", f"{KOTLIN}/gradle/wrapper/gradle-wrapper.properties",
+            f"{KOTLIN}/gradle-plugin/src/test/kotlin/com/luxo/gradle/BuildEnvironmentTest.kt",
+        ):
+            with self.subTest(path=path):
+                notes = sdk_notes([path])
+                self.assertEqual(len(notes), 1)
+                self.assertIn("BuildEnvironmentTest", notes[0])
+                self.assertIn("CI", notes[0])
+        self.assertEqual(sdk_notes([f"{KOTLIN}/src/main/kotlin/com/luxo/client/Codec.kt"]), [])
+
+    def test_vscode_uses_node_tests_without_building_a_binary(self):
+        check = [(VSCODE, ["npm", "test"])]
+        for path in (f"{VSCODE}/extension.js", "pkg/lsp/server.go", "cmd/luxo-lsp/main.go"):
+            with self.subTest(path=path):
+                self.assertEqual(sdk_checks([path]), check)
+
+    def test_protocol_corpus_reaches_its_sdk_consumers(self):
+        for corpus in ("protocol-v1.json", "sealed-v1.json"):
+            checks = sdk_checks(["pkg/lux/codec/testdata/" + corpus])
+            self.assertEqual({directory for directory, _ in checks}, {CLIENT, VITE, DART, KOTLIN})
+
+    def test_mixed_paths_are_stable_and_existing_commands_are_unique(self):
+        paths = [
+            f"{CLIENT}/package.json", f"{VITE}/pnpm-lock.yaml", f"{REACT}/src/provider.ts",
+            f"{DART}/lib/luxo_client.dart", f"{KOTLIN}/build.gradle.kts", f"{VSCODE}/extension.js",
+        ]
+        checks = sdk_checks(paths)
+        self.assertEqual(checks, sdk_checks(list(reversed(paths)) + paths))
+        self.assertEqual(len(checks), len({(cwd, tuple(argv)) for cwd, argv in checks}))
+        for directory, argv in checks:
+            self.assertTrue((ROOT / directory).is_dir())
+            if argv[0] in ("npm", "pnpm"):
+                scripts = json.loads((ROOT / directory / "package.json").read_text())["scripts"]
+                self.assertIn(argv[1], scripts)
+
+
+if __name__ == "__main__":
+    unittest.main()

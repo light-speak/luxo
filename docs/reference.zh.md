@@ -1036,7 +1036,20 @@ Dart CI 在[工作流](../.github/workflows/test.yml)中分别锁定最低支持
 
 Go 生成器与生成项目一起升级：数据库查询入口采用 `DB.QueryRows[T]`、`DB.QueryRow[T]`、`DB.QueryScalar[T]` 泛型方法，并保留已有包级调用兼容性，共用唯一实现。现有 `Query[T]`、创建/更新基类和 DataLoader 已复用泛型算法；模型 scanner、字段选择与编解码仍按 Schema 专门生成。`NativeResolver` 保留具体签名，不能改成声明独立类型参数的接口方法。
 
-Go 分析工具本身也必须用理解项目语法的编译器构建。升级 Go 后，在本仓库根目录运行 `go install github.com/fzipp/gocyclo/cmd/gocyclo@v0.6.0` 重编固定版本，再用 `go version -m "$(command -v gocyclo)"` 查看构建工具链。仓库内的提交钩子、`bash scripts/lint.sh` 和 CI 共用 [check-go.sh](../scripts/check-go.sh)，检查 `pkg/`、`cmd/`、`scripts/`、`internal/`；工具缺失、解析失败、异常诊断、未格式化和复杂度超过 25 都会阻断，保留错误详情。本地不自动安装、不跳过；若已复制旧版提交钩子，需要重新安装仓库中的钩子。
+#### 本地按改动检查
+
+在核心仓库根目录运行 `./scripts/check`。需要 Python 3.9+、项目要求的 Go 和受影响包的工具。默认比较 HEAD 与暂存、未暂存和未跟踪文件。没有改动时不跑测试。
+
+| 命令 | 适用场景 |
+| --- | --- |
+| `./scripts/check --plan` | 先看选了哪些包、原因和准备执行的命令 |
+| `./scripts/check --run '^TestTransactionResultTypes$'` | 调试受影响包中的指定 Go 用例。没有匹配或全部跳过会失败 |
+| `./scripts/check --base "$(git merge-base origin/main HEAD)"` | 检查整个分支，包含已提交的改动 |
+| `./scripts/check --all` | 完整检查 Go 并验证受影响的 SDK |
+
+只改 Go 测试时选本包。改生产代码会追踪反向依赖、测试导入以及已知的生成代码使用方。无法确定范围时扩大到完整 Go 检查。本地 SDK 测试使用已有工具链，其他平台、性能和正式包消费仍由 CI 与发行验收覆盖。
+
+可选的[提交钩子](../scripts/pre-commit)运行 `./scripts/check --staged --static`，只查暂存区，不改写依赖文件。已有钩子请先核对再替换。钩子、`bash scripts/lint.sh` 和 CI 共用 [check-go.sh](../scripts/check-go.sh)。格式错误、工具缺失、解析失败和复杂度超过 25 都会阻断。升级 Go 后执行 `go install github.com/fzipp/gocyclo/cmd/gocyclo@v0.6.0` 重编检查器，用 `go version -m "$(command -v gocyclo)"` 查看构建工具链。
 
 独立克隆本仓库后，先执行一次 `sh scripts/setup-modules.sh .`，建立候选模块的本地工作区；已有完整父工作区时无需重复创建。此脚本拒绝覆盖现有 `go.work`，不修改发行模块清单。`go test ./pkg/...` 不会进入嵌套模块，因此本地 lint 与 CI 会另外检查 CLI、PG、Redis、NATS 和 S3；适配器集成测试仍需对应服务配置。
 

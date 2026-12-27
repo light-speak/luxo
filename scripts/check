@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+"""Run checks for worktree changes, or static checks for the exact index."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+
+ROOT = Path(__file__).resolve().parents[1]
+MODULES = (".", "cmd/luxo", "pkg/lux/pg", "pkg/lux/nats", "pkg/lux/cache/redis", "pkg/lux/storage/s3")
+GO_DIRS = ("pkg", "cmd", "internal", "scripts", "tests/sdk-interop")
+EDITOR_EXAMPLE = "editors/vscode/examples/demo.luxo"
+EDITOR_CACHE = "editors/vscode/examples/luxo.cache.json"
+EXAMPLES = (
+    ({"README.md", "README_CN.md"}, "pkg/semantic", "TestREADMEStreamExamples"),
+    ({"docs/reference.md", "docs/reference.zh.md"}, "cmd/luxo", "TestReferenceAPIsCheckGenerateAndBuild"),
+    ({EDITOR_EXAMPLE, EDITOR_CACHE}, "cmd/luxo", "TestEditorDemo.*"),
+    ({EDITOR_EXAMPLE}, "pkg/ast", "TestCloneFilesRealParserCorpora"),
+    ({EDITOR_EXAMPLE}, "pkg/parser", "TestCompilerCorporaParseIndependently"),
+    ({EDITOR_CACHE}, "pkg/cachepolicy", "TestEditorDemoCacheCatalog"),
+)
+DOC_TESTS = ("^(TestGoModuleReleaseTagsDocumented|TestQuickStartPreparesPostgresBeforeRunning|"
+             "TestSwiftCICheckoutIsDocumented|TestSDKInstallationExamplesMatchCandidate|"
+             "TestSDKCandidateVersions|TestNPMPackagesIncludeNotice|TestKotlinCandidateVersionBindings)$")
+LOCAL_TOOLS = {".github/workflows/test.yml"} | {"scripts/" + file for file in (
+    "check", "pre-commit", "check-go.sh", "lint.sh", "changed_go.py", "changed_sdk.py",
+    "changed_go_test.py", "changed_sdk_test.py", "check_test.py",
+    "verified_merge.py", "verified_merge_test.py", "classify-ci-scope.sh",
+    "test-codegen-shard.sh", "verify-swift-native.sh",
+)}
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args])
+
+
+def paths(*args):
+    return {os.fsdecode(name) for name in git(*args, "-z").split(b"\0") if name}
+
+
+def changes(args, scratch):
+    diff = ("diff", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", "--name-only")
+    others = paths("ls-files", "--others", "--exclude-standard")
+    if args.staged:
+        changed = paths(*diff, "--cached")
+        if changed and (others or paths(*diff)):
+            # A partial commit can have different code, imports and checks on disk.
+            source = scratch / "index"
+            git("checkout-index", "--all", f"--prefix={source}/")
+            os.chdir(source)
+        return changed
+    if args.base:
+        base = git("rev-parse", "--verify", "--end-of-options", args.base + "^{tree}").decode().strip()
+    elif subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD"], stdout=subprocess.DEVNULL).returncode:
+        return others | paths("ls-files", "--cached") | paths(*diff)
+    else:
+        base = "HEAD"
+    return others | paths(*diff, base)
+
+
+def workspace(scratch):
+    work = scratch / "go.work"
+    patterns = ["./..."] + ["./" + name + "/..." for name in MODULES[1:] if (Path(name) / "go.mod").is_file()]
+    if work.is_file():
+        os.environ["GOWORK"] = str(work)
+        return patterns
+    modules = [Path(name).resolve() for name in MODULES if (Path(name) / "go.mod").is_file()]
+    if not modules or modules[0] != Path.cwd():
+        raise ValueError("missing root go.mod")
+    os.environ["GOWORK"] = "off"
+    subprocess.run(["go", "work", "init", *modules], cwd=scratch, check=True)
+    os.environ["GOWORK"] = str(work)
+    # A split module's versioned requirements still need a local replacement
+    # when the release candidate does not exist on the public Go proxy.
+    if Path("VERSION").is_file():
+        version = Path("VERSION").read_text().strip()
+        paths = [(Path("github.com/light-speak/luxo") / m.relative_to(Path.cwd())).as_posix() for m in modules]
+        bindings = [f"-replace={path}@v{version}={m}" for path, m in zip(paths, modules)]
+        subprocess.run(["go", "work", "edit", *bindings], cwd=scratch, check=True)
+    return patterns
+
+
+def package_graph(patterns):
+    fields = "ImportPath,Dir,Imports,TestImports,XTestImports,IgnoredGoFiles"
+    raw = subprocess.check_output(["go", "list", "-mod=readonly", "-json=" + fields, *patterns]).decode()
+    decoder = json.JSONDecoder()
+    dirs, imports, ignored = {}, {}, set()
+    offset = 0
+    while offset < len(raw):
+        if raw[offset].isspace():
+            offset += 1
+            continue
+        pkg, offset = decoder.raw_decode(raw, offset)
+        directory = Path(pkg["Dir"]).relative_to(Path.cwd()).as_posix()
+        dirs[pkg["ImportPath"]] = directory
+        imports[directory] = (pkg.get("Imports", []), pkg.get("TestImports", []) + pkg.get("XTestImports", []))
+        ignored.update(directory + "/" + file for file in pkg.get("IgnoredGoFiles", []))
+    return {d: tuple([dirs[i] for i in group if i in dirs] for group in edges)
+            for d, edges in imports.items()}, ignored
+
+
+def schedule(args, directory, command, **extra):
+    display = [f"{key}={value}" for key, value in extra.items()] + command
+    print(f"  [{directory}] {shlex.join(display)}", flush=True)
+    if not args.plan:
+        subprocess.run(command, cwd=directory, check=True, env={**os.environ, **extra})
+
+
+def focused_tests(args, packages):
+    cmd = ["go", "test", "-json", "-count=1", "-timeout=75m", "-run", args.run, *packages]
+    print("  Focused tests only:", shlex.join(cmd), flush=True)
+    if args.plan:
+        return
+    passed = False
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True) as process:
+        for line in process.stdout:
+            event = json.loads(line)
+            if event.get("Test") and "/" not in event["Test"] and event.get("Action") == "pass":
+                passed = True
+            if event.get("Output"):
+                print(event["Output"], end="")
+        if process.wait():
+            raise subprocess.CalledProcessError(process.returncode, cmd)
+    if not passed:
+        raise ValueError("No matching Go tests completed")
+
+
+def uses_benchmark_fixture(changed):
+    names = {Path(path).name.encode() for path in changed if path.endswith("_test.go")}
+    if not names:
+        return False
+    for file in Path("scripts/benchrun").glob("*.go"):
+        data = file.read_bytes()
+        if any(name in data for name in names):
+            return True
+    return False
+
+
+def static_files(args, files):
+    if files:
+        for mode in ("format", "complexity"):
+            schedule(args, ".", ["sh", "scripts/check-go.sh", mode, *files])
+
+
+def full_go_checks(args, graph, files):
+    # The shared lint scripts predate the interop fixture and any new Go packages.
+    covered = tuple("./" + directory + "/" for directory in GO_DIRS[:-1])
+    static_files(args, [name for name in files if not name.startswith(covered)])
+    extra = sorted("./" + directory if directory != "." else "."
+                   for directory in graph if not ("./" + directory + "/").startswith(covered))
+    schedule(args, ".", ["sh", "scripts/pre-commit", "--all"] if args.static else ["bash", "scripts/lint.sh"])
+    if extra:
+        schedule(args, ".", ["go", "vet", *extra])
+        if not args.static:
+            schedule(args, ".", ["go", "test", "-count=1", *extra])
+
+
+def go_checks(args, scratch, changed, full):
+    from changed_go import GENERATED_RUNNERS, select_packages
+    graph, ignored = package_graph(workspace(scratch))
+    files = ["./" + f for f in changed if Path(f).is_file()]
+    selected = None
+    if not full:
+        if ignored.intersection(changed):
+            print("Platform-specific sources require CI on the target platform.")
+        else:
+            selected = select_packages(changed, graph)
+            if selected is not None and uses_benchmark_fixture(changed):
+                selected.setdefault("scripts/benchrun", "checks the source of a benchmark fixture")
+    if selected is None:
+        if args.run:
+            raise ValueError("cannot narrow an unknown Go scope with --run")
+        print("Full Go checks requested or impact cannot be isolated.")
+        full_go_checks(args, graph, files)
+        return None
+    for directory, reason in selected.items():
+        print(f"  {directory} — {reason}")
+    packages = ["./" + directory for directory in selected]
+    static_files(args, files)
+    schedule(args, ".", ["go", "vet", *packages])
+    if args.static and any(not f.startswith(tuple(m + "/" for m in MODULES[1:])) for f in changed):
+        schedule(args, ".", ["go", "mod", "tidy", "-diff"], GOWORK="off")
+    if args.run:
+        focused_tests(args, packages)
+    elif not args.static:
+        # Go's test cache cannot see dependencies read by subprocesses.
+        consumers = {"scripts", "scripts/benchrun", *GENERATED_RUNNERS}
+        for fresh in (False, True):
+            group = ["./" + d for d in selected if (d in consumers) == fresh]
+            if group:
+                flags = ["-count=1"] if fresh else []
+                schedule(args, ".", ["go", "test", "-cover", "-timeout=75m", *flags, *group])
+    return selected
+
+
+def classify(names, full):
+    from changed_sdk import NODE_CONFIG, SDK_DIRS
+    go, docs, scripts = [], [], []
+    modules = set()
+    for name in sorted(names):
+        if Path(name).is_symlink():
+            raise ValueError(f"refusing to follow changed symlink {name!r}")
+        if name.startswith("tests/go-consumer/"):
+            modules.add("tests/go-consumer")
+        elif name.startswith("benchmark/compare/") and name.endswith((".go", "/go.mod", "/go.sum")):
+            parent = next((d for d in Path(name).parents if (d / "go.mod").is_file()), None)
+            if not parent or parent == Path(".") or not Path(name).exists() and name.endswith("/go.mod"):
+                raise ValueError(f"cannot locate the changed benchmark module for {name!r}")
+            modules.add(parent.as_posix())
+        elif name.endswith(".go"):
+            go.append(name)
+        elif name.endswith(".md") and name.startswith(("README", "docs/")):
+            docs.append(name)
+        elif name.startswith(SDK_DIRS) or name in NODE_CONFIG:
+            if name.endswith(("/README.md", "/package.json", "/pubspec.yaml", "/gradle.properties", "/build.gradle.kts")):
+                docs.append(name)
+        elif name in LOCAL_TOOLS:
+            scripts.append(name)
+        else:
+            print(f"  {name!r} — outside the local dependency graph")
+            full = True
+    return go, docs, scripts, modules, full
+
+
+def independent_checks(args, modules, scratch):
+    for directory in sorted(modules - {"tests/go-consumer"}):
+        schedule(args, directory, ["go", "vet", "-mod=readonly", "./..."], GOWORK="off")
+        if not args.static:
+            schedule(args, directory, ["go", "test", "-mod=readonly", "./..."], GOWORK="off")
+    if "tests/go-consumer" not in modules or args.static:
+        return
+    workspace(scratch)
+    cli = str(scratch / "luxo")
+    schedule(args, ".", ["go", "build", "-o", cli, "./cmd/luxo"])
+    # Keep the fixture's ../.. replacements pointing to this checkout.
+    Path(".tmp").mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="consumer-", dir=Path.cwd() / ".tmp") as tmp:
+        if not args.plan:
+            shutil.copytree("tests/go-consumer", tmp, dirs_exist_ok=True)
+        schedule(args, tmp, [cli, "gen"])
+        schedule(args, tmp, ["go", "mod", "tidy"], GOWORK="off")
+        schedule(args, tmp, ["go", "test", "./...", "-count=1"], GOWORK="off")
+
+
+def sdk_suite(args, scratch, names):
+    from changed_sdk import CLIENT, DART, KOTLIN, REACT, VITE, VSCODE, sdk_checks, sdk_notes
+    for note in sdk_notes(names):
+        print(note)
+    commands = sdk_checks(names)
+    if any(directory in (VITE, DART, KOTLIN) for directory, _ in commands):
+        workspace(scratch)
+    if any(name.endswith(("pnpm-lock.yaml", "pubspec.lock", "package-lock.json")) for name in names):
+        print("Using local SDK dependencies. Verify the new lockfile with a clean install in CI.")
+    if any(directory in (CLIENT, REACT, VITE) for directory, _ in commands):
+        schedule(args, ".", ["sh", "scripts/check-node.sh"])
+    for directory, cmd in commands:
+        if directory == VSCODE:
+            lsp = str(scratch / ("luxo-lsp.exe" if os.name == "nt" else "luxo-lsp"))
+            schedule(args, ".", ["go", "build", "-o", lsp, "./cmd/luxo-lsp"])
+            schedule(args, directory, cmd, LUXO_TEST_LSP_BINARY=lsp)
+        else:
+            schedule(args, directory, cmd)
+
+
+def example_checks(args, scratch, names, checked):
+    groups = {}
+    for inputs, directory, test in EXAMPLES:
+        if directory not in checked and names.intersection(inputs):
+            groups.setdefault(directory, []).append(test)
+    for directory, tests in groups.items():
+        workspace(scratch)
+        selector = "^(" + "|".join(tests) + ")$"
+        schedule(args, ".", ["go", "test", "-count=1", "-run", selector, "./" + directory])
+
+
+def check(args, scratch):
+    names = changes(args, scratch)
+    if not names and not args.all:
+        if args.run:
+            raise ValueError("--run requires changed Go files")
+        print("No changes to check.")
+        return
+    print(f"{len(names)} changed paths" + (" (static checks only)" if args.static else ""))
+    # Load selectors from the snapshot after checking out a partial index.
+    sys.path[0] = str(Path.cwd() / "scripts")
+    go, docs, scripts, modules, full = classify(names, args.all)
+    if args.run and not go:
+        raise ValueError("--run requires changed Go files")
+    checked = go_checks(args, scratch, go, full) if full or go else {}
+    if args.run:
+        return
+    independent_checks(args, modules, scratch)
+    if args.static:
+        return
+    if checked is not None and "scripts" not in checked and (scripts or docs):
+        cmd = ["go", "test", "./scripts", "-count=1"]
+        if not scripts:
+            cmd += ["-run", DOC_TESTS]
+        schedule(args, ".", cmd, GOWORK="off")
+    if checked is not None:
+        example_checks(args, scratch, names, checked)
+    sdk_suite(args, scratch, sorted(names))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--base", help="compare the worktree with this Git revision instead of HEAD")
+    source.add_argument("--staged", action="store_true", help="use only the index")
+    parser.add_argument("--static", action="store_true", help="only run Go static checks")
+    parser.add_argument("--all", action="store_true", help="run full Go checks and affected SDK checks")
+    parser.add_argument("--plan", action="store_true", help="print checks without executing them")
+    parser.add_argument("--run", help="top-level Go test regexp for iteration only")
+    args = parser.parse_args()
+    if args.run is not None and (not args.run or "/" in args.run or args.static or args.all):
+        parser.error("--run needs a top-level test pattern and cannot be combined with --static or --all")
+    os.chdir(ROOT)
+    os.environ["GOWORK"] = "off"
+    scratch = ROOT / ".tmp"
+    if scratch.is_symlink():
+        raise ValueError("expected .tmp to be a directory in this checkout")
+    scratch.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="check-", dir=scratch) as tmp:
+        check(args, Path(tmp))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        sys.exit(f"Check failed: {exc}")

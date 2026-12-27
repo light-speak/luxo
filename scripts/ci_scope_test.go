@@ -201,7 +201,7 @@ func TestCISelectsOnlyIndependentChecks(t *testing.T) {
 		})
 	}
 	for name, group := range map[string]string{
-		"test": "go", "race": "go", "runtime-race": "go", "external-go-consumer": "go", "fuzz": "go", "lint": "lint",
+		"go-coverage": "go", "codegen-coverage": "go", "race": "go", "runtime-race": "go", "external-go-consumer": "go", "fuzz": "go", "lint": "lint",
 		"sdk-ts": "ts", "sdk-dart": "dart", "sdk-kotlin": "kotlin",
 	} {
 		job := workflow.Jobs[name]
@@ -234,7 +234,10 @@ func TestCIScopeRetainsLightweightChecks(t *testing.T) {
 	if job.Needs.Value != "pr-test-scope" || job.If != "${{ needs.pr-test-scope.outputs.kind == 'docs-only' || needs.pr-test-scope.outputs.kind == 'benchmark-only' }}" || job.ContinueOnError || len(job.Services) != 0 {
 		t.Fatal("documentation and benchmark changes must run isolated checks")
 	}
-	checks := map[string]string{"docs-only": "TestGoModuleReleaseTagsDocumented|TestQuickStartPreparesPostgresBeforeRunning|TestSwiftCICheckoutIsDocumented|TestSDKInstallationExamplesMatchCandidate", "benchmark-only": "go test ./scripts/... ./internal/benchlayout"}
+	if job.Steps[0].With["fetch-depth"] != "2" {
+		t.Fatal("document checks need the same verified first parent as the scope decision")
+	}
+	checks := map[string]string{"docs-only": "./scripts/check --base HEAD^1", "benchmark-only": "go test ./scripts/... ./internal/benchlayout"}
 	for _, step := range job.Steps {
 		for kind, command := range checks {
 			if strings.Contains(step.Run, command) && !step.ContinueOnError && step.If == "needs.pr-test-scope.outputs.kind == '"+kind+"'" {
@@ -245,12 +248,14 @@ func TestCIScopeRetainsLightweightChecks(t *testing.T) {
 	if len(checks) != 0 {
 		t.Fatalf("missing scoped checks %v", checks)
 	}
-	for _, step := range workflow.Jobs["test"].Steps {
-		if step.Name == "Save the tested profiles for main" && step.If == "github.event_name == 'pull_request'" && !step.ContinueOnError {
-			continue
-		}
-		if step.ContinueOnError || step.If != "" && step.If != "always()" {
-			t.Errorf("mandatory test step %q may be skipped", step.Name)
+	for _, job := range []string{"go-coverage", "codegen-coverage", "test"} {
+		for _, step := range workflow.Jobs[job].Steps {
+			if step.Name == "Save the tested profiles for main" && step.If == "github.event_name == 'pull_request'" && !step.ContinueOnError {
+				continue
+			}
+			if step.ContinueOnError || step.If != "" && step.If != "always()" {
+				t.Errorf("mandatory test step %s/%q may be skipped", job, step.Name)
+			}
 		}
 	}
 }
