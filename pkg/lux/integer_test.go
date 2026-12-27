@@ -76,3 +76,45 @@ func TestSubtractDateTimeMinimumDuration(t *testing.T) {
 		}
 	}
 }
+
+func TestDateTimeDifferenceBounds(t *testing.T) {
+	start := time.Unix(0, 0).UTC()
+	for _, sample := range []struct {
+		left    time.Time
+		want    time.Duration
+		failure error
+	}{
+		{start.Add(1), 1, nil},
+		{start.Add(math.MaxInt64), math.MaxInt64, nil},
+		{start.Add(math.MinInt64), math.MinInt64, nil},
+		{start.Add(math.MaxInt64).Add(1), 0, ErrIntegerOverflow},
+		{start.Add(math.MinInt64).Add(-1), 0, ErrIntegerOverflow},
+	} {
+		if got, err := DateTimeDifference(sample.left, start); got != sample.want || !errors.Is(err, sample.failure) {
+			t.Fatalf("difference at %v: got %v, %v; want %v, %v", sample.left, got, err, sample.want, sample.failure)
+		}
+	}
+}
+
+func BenchmarkDateTimeDifference(b *testing.B) {
+	start := time.Unix(0, 0).UTC()
+	for _, sample := range []struct {
+		name string
+		left time.Time
+		want time.Duration
+		err  error
+	}{
+		{"ordinary", start.Add(time.Second), time.Second, nil},
+		{"boundary", start.Add(math.MaxInt64), math.MaxInt64, nil},
+		{"overflow", start.Add(math.MinInt64).Add(-1), 0, ErrIntegerOverflow},
+	} {
+		b.Run(sample.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if got, err := DateTimeDifference(sample.left, start); got != sample.want || err != sample.err {
+					b.Fatal(got, err)
+				}
+			}
+		})
+	}
+}

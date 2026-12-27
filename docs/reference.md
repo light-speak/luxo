@@ -54,6 +54,37 @@ Luxo is a backend programming language, not only a schema DSL. Its scalar types 
 
 DateTime preserves nanoseconds in both JSON and Binary. JSON requires timezone-bearing RFC3339 with at most nine fractional digits and UTC years 0000–9999. Binary carries floor Unix seconds plus unsigned nanoseconds. Excess precision and out-of-range values are rejected. Regenerate services and SDKs together. Database precision and performance have separate acceptance tests.
 
+Use `time.now()` or `now()` for the current time and `today()` for midnight UTC.
+`time.parse(str, layout)` uses Go time layouts and returns a `DateTime`. Parsing
+uses UTC when the text has no zone and preserves explicit numeric offsets on
+local values. Go layout parsing truncates excess fractional digits to
+nanoseconds. The JSON and Binary DateTime range still applies at the transport
+boundary. A parse failure returns `BadRequest`. `time.since(t)` and
+`time.until(t)` return signed `Duration` values in nanoseconds and reject
+unrepresentable differences.
+
+On a `DateTime`, `format(layout)` uses its current location. `add(duration)`
+and `sub(duration)` shift the instant, and `before(other)` and `after(other)`
+compare instants. The `year`, `month`, `day`, `hour`, `minute`, `second`, and
+`unix` properties return `Int`. `unix` measures seconds since the Unix epoch.
+Use `?.` to access a member of a nullable value.
+
+If the authenticated model stores a non-null `expiresAt: DateTime`, an API can
+require `@auth(permission: { time.now().before(my.expiresAt) })`. The built-ins
+`now()` and `today()` also work in permission checks. A user-defined function
+with the same name cannot stand in for a built-in. The permission is denied
+at expiry, on an invalid claim or if a time operation fails.
+For an optional stored `reviewedAt: DateTime?`, `@visible(my.reviewedAt == null)`
+shows the field only for an explicit null. A missing or malformed claim hides it.
+Both conditions skip reads on short-circuited branches.
+
+An `Int` can express a duration in `days`, `hours`, `minutes`, `seconds` or
+`milliseconds`. For example, `stamp.add(7.days)` adds exactly 168 hours.
+`stamp.add(n.days)` takes the same units from an integer variable.
+Compare two non-null `Duration` values in business code, for example
+`time.until(deadline) > 0.seconds`. SQL duration columns support equality
+filters but no range comparisons.
+
 PostgreSQL stores `DateTime` in native `timestamptz` at microsecond precision. Sub-microsecond digits are truncated at this storage boundary; generated Create/CreateMany results and later API reads contain the actual stored value. JSON/Binary transport still preserves nanoseconds. See [PostgreSQL date/time types](https://www.postgresql.org/docs/16/datatype-datetime.html).
 
 ### Field constraints

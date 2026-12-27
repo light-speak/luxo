@@ -24,7 +24,7 @@ func (a *Analyzer) checkGenericConstructor(call *ast.CallExpr, scope *Scope) (*R
 	if call.TypeArgs == nil && a.genericTemplate(ident.Name) == nil && ident.Name != "Page" && ident.Name != "Cursor" {
 		return nil, false
 	}
-	symbol := scope.Lookup(ident.Name)
+	symbol := a.valueBinding(scope.Lookup(ident.Name))
 	generic := symbol != nil && symbol.Kind == SymType && symbol.Type == a.types[ident.Name] && a.genericConstructorType(symbol.Type)
 	if call.TypeArgs == nil && !generic {
 		return nil, false
@@ -62,7 +62,7 @@ func (a *Analyzer) resolveGenericConstructor(call *ast.CallExpr, ident *ast.Iden
 	}
 	if a.moduleMap != nil && a.currentFile != nil {
 		if module := a.moduleMap[a.currentFile.Name]; module != nil {
-			a.checkTypeRefVisibilityInScope(ref, module, call.Pos, a.typeParameters)
+			a.checkTypeRefVisibilityInScope(ref, module, call.Pos, a.typeParameters())
 		}
 	}
 	a.setExprResolvedType(ident, typ)

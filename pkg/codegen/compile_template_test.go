@@ -232,12 +232,26 @@ func TestRandomInputs(t *testing.T){
 
 func TestGeneratedUserFunctionNamedNow(t *testing.T) {
 	runGeneratedFixture(t, `
+type Box<T> { value: T }
 fn now(value: Int): Int { return value + 1 }
 fn caller(): Int { return now(41) }
+fn Box(value: Int): Int { return value + 1 }
+fn Page(value: Int): Int { return value + 2 }
+fn Int(value: Int): Int { return value + 3 }
+fn typeNames(): Int { return Int(Page(Box(36))) }
+fn Channel(n: Int): Int { return n + 1 }
+fn channelShadow(): Int {
+ val number = Channel(40)
+ val queue = Channel<Int>(1)
+ queue <- number
+ return Channel(<-queue)
+}
 `, `package generated
 import "testing"
 
 func TestUserNow(t *testing.T){value,err:=(&App{}).caller(t.Context());if err!=nil||value!=42{t.Fatal(value,err)}}
+func TestTypeNames(t *testing.T){value,err:=(&App{}).typeNames(t.Context());if err!=nil||value!=42{t.Fatal(value,err)}}
+func TestChannelShadow(t *testing.T){value,err:=(&App{}).channelShadow(t.Context());if err!=nil||value!=42{t.Fatal(value,err)}}
 `, StableIDs{})
 }
 

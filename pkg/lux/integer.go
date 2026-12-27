@@ -46,3 +46,13 @@ func SubDateTime(value time.Time, amount time.Duration) time.Time {
 	}
 	return value.Add(-amount)
 }
+
+// DateTimeDifference returns the elapsed nanoseconds between two instants.
+// Go's Sub saturates on overflow, so check the endpoints before returning one.
+func DateTimeDifference(left, right time.Time) (time.Duration, error) {
+	difference := left.Sub(right)
+	if (difference == math.MinInt64 || difference == math.MaxInt64) && !right.Add(difference).Equal(left) {
+		return 0, ErrIntegerOverflow
+	}
+	return difference, nil
+}

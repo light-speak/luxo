@@ -51,24 +51,32 @@ func queryCompletionView(doc *Document) *Document {
 func (s *Server) queryAwareMemberCompletions(doc *Document, pos Position, cursor editorCursor, dot int) ([]CompletionItem, bool) {
 	view := queryCompletionView(doc)
 	index, ok := tokenIndex(view.Tokens, dot)
+	if isIntDurationCompletion(view.Tokens, dot, index, ok) {
+		return getIntDurationProperties(), true
+	}
 	memberContext := ok && isQueryDot(view.Tokens[index].Type)
 	if memberContext && view.Result != nil {
 		scope := queryCompletionScopeAt(view, view.File, dot)
+		var repaired *ast.File
 		if scope.body == nil {
 			if receiver := unshadowedModelBeforeDot(view, index); receiver.model != nil {
 				return s.modelQueryCompletions(receiver.forAccess(view.Tokens[index].Type == token.SafeDot)), true
 			}
-			scope = queryCompletionScopeAt(view, repairMissingMember(view, index), dot)
+			repaired = repairMissingMember(view, index)
+			scope = queryCompletionScopeAt(view, repaired, dot)
 		}
 		if namespace, direct := reservedNamespaceAtDot(scope, index); namespace != "" {
-			if direct && (namespace == "json" || builtin.UtilityNamespace(namespace)) {
+			if direct && (namespace == "json" || namespace == "time" || builtin.UtilityNamespace(namespace)) {
 				return getStdlibModuleMethods(namespace), true
 			}
 			return nil, true
 		}
-		receiver := scope.receiverAtDot(index)
+		receiver, expression := scope.receiverAtDot(index)
 		if receiver.model != nil {
 			return s.modelQueryCompletions(receiver), true
+		}
+		if completions, handled := s.timeMemberCompletions(scope, index, expression, repaired); handled {
+			return completions, true
 		}
 		if scope.body != nil && hasNamedQueryReceiver(view.Tokens, index) {
 			// A lexical binding with the model's name must not get its fields
@@ -289,7 +297,7 @@ func hasNamedQueryReceiver(tokens []token.Token, dot int) bool {
 	return dot > 0 && tokens[dot-1].Type == token.Ident && (dot < 2 || !isQueryDot(tokens[dot-2].Type))
 }
 
-func (scope queryCompletionScope) receiverAtDot(dot int) queryReceiver {
+func (scope queryCompletionScope) receiverAtDot(dot int) (queryReceiver, ast.Expr) {
 	doc := scope.doc
 	offset := doc.Tokens[dot].Pos.Offset
 	var expression ast.Expr
@@ -307,6 +315,7 @@ func (scope queryCompletionScope) receiverAtDot(dot int) queryReceiver {
 			inCollectionLambda = inCollectionLambda || queryCollectionLambdaContains(node, offset)
 		}
 	})
+	memberReceiver := expression
 	if expression == nil && hasNamedQueryReceiver(doc.Tokens, dot) {
 		expression = &ast.Ident{Name: doc.Tokens[dot-1].Val, Pos: doc.Tokens[dot-1].Pos}
 	}
@@ -318,15 +327,15 @@ func (scope queryCompletionScope) receiverAtDot(dot int) queryReceiver {
 				if inCollectionLambda {
 					receiver.kind = queryBlockedGroup
 				}
-				return receiver
+				return receiver, memberReceiver
 			}
 		}
 	}
 	receiver := scope.receiver(expression, offset)
 	if receiver.kind == queryList {
-		return queryReceiver{}
+		return queryReceiver{}, memberReceiver
 	}
-	return receiver.forAccess(doc.Tokens[dot].Type == token.SafeDot)
+	return receiver.forAccess(doc.Tokens[dot].Type == token.SafeDot), memberReceiver
 }
 
 // Recognize the executable callback body even in the repaired, untyped AST.
@@ -353,7 +362,7 @@ func groupedSelectHover(doc *Document, pos Position) string {
 	}
 	dot := index - 1
 	scope := queryCompletionScopeAt(doc, doc.File, doc.Tokens[dot].Pos.Offset)
-	if scope.receiverAtDot(dot).kind == queryGrouped {
+	if receiver, _ := scope.receiverAtDot(dot); receiver.kind == queryGrouped {
 		return memberMethodDescription("select")
 	}
 	return ""
@@ -604,7 +613,8 @@ func getQueryArgumentContext(doc *Document, pos Position) (string, queryReceiver
 			}
 			scope = queryCompletionScopeAt(doc, repairMissingMember(doc, dot), doc.Tokens[dot].Pos.Offset)
 		}
-		return name, scope.receiverAtDot(dot)
+		receiver, _ := scope.receiverAtDot(dot)
+		return name, receiver
 	}
 	if open+1 >= len(doc.Tokens) || doc.Tokens[open+1].Type != token.Ident ||
 		doc.Result.Scope != nil && doc.Result.Scope.LookupReadOnly(name) != nil {

@@ -76,9 +76,12 @@ func (a *Analyzer) collectDeclarations(file *ast.File) {
 		symbol := &Symbol{Name: fn.Name, Kind: SymFn, Pos: fn.Pos, Doc: fn.Doc,
 			serviceFunction: hasNamedDirective(fn.Directives, "service")}
 		if !a.scope.Define(symbol) {
-			if previous := a.scope.LookupLocal(fn.Name); previous.Kind == SymApi || previous.Kind == SymSealed {
+			switch previous := a.scope.LookupLocal(fn.Name); previous.Kind {
+			case SymApi, SymSealed:
 				// Source calls bind to fn; API names separately identify wire routes.
 				*previous = *symbol
+			case SymType:
+				a.bindTypeFunction(previous, symbol)
 			}
 		}
 	}
@@ -471,6 +474,22 @@ func (a *Analyzer) collectSealedVariants(typ *ResolvedType, variants []*ast.Seal
 	}
 }
 
+type typeFunctionBinding struct {
+	typ, function *Symbol
+}
+
+// The public symbol remains the type regardless of the order of input files.
+func (a *Analyzer) bindTypeFunction(typ, fn *Symbol) {
+	if a.firstTypeFunction.typ == nil || a.firstTypeFunction.typ == typ {
+		a.firstTypeFunction = typeFunctionBinding{typ, fn}
+		return
+	}
+	if a.typeFunctions == nil {
+		a.typeFunctions = make(map[*Symbol]*Symbol)
+	}
+	a.typeFunctions[typ] = fn
+}
+
 func (a *Analyzer) declareType(name string, kind TypeKind, pos token.Position, doc string) *ResolvedType {
 	if _, exists := a.types[name]; exists {
 		a.addError(pos, "type '%s' already declared / 类型 '%s' 已声明", name, name)
@@ -483,12 +502,18 @@ func (a *Analyzer) declareType(name string, kind TypeKind, pos token.Position, d
 		Pos:    pos,
 	}
 	a.types[name] = typ
-	a.scope.Define(&Symbol{
+	symbol := &Symbol{
 		Name: name,
 		Kind: kindToSymbol(kind),
 		Type: typ,
 		Pos:  pos,
 		Doc:  doc,
-	})
+	}
+	if !a.scope.Define(symbol) && symbol.Kind == SymType {
+		if previous := a.scope.LookupLocal(name); previous.Kind == SymFn {
+			a.scope.symbols[name] = symbol
+			a.bindTypeFunction(symbol, previous)
+		}
+	}
 	return typ
 }

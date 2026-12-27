@@ -14,6 +14,7 @@ const codegenCompileScopeSHA = "5b5e61781640bb7397cd792b9de9890f4bc2da055263ffef
 const codegenCompileAutomaticColumnsSHA = "cb107fe52ff20c03c30856fb55f09711855dcdffdf08e8227b38e1983fdb43ee"
 const codegenCompileExplicitKeysSHA = "77e1068f3f21a9efe89f96507fc985563e6738be4a120d6bbc5ad2758734812b"
 const codegenCompileScopeBlocksSHA = "bb5347d3f989ae78a5ce83dc1a5d8c5a1c8fbc249ea3f8e52e063ac5e0d1d26f"
+const codegenCompileTimeNamespaceSHA = "751cf5a29feadf68a9b6266ee937472cc91f9dff3fdb3971cb80246d9e5854df"
 const codegenCompileProjectionSHA = "ef72763ae65c312f522718994f5c3011ecd6f1e6b06fb1a50716ea36f8598981"
 
 // Handler registration and RPC tests changed after the retained helpers.
@@ -32,7 +33,7 @@ const codegenAuthSyntaxSHA = "94e0a66b004ed6f93d544bfe374c92e80fe29c036c906fde28
 const codegenAuthProjectionSHA = "d1820367c0d22379726407530f5fbc171957069f40f2d7d09ba60cbb705b741e"
 
 const sealedCompilerFixtureBindings = "\ncodegen-find-read-overlay-v1 codegen_bench_test.go=e78e8f6209b54ea83f55f336b46451625877d09e3017c0467caf25c852461a73 bca2f8c336051736ebb635ab0217f9c865e8551cd2126c1af5e706ffee2243d7" +
-	"\ncodegen-find-read-overlay-v1 compile_test.go=" + codegenCompileProjectionSHA + " " + codegenCompileSourceSHA + " " + codegenCompileEncryptionSHA + " " + codegenCompileSyntaxSHA + " " + codegenCompilePaginationSHA + " " + codegenCompileScopeSHA + " " + codegenCompileAutomaticColumnsSHA + " " + codegenCompileExplicitKeysSHA + " " + codegenCompileScopeBlocksSHA +
+	"\ncodegen-find-read-overlay-v1 compile_test.go=" + codegenCompileProjectionSHA + " " + codegenCompileSourceSHA + " " + codegenCompileEncryptionSHA + " " + codegenCompileSyntaxSHA + " " + codegenCompilePaginationSHA + " " + codegenCompileScopeSHA + " " + codegenCompileAutomaticColumnsSHA + " " + codegenCompileExplicitKeysSHA + " " + codegenCompileScopeBlocksSHA + " " + codegenCompileTimeNamespaceSHA +
 	"\ncodegen-find-read-overlay-v1 handler_test.go=d07a252816fdb4b9bdb8dfb24efa028079dd03962a5983db8f81e6f2cfca7346 " + codegenHandlerSourceSHA + " " + codegenHandlerLocalLimitSHA + " " + codegenHandlerWireSHA + " " + codegenHandlerSyntaxSHA + " " + codegenHandlerAutomaticColumnsSHA + " " + codegenHandlerWriteValidationSHA + " " + codegenHandlerExplicitKeysSHA + " " + codegenHandlerTransactionCallsSHA +
 	"\ncodegen-numeric-range-overlay-v1 compile_auth_test.go=" + codegenAuthProjectionSHA + " " + codegenAuthSourceSHA + " " + codegenAuthWireSHA + " " + codegenAuthSyntaxSHA +
 	"\ncodegen-numeric-range-overlay-v1 numeric_literal_bench_test.go=7e978e414df41e93ff919b0396f81cdbd83ff3adaa4623881b40aff156762129 8f95bd3b1454ad4f190459b2a3184722ef7eef6717e53723ca8be5935e4ce05a" +
@@ -43,7 +44,7 @@ const sealedCompilerFixtureBindings = "\ncodegen-find-read-overlay-v1 codegen_be
 var codegenFindReadFixtures = []pairedBenchmarkFixture{
 	{name: "codegen_bench_test.go", sourceSHA: "bca2f8c336051736ebb635ab0217f9c865e8551cd2126c1af5e706ffee2243d7", projectionSHA: "e78e8f6209b54ea83f55f336b46451625877d09e3017c0467caf25c852461a73",
 		imports: []string{"\"testing\"", "\"github.com/light-speak/luxo/pkg/ast\""}, functions: []string{"BenchmarkFindRead"}},
-	{name: "compile_test.go", sourceSHA: codegenCompileSourceSHA, alternateSourceSHAs: []string{codegenCompileEncryptionSHA, codegenCompileSyntaxSHA, codegenCompilePaginationSHA, codegenCompileScopeSHA, codegenCompileAutomaticColumnsSHA, codegenCompileExplicitKeysSHA, codegenCompileScopeBlocksSHA}, projectionSHA: codegenCompileProjectionSHA,
+	{name: "compile_test.go", sourceSHA: codegenCompileSourceSHA, alternateSourceSHAs: []string{codegenCompileEncryptionSHA, codegenCompileSyntaxSHA, codegenCompilePaginationSHA, codegenCompileScopeSHA, codegenCompileAutomaticColumnsSHA, codegenCompileExplicitKeysSHA, codegenCompileScopeBlocksSHA, codegenCompileTimeNamespaceSHA}, projectionSHA: codegenCompileProjectionSHA,
 		imports: []string{"\"strings\"", "\"github.com/light-speak/luxo/pkg/ast\""}, functions: []string{"newCompiler"}},
 	{name: "handler_test.go", sourceSHA: codegenHandlerSourceSHA, alternateSourceSHAs: []string{codegenHandlerLocalLimitSHA, codegenHandlerWireSHA, codegenHandlerSyntaxSHA, codegenHandlerAutomaticColumnsSHA, codegenHandlerWriteValidationSHA, codegenHandlerExplicitKeysSHA, codegenHandlerTransactionCallsSHA},
 		projectionSHA: "d07a252816fdb4b9bdb8dfb24efa028079dd03962a5983db8f81e6f2cfca7346",

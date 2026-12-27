@@ -317,7 +317,7 @@ func TestQueryArgumentBoundary(t *testing.T) {
 	_, doc, pos := relationFixture(t, completionQueryModel+"fn edit() { unknown().| }")
 	cursor, _ := cursorAt(doc.Content, pos)
 	dot, _ := tokenIndex(doc.Tokens, cursor.offset-1)
-	if receiver := (queryCompletionScope{doc: doc}).receiverAtDot(dot); receiver.model != nil {
+	if receiver, _ := (queryCompletionScope{doc: doc}).receiverAtDot(dot); receiver.model != nil {
 		t.Fatal("an unresolved call must not supply a model")
 	}
 }

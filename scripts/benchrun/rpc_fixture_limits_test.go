@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strconv"
 	"syscall"
@@ -17,30 +16,19 @@ import (
 func TestWritePerformanceOverlayReportsWriteFailure(t *testing.T) {
 	root := newBenchmarkRunTree(t)
 	directory := filepath.Join(root, ".tmp")
-	var original syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &original); err != nil {
+	// A process-wide file size limit can also break the Go test cache log.
+	// Force only the actual overlay file to reject writes.
+	path := filepath.Join(directory, "read-only.json")
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDONLY, 0600)
+	if err != nil {
 		t.Fatal(err)
 	}
-	limited := original
-	limited.Cur = 0
-	if !signal.Ignored(syscall.SIGXFSZ) {
-		signal.Ignore(syscall.SIGXFSZ)
-		defer signal.Reset(syscall.SIGXFSZ)
+	name, cleanup, err := encodePerformanceOverlay(file, filepath.Join(root, rpcBoundaryPath))
+	if !errors.Is(err, syscall.EBADF) || name != "" || cleanup != nil {
+		t.Fatalf("read-only overlay returned %q, cleanup=%t, %v", name, cleanup != nil, err)
 	}
-	err := func() error {
-		if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limited); err != nil {
-			t.Fatal(err)
-		}
-		defer func() {
-			if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &original); err != nil {
-				t.Fatal(err)
-			}
-		}()
-		_, _, err := writePerformanceOverlay(directory, filepath.Join(root, rpcBoundaryPath))
-		return err
-	}()
-	if !errors.Is(err, syscall.EFBIG) {
-		t.Fatalf("limited fixture write returned %v", err)
+	if _, err := file.Stat(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("failed overlay was not closed: %v", err)
 	}
 	if entries, err := os.ReadDir(directory); err != nil || len(entries) != 0 {
 		t.Fatalf("failed write left overlay entries %v, %v", entries, err)

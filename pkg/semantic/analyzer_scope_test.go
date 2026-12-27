@@ -45,6 +45,50 @@ func TestBareBuiltinValuesAreRejected(t *testing.T) {
 	})
 }
 
+func TestBareCallsNeedAnImplementation(t *testing.T) {
+	for _, name := range []string{
+		"cache", "storage", "mail", "task", "services", "error", "request", "http",
+		"json", "time", "math", "crypto", "convert", "regex", "base64", "url", "uuid",
+		"env", "verifyHash", "generateToken",
+	} {
+		t.Run(name, func(t *testing.T) {
+			result := analyze(t, "fn read() { "+name+"(missing) }")
+			expectError(t, result, "'"+name+"' is not a built-in function")
+			expectError(t, result, "undefined: 'missing'")
+			expectNoErrors(t, analyze(t, "fn "+name+"(value: Int): Int { return value } fn read(): Int { return "+name+"(1) }"))
+		})
+	}
+	for _, source := range []string{
+		`fn bad() { cache.read("a") }`,
+		`fn bad() { val x = env.secret }`,
+		`fn bad() { val x = now.value }`,
+	} {
+		expectError(t, analyze(t, source), "is not a built-in namespace")
+	}
+	expectError(t, analyze(t, `fn bad() { val f = crypto.randomHex }`), "crypto.randomHex must be called")
+	expectNoErrors(t, analyze(t, `type Profile { name: String } fn read(cache: Profile): String { return cache.name }`))
+}
+
+func TestPrintIsAStatementWithScalarArguments(t *testing.T) {
+	expectNoErrors(t, analyze(t, `enum State { OPEN CLOSED }
+fn log(state: State) { print() print("ok", 1, 2.5, true, 1s, state) }`))
+	expectNoErrors(t, analyze(t, `fn print(): Int { return 1 } fn copy(): Int { return print() }`))
+	expectError(t, analyze(t, `fn read(): Int { return print(1) }`), "Void")
+	expectError(t, analyze(t, `fn read() { val x = print(1) }`), "void operation")
+	expectError(t, analyze(t, `fn read() { print(missing) }`), "undefined: 'missing'")
+	for _, source := range []string{
+		`fn test() { print(null) }`,
+		`fn test() { print([1]) }`,
+		`fn test(s: String?) { print(s) }`,
+		`fn test(value: Decimal) { print(value) }`,
+		`fn test() { print(now()) }`,
+		`type Box { value: Int } fn test() { print(Box { value: 1 }) }`,
+	} {
+		expectError(t, analyze(t, source), "print expects a non-null scalar")
+	}
+	expectError(t, analyze(t, `fn test() { print(value: 1) }`), "print accepts only positional arguments")
+}
+
 func TestBuiltinValueChecksPreserveBindingsAndOperations(t *testing.T) {
 	for _, source := range []string{
 		`fn read(task: Int): Int { return task }`,

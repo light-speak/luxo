@@ -402,7 +402,7 @@ func (s *Server) getMemberCompletions(doc *Document, pos Position) []CompletionI
 	}
 
 	// Namespace bindings were checked by queryAwareMemberCompletions.
-	if !builtin.TransportNamespace(objName) && !builtin.UtilityNamespace(objName) {
+	if !completionNamespace(objName) {
 		if methods := getStdlibModuleMethods(objName); len(methods) > 0 {
 			return methods
 		}
@@ -416,9 +416,8 @@ func (s *Server) getMemberCompletions(doc *Document, pos Position) []CompletionI
 	// variable member access: look up variable type
 	items = append(items, s.getVariableMemberCompletions(doc, objName)...)
 
-	// collection methods + string properties + DateTime methods + query methods
+	// collection methods + string properties + query methods
 	items = append(items, getCollectionMethodCompletions()...)
-	items = append(items, getDateTimeMethods()...)
 	items = append(items, getQueryMethodCompletions("")...)
 
 	return items
@@ -520,11 +519,38 @@ func (s *Server) getParamMemberCompletions(doc *Document, paramName string) []Co
 	return s.getTypeMemberCompletions(typ, typeName)
 }
 
-func getCollectionMethodCompletions() []CompletionItem {
-	collectionMethods := []struct {
-		name   string
-		detail string
-	}{
+type memberCompletionHint struct {
+	name, detail string
+}
+
+// These call signatures are shared by completion and hover.
+var stringMethodHints = [...]memberCompletionHint{
+	{"trim", "trim(): String — Trim surrounding whitespace / 去除首尾空白"},
+	{"lowercase", "lowercase(): String — Convert to lowercase / 转为小写"},
+	{"uppercase", "uppercase(): String — Convert to uppercase / 转为大写"},
+	{"trimStart", "trimStart(cutset?: String): String — Trim leading cutset characters, spaces by default / 移除开头指定字符，默认移除空格"},
+	{"trimEnd", "trimEnd(cutset?: String): String — Trim trailing cutset characters, spaces by default / 移除末尾指定字符，默认移除空格"},
+	{"contains", "contains(substr: String): Boolean — Check for a substring / 检查是否包含子串"},
+	{"startsWith", "startsWith(prefix: String): Boolean — Check for a prefix / 检查前缀"},
+	{"endsWith", "endsWith(suffix: String): Boolean — Check for a suffix / 检查后缀"},
+	{"split", "split(sep: String): [String] — Split by separator / 按分隔符拆分"},
+	{"replace", "replace(old: String, new: String): String — Replace all occurrences / 替换所有匹配"},
+	{"replaceAll", "replaceAll(old: String, new: String): String — Replace all occurrences / 替换所有匹配"},
+	{"substring", "substring(start: Int, end?: Int): String — Extract a substring / 截取子串"},
+	{"repeat", "repeat(count: Int): String — Repeat the string / 重复字符串"},
+	{"padStart", "padStart(length: Int, pad: String): String — Pad the start / 左填充"},
+	{"padEnd", "padEnd(length: Int, pad: String): String — Pad the end / 右填充"},
+	{"matches", "matches(pattern: String): Boolean — Check a regular expression match / 检查正则匹配"},
+	{"toInt", "toInt(): Result<Int> — Use text.toInt()? to propagate conversion errors / 用 ? 传播整数转换错误"},
+	{"toFloat", "toFloat(): Result<Float> — Use text.toFloat()? to propagate conversion errors / 用 ? 传播浮点转换错误"},
+	{"reversed", "reversed(): String — Reverse a String / 反转字符串"},
+}
+
+// The caller appends these immutable suggestions to its own response.
+var getCollectionMethodCompletions = sync.OnceValue(buildCollectionMethodCompletions)
+
+func buildCollectionMethodCompletions() []CompletionItem {
+	collectionMethods := []memberCompletionHint{
 		// collection methods
 		{"filter", "filter { condition } — 过滤"},
 		{"map", "map { transform } — 转换"},
@@ -533,44 +559,26 @@ func getCollectionMethodCompletions() []CompletionItem {
 		{"sortBy", "sortBy { field } — 排序"},
 		{"forEach", "forEach { action } — 遍历"},
 		{"joinToString", "joinToString(separator) — 连接为字符串"},
-		{"reversed", "reversed — 反转"},
 		{"size", "size — 集合大小"},
 		{"isEmpty", "isEmpty — 是否为空"},
 		{"let", "let { transform } — 作用域函数"},
-		// string methods
 		{"length", "length — 字符串长度"},
-		{"contains", "contains(value) — 包含"},
-		{"startsWith", "startsWith(prefix) — 以…开头"},
-		{"endsWith", "endsWith(suffix) — 以…结尾"},
-		{"lowercase", "lowercase — 转小写"},
-		{"uppercase", "uppercase — 转大写"},
-		{"trim", "trim — 去首尾空白"},
-		{"trimStart", "trimStart — 去首空白"},
-		{"trimEnd", "trimEnd — 去尾空白"},
-		{"split", "split(separator) — 拆分"},
-		{"replace", "replace(old, new) — 替换"},
-		{"replaceAll", "replaceAll(old, new) — 全部替换"},
-		{"substring", "substring(start, end) — 截取"},
-		{"repeat", "repeat(n) — 重复 N 次"},
-		{"padStart", "padStart(length, char) — 左填充"},
-		{"padEnd", "padEnd(length, char) — 右填充"},
-		{"matches", "matches(regex) — 正则匹配"},
-		{"toInt", "toInt — 转为整数"},
-		{"toFloat", "toFloat — 转为浮点数"},
 		// debug chain methods
 		{"d", "d — debug log / 调试日志"},
 		{"i", "i — info log / 信息日志"},
 		{"w", "w — warn log / 警告日志"},
 		{"e", "e — error log / 错误日志"},
 	}
-	items := make([]CompletionItem, 0, len(collectionMethods))
-	for _, m := range collectionMethods {
-		items = append(items, CompletionItem{
-			Label:    m.name,
-			Kind:     2, // Method
-			Detail:   m.detail,
-			SortText: "z_" + m.name,
-		})
+	items := make([]CompletionItem, 0, len(collectionMethods)+len(stringMethodHints))
+	for _, methods := range [2][]memberCompletionHint{collectionMethods, stringMethodHints[:]} {
+		for _, method := range methods {
+			items = append(items, CompletionItem{
+				Label:    method.name,
+				Kind:     2,
+				Detail:   method.detail,
+				SortText: "z_" + method.name,
+			})
+		}
 	}
 	return items
 }
@@ -633,9 +641,9 @@ func getStdlibModuleMethods(module string) []CompletionItem {
 	methods := map[string][]struct{ name, detail string }{
 		"time": {
 			{"now", "now(): DateTime — current time / 当前时间"},
-			{"parse", "parse(str, layout): DateTime — parse time string / 解析时间字符串"},
-			{"since", "since(t): Duration — duration since t / 距 t 的时间"},
-			{"until", "until(t): Duration — duration until t / 到 t 的时间"},
+			{"parse", "parse(str: String, layout: String): DateTime — parse with a Go layout / 按 Go 布局解析时间字符串"},
+			{"since", "since(t: DateTime): Duration — duration since t / 距 t 的时间"},
+			{"until", "until(t: DateTime): Duration — duration until t / 到 t 的时间"},
 		},
 		"json": {
 			{"valid", jsonValidHint},
@@ -689,11 +697,11 @@ func getStdlibModuleMethods(module string) []CompletionItem {
 
 func getDateTimeMethods() []CompletionItem {
 	methods := []struct{ name, detail string }{
-		{"format", "format(layout): String — format as string / 格式化为字符串"},
-		{"add", "add(duration): DateTime — add duration / 加时间段"},
-		{"sub", "sub(duration): DateTime — subtract duration / 减时间段"},
-		{"before", "before(other): Boolean — is before other / 是否早于"},
-		{"after", "after(other): Boolean — is after other / 是否晚于"},
+		{"format", "format(layout: String): String — format with a Go layout / 按 Go 布局格式化"},
+		{"add", "add(duration: Duration): DateTime — add duration / 加时间段"},
+		{"sub", "sub(duration: Duration): DateTime — subtract duration / 减时间段"},
+		{"before", "before(other: DateTime): Boolean — is before other / 是否早于"},
+		{"after", "after(other: DateTime): Boolean — is after other / 是否晚于"},
 		{"year", "year: Int — year component / 年"},
 		{"month", "month: Int — month component / 月"},
 		{"day", "day: Int — day component / 日"},
@@ -704,11 +712,11 @@ func getDateTimeMethods() []CompletionItem {
 	}
 	items := make([]CompletionItem, 0, len(methods))
 	for _, m := range methods {
-		items = append(items, CompletionItem{
-			Label:  m.name,
-			Kind:   2, // Method
-			Detail: m.detail,
-		})
+		kind := int32(2) // Method
+		if signature, _ := builtin.DateTimeMember(m.name); signature.MaxArgs == 0 {
+			kind = 5 // Field
+		}
+		items = append(items, CompletionItem{Label: m.name, Kind: kind, Detail: m.detail})
 	}
 	return items
 }
@@ -1383,7 +1391,19 @@ func keywordDescription(word string) string {
 }
 
 func memberMethodDescription(word string) string {
-	descriptions := map[string]string{
+	for _, method := range stringMethodHints {
+		if method.name == word {
+			signature, description, _ := strings.Cut(method.detail, " — ")
+			return "`" + signature + "` — " + description
+		}
+	}
+	return commonMemberDescriptions()[word]
+}
+
+var commonMemberDescriptions = sync.OnceValue(buildCommonMemberDescriptions)
+
+func buildCommonMemberDescriptions() map[string]string {
+	return map[string]string{
 		// collection methods
 		"size":         "`size` — Number of elements in collection\n\n集合元素数量",
 		"filter":       "`filter { condition }` — Filter elements by condition\n\n按条件过滤元素",
@@ -1397,29 +1417,9 @@ func memberMethodDescription(word string) string {
 		"joinToString": "`joinToString(separator)` — Join elements as string\n\n将元素连接为字符串",
 		"first":        "`Model.first()` — Read the first matching row or null.\n\n读取首条匹配记录，无结果时返回 null。",
 		// string properties
-		"length":     "`length` — String length\n\n字符串长度",
-		"isEmpty":    "`isEmpty` — True if string is empty\n\n字符串是否为空",
-		"trim":       "`trim` — Remove leading/trailing whitespace\n\n去除首尾空白",
-		"lowercase":  "`lowercase` — Convert to lowercase\n\n转为小写",
-		"uppercase":  "`uppercase` — Convert to uppercase\n\n转为大写",
-		"contains":   "`contains(substring)` — Check if contains substring\n\n是否包含子串",
-		"startsWith": "`startsWith(prefix)` — Check if starts with prefix\n\n是否以前缀开头",
-		"endsWith":   "`endsWith(suffix)` — Check if ends with suffix\n\n是否以后缀结尾",
-		"split":      "`split(separator)` — Split string by separator\n\n按分隔符拆分",
-		"replace":    "`replace(old, new)` — Replace occurrences\n\n替换子串",
-		"substring":  "`substring(start, end)` — Extract substring\n\n截取子串",
-		"let":        "`let { transform }` — Scope function, transform value\n\n作用域函数，转换值",
-		// missing string methods
-		"trimStart":  "`trimStart` — Remove leading whitespace\n\n去除首部空白",
-		"trimEnd":    "`trimEnd` — Remove trailing whitespace\n\n去除尾部空白",
-		"replaceAll": "`replaceAll(old, new)` — Replace all occurrences\n\n替换所有匹配",
-		"matches":    "`matches(regex)` — Test regex match\n\n正则匹配",
-		"repeat":     "`repeat(n)` — Repeat string N times\n\n重复 N 次",
-		"padStart":   "`padStart(length, char)` — Pad start to length\n\n左填充到指定长度",
-		"padEnd":     "`padEnd(length, char)` — Pad end to length\n\n右填充到指定长度",
-		"toInt":      "`toInt` — Convert to Int\n\n转为整数",
-		"toFloat":    "`toFloat` — Convert to Float\n\n转为浮点数",
-		"reversed":   "`reversed` — Reverse string or collection\n\n反转",
+		"length":  "`length` — String length\n\n字符串长度",
+		"isEmpty": "`isEmpty` — True if string is empty\n\n字符串是否为空",
+		"let":     "`let { transform }` — Scope function, transform value\n\n作用域函数，转换值",
 		// missing collection methods
 		"all":     "`all { condition }` — True if all elements match\n\n所有元素匹配则为 true",
 		"flatten": "`flatten` — Flatten nested collection\n\n展平嵌套集合",
@@ -1472,10 +1472,7 @@ func memberMethodDescription(word string) string {
 		// dirty tracking save
 		"save": "Save dirty fields to database / 保存修改的字段到数据库\n\n`post.status = ...; post.save()`",
 	}
-	if desc, ok := descriptions[word]; ok {
-		return desc
-	}
-	return ""
+
 }
 
 func builtinFunctionDescription(word string) string {
@@ -1491,7 +1488,7 @@ func builtinFunctionDescription(word string) string {
 		"Channel":     "`Channel<T>(size)` — Create a buffered channel for coroutine communication\n\n创建缓冲 channel 用于协程通信",
 		"http":        "HTTP client calls are not supported by this compiler. / 当前编译器不支持 HTTP 客户端调用。",
 		"json":        "`json.valid(value)` checks JSON syntax. `json.rawMessage(value)` preserves raw bytes. / 前者检查 JSON 语法，后者保留原始字节。",
-		"time":        "`time.now()` / `time.today()` — Date and time\n\n日期时间",
+		"time":        "`time.now()` / `today()` — Date and time\n\n日期时间",
 		"math":        "`math.abs()` / `math.max()` / `math.clamp()` — Math functions\n\n数学函数",
 		"crypto":      "`crypto.randomHex()` / `crypto.randomBytes()` — Secure random data\n\n生成随机数据",
 		"convert":     "`convert.toInt()` / `convert.toFloat()` / `convert.tryInt()` — Type conversion\n\n类型转换",

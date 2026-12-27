@@ -2,54 +2,54 @@ package builtin
 
 import "github.com/light-speak/luxo/pkg/ast"
 
-// StringParameter is a compile-time binding, never emitted as runtime metadata.
-type StringParameter struct{ Name, Type string }
+// CallParameter is a compile-time binding, never emitted as runtime metadata.
+type CallParameter struct{ Name, Type string }
 
-type StringSignature struct {
+type CallSignature struct {
 	MinArgs, MaxArgs int
-	Parameters       [2]StringParameter
+	Parameters       [2]CallParameter
 }
 
 // StringMethod describes only implemented operations and their static arguments.
-func StringMethod(name string) (StringSignature, bool) {
+func StringMethod(name string) (CallSignature, bool) {
 	switch name {
 	case "lowercase", "uppercase", "trim", "reversed", "toInt", "toFloat":
-		return StringSignature{}, true
+		return CallSignature{}, true
 	case "trimStart", "trimEnd":
-		return StringSignature{0, 1, [2]StringParameter{{"cutset", "String"}}}, true
+		return CallSignature{0, 1, [2]CallParameter{{"cutset", "String"}}}, true
 	case "contains":
-		return StringSignature{1, 1, [2]StringParameter{{"substr", "String"}}}, true
+		return CallSignature{1, 1, [2]CallParameter{{"substr", "String"}}}, true
 	case "startsWith":
-		return StringSignature{1, 1, [2]StringParameter{{"prefix", "String"}}}, true
+		return CallSignature{1, 1, [2]CallParameter{{"prefix", "String"}}}, true
 	case "endsWith":
-		return StringSignature{1, 1, [2]StringParameter{{"suffix", "String"}}}, true
+		return CallSignature{1, 1, [2]CallParameter{{"suffix", "String"}}}, true
 	case "matches":
-		return StringSignature{1, 1, [2]StringParameter{{"pattern", "String"}}}, true
+		return CallSignature{1, 1, [2]CallParameter{{"pattern", "String"}}}, true
 	case "split":
-		return StringSignature{1, 1, [2]StringParameter{{"sep", "String"}}}, true
+		return CallSignature{1, 1, [2]CallParameter{{"sep", "String"}}}, true
 	case "replace", "replaceAll":
-		return StringSignature{2, 2, [2]StringParameter{{"old", "String"}, {"new", "String"}}}, true
+		return CallSignature{2, 2, [2]CallParameter{{"old", "String"}, {"new", "String"}}}, true
 	case "substring":
-		return StringSignature{1, 2, [2]StringParameter{{"start", "Int"}, {"end", "Int"}}}, true
+		return CallSignature{1, 2, [2]CallParameter{{"start", "Int"}, {"end", "Int"}}}, true
 	case "repeat":
-		return StringSignature{1, 1, [2]StringParameter{{"count", "Int"}}}, true
+		return CallSignature{1, 1, [2]CallParameter{{"count", "Int"}}}, true
 	case "padStart", "padEnd":
-		return StringSignature{2, 2, [2]StringParameter{{"length", "Int"}, {"pad", "String"}}}, true
+		return CallSignature{2, 2, [2]CallParameter{{"length", "Int"}, {"pad", "String"}}}, true
 	default:
-		return StringSignature{}, false
+		return CallSignature{}, false
 	}
 }
 
-type StringBindingIssue struct {
+type CallBindingIssue struct {
 	Kind string
 	Name string
 }
 
 // Bind maps declaration positions to source positions without rearranging ASTs.
-func (s StringSignature) Bind(arguments []*ast.NamedArg) ([2]int, StringBindingIssue) {
+func (s CallSignature) Bind(arguments []*ast.NamedArg) ([2]int, CallBindingIssue) {
 	positions := [2]int{-1, -1}
 	if len(arguments) < s.MinArgs || len(arguments) > s.MaxArgs {
-		return positions, StringBindingIssue{Kind: "count"}
+		return positions, CallBindingIssue{Kind: "count"}
 	}
 	namedSeen := false
 	for index, argument := range arguments {
@@ -58,25 +58,25 @@ func (s StringSignature) Bind(arguments []*ast.NamedArg) ([2]int, StringBindingI
 			namedSeen = true
 			position = s.parameterIndex(argument.Name)
 			if position < 0 {
-				return positions, StringBindingIssue{Kind: "unknown", Name: argument.Name}
+				return positions, CallBindingIssue{Kind: "unknown", Name: argument.Name}
 			}
 		} else if namedSeen {
-			return positions, StringBindingIssue{Kind: "positional after named"}
+			return positions, CallBindingIssue{Kind: "positional after named"}
 		}
 		if positions[position] >= 0 {
-			return positions, StringBindingIssue{Kind: "duplicate", Name: s.Parameters[position].Name}
+			return positions, CallBindingIssue{Kind: "duplicate", Name: s.Parameters[position].Name}
 		}
 		positions[position] = index
 	}
 	for position := range s.MinArgs {
 		if positions[position] < 0 {
-			return positions, StringBindingIssue{Kind: "missing", Name: s.Parameters[position].Name}
+			return positions, CallBindingIssue{Kind: "missing", Name: s.Parameters[position].Name}
 		}
 	}
-	return positions, StringBindingIssue{}
+	return positions, CallBindingIssue{}
 }
 
-func (s StringSignature) parameterIndex(name string) int {
+func (s CallSignature) parameterIndex(name string) int {
 	for position := range s.MaxArgs {
 		if s.Parameters[position].Name == name {
 			return position

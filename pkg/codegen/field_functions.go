@@ -92,6 +92,10 @@ func fieldExpressionMayFail(expression ast.Expr) bool {
 func transformNeedsHelper(body *ast.Block, functions map[string]*ast.FnDecl) bool {
 	found := false
 	ast.WalkExprs(body, func(expression ast.Expr) {
+		if found || fieldExpressionNeedsTypedTime(expression) {
+			found = true
+			return
+		}
 		switch value := expression.(type) {
 		case *ast.TemplateString:
 			found = true
@@ -204,14 +208,21 @@ func writeFieldFunctionExtraImports(b *strings.Builder, packages generatedImport
 	}
 }
 
-// Checked expressions, calls and Result propagation require a fallible save ABI.
+// Save hooks that use the typed compiler share its error-returning ABI.
 func fallibleSave(field *ast.FieldDecl) bool {
 	directive := findDirective(field.Directives, "beforeSave")
 	if directive == nil {
 		return false
 	}
-	found := fieldBodyPropagatesError(directive.Body)
+	if fieldBodyPropagatesError(directive.Body) {
+		return true
+	}
+	found := false
 	ast.WalkExprs(directive.Body, func(expression ast.Expr) {
+		if found || fieldExpressionNeedsTypedTime(expression) {
+			found = true
+			return
+		}
 		if call, ok := expression.(*ast.CallExpr); ok {
 			if _, ok := call.Func.(*ast.Ident); ok {
 				found = true

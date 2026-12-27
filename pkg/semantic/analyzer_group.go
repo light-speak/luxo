@@ -23,7 +23,7 @@ func findGroupedCall(call *ast.CallExpr) *ast.CallExpr {
 func (a *Analyzer) checkGroupedQuery(call *ast.CallExpr, scope *Scope) (*ResolvedType, bool) {
 	call.Group = nil
 	if ident, ok := call.Func.(*ast.Ident); ok && ident.Name == "groupBy" {
-		symbol := scope.Lookup(ident.Name)
+		symbol := a.valueBinding(scope.Lookup(ident.Name))
 		if symbol == nil || symbol.Kind != SymFn && symbol.Kind != SymApi {
 			a.addError(call.Pos, "groupBy requires an explicit type projection using Model.groupBy(...).select / groupBy 必须使用模型链和显式 type 投影")
 			return nil, true

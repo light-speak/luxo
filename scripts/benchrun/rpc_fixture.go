@@ -403,6 +403,10 @@ func writePerformanceOverlay(directory, fixture string) (string, func() error, e
 	if err != nil {
 		return "", nil, err
 	}
+	return encodePerformanceOverlay(file, fixture)
+}
+
+func encodePerformanceOverlay(file *os.File, fixture string) (string, func() error, error) {
 	cleanup := func() error {
 		err := os.Remove(file.Name())
 		if errors.Is(err, os.ErrNotExist) {

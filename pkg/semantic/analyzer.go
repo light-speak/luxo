@@ -154,10 +154,12 @@ type Analyzer struct {
 	authIdentities             map[string]*ResolvedType
 	scope                      *Scope
 	types                      map[string]*ResolvedType
-	typeParameters             []string // Visible only while resolving one generic declaration.
+	activeType                 *ast.TypeDecl // Provides type parameters only inside its declaration.
 	valueTypes                 *genericAnalysis
 	rejectedTypeDeclarations   map[typeDeclarationKey]bool // Allocated only for rejected source declarations.
 	functions                  map[string]*ast.FnDecl
+	firstTypeFunction          typeFunctionBinding
+	typeFunctions              map[*Symbol]*Symbol // Allocated only for additional functions sharing type names.
 	apiBodyReturns             map[*ast.ApiDecl]*ResolvedType
 	events                     map[string]*ast.EventDecl
 	errors                     []Error

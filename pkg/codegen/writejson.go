@@ -266,6 +266,9 @@ func (w *writeJSONContext) writeWriteJSONImports(b *strings.Builder, declaration
 		b.WriteString("\t\"time\"\n")
 	}
 	b.WriteString("\n\t\"github.com/light-speak/luxo/pkg/lux/api\"\n")
+	if helperImports.has("auth") {
+		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/auth\"\n")
+	}
 	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/codec\"\n")
 	if inputImports.has("jsonutil") {
 		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/jsonutil\"\n")
@@ -1099,6 +1102,9 @@ func compileVisibleCondition(expr ast.Expr, enums map[string]bool, identityExpr 
 			return "string(" + ident.Name + e.Field + ")"
 		}
 		if ident, ok := e.Object.(*ast.Ident); ok && ident.Name == "my" {
+			if identityExpr == "_identity" && isVisibleDateTimeClaim(e) {
+				return fmt.Sprintf("_identity.DateTime(%q)", e.Field)
+			}
 			if identityExpr == "_identity" && (e.IsEnumType() || enums[e.GetTypeTag()]) {
 				return compileIdentityEnumCondition(e, e.GetTypeTag())
 			}

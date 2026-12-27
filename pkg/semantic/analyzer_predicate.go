@@ -47,12 +47,27 @@ func (a *Analyzer) rejectInstanceQueryReceiver(member *ast.MemberExpr, receiver 
 	return true
 }
 
-func isDeclaredFunctionCall(call *ast.CallExpr, scope *Scope) bool {
+// Key on the original symbol so a parameter or local of the same name still wins.
+func (a *Analyzer) valueBinding(symbol *Symbol) *Symbol {
+	if first := a.firstTypeFunction; first.typ != nil {
+		if symbol == first.typ {
+			return first.function
+		}
+		if a.typeFunctions != nil {
+			if fn := a.typeFunctions[symbol]; fn != nil {
+				return fn
+			}
+		}
+	}
+	return symbol
+}
+
+func (a *Analyzer) isDeclaredFunctionCall(call *ast.CallExpr, scope *Scope) bool {
 	name, ok := call.Func.(*ast.Ident)
 	if !ok {
 		return false
 	}
-	symbol := scope.Lookup(name.Name)
+	symbol := a.valueBinding(scope.Lookup(name.Name))
 	return symbol != nil && symbol.Kind == SymFn
 }
 

@@ -40,6 +40,9 @@ func visibleExpressionNeedsCompiler(value ast.Expr) bool {
 			return true
 		}
 	case *ast.MemberExpr:
+		if isVisibleDateTimeClaim(e) || needsTypedConditionClaim(e) {
+			return true
+		}
 		if !e.EnumConstant && !isIdentityMember(e) && e.GetTypeTag() != "" {
 			return true
 		}
@@ -48,7 +51,40 @@ func visibleExpressionNeedsCompiler(value ast.Expr) bool {
 			return true
 		}
 	}
-	return fieldExpressionMayFail(value)
+	return fieldExpressionMayFail(value) || fieldExpressionNeedsTypedTime(value)
+}
+
+func isVisibleDateTimeClaim(member *ast.MemberExpr) bool {
+	return member.GetTypeTag() == "DateTime" && !member.IsListType() && !member.IsNullable() && isIdentityMember(member)
+}
+
+// Retain the direct reader for simple scalar conditions. Complex claims use
+// the same typed read and optional-value rules as expressions in an API body.
+func needsTypedConditionClaim(member *ast.MemberExpr) bool {
+	if !isIdentityMember(member) {
+		return false
+	}
+	if member.IsNullable() || member.IsListType() {
+		return true
+	}
+	switch member.GetTypeTag() {
+	case "", "Int", "Float", "String", "Boolean", "Duration", "DateTime":
+		return false
+	default:
+		return !member.IsEnumType()
+	}
+}
+
+func (c *compiler) typedConditionClaim(member *ast.MemberExpr) string {
+	var body strings.Builder
+	sub := compiler{
+		b: &body, indent: "\t", inFunction: true, functionResult: c.valueTypeRef(member),
+		generator: c.generator, models: c.models, types: c.types, enums: c.enums,
+	}
+	value := sub.compileIdentityField(member)
+	return "api.ReadConditionValue(&_identity, func(identity auth.Claims) (_value " +
+		compiledFunctionGoType(sub.functionResult, c.models) + ", _err error) {\n" +
+		body.String() + "\treturn " + value + ", nil\n})"
 }
 
 // Reuse ordinary typed lowering and its short-circuit/error boundaries. Only
@@ -96,8 +132,12 @@ func compileVisibleWithCompiler(c *compiler, expression ast.Expr, enums map[stri
 	}
 	return compileConditionWithCompiler(c, expression, func(value ast.Expr) (string, bool) {
 		// Keep local identifiers under the compiler's lexical name bindings.
-		if _, member := value.(*ast.MemberExpr); !member {
+		member, ok := value.(*ast.MemberExpr)
+		if !ok {
 			return "", false
+		}
+		if needsTypedConditionClaim(member) {
+			return c.typedConditionClaim(member), true
 		}
 		code := compileVisibleCondition(value, enums, identity)
 		return code, code != ""

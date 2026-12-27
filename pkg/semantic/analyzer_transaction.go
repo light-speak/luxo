@@ -34,7 +34,7 @@ func (a *Analyzer) checkTransactionStatement(expression ast.Expr, scope *Scope) 
 	case *ast.TransactionExpr:
 		result = a.checkTransactionBlock(expression.Body, scope, expression.Pos, false)
 	case *ast.CallExpr:
-		if !isTransactionExpression(expression) || isDeclaredFunctionCall(expression, scope) {
+		if !isTransactionExpression(expression) || a.isDeclaredFunctionCall(expression, scope) {
 			return false
 		}
 		result = a.checkTransactionCall(expression, scope, false)

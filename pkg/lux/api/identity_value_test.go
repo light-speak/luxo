@@ -21,6 +21,23 @@ func identityValueForTest(t *testing.T, raw string) auth.ClaimValue {
 	return claims.Get("value")
 }
 
+func TestIdentityDateTimeUsesVerifiedString(t *testing.T) {
+	escaped := identityValueForTest(t, `"2026-01-02\u005403:04:05.123456789\u005a"`)
+	parsed, err := ReadIdentityDateTime(escaped)
+	if err != nil || !parsed.Equal(time.Date(2026, 1, 2, 3, 4, 5, 123456789, time.UTC)) {
+		t.Fatal(parsed, err)
+	}
+	for _, claim := range []auth.ClaimValue{{}, identityValueForTest(t, "42"), identityValueForTest(t, "null")} {
+		if allocations := testing.AllocsPerRun(100, func() {
+			if value, err := ReadIdentityDateTime(claim); err == nil || !value.IsZero() {
+				t.Fatal("non-string date accepted")
+			}
+		}); allocations != 0 {
+			t.Fatalf("non-string date allocated %v times", allocations)
+		}
+	}
+}
+
 func TestIdentityTypedValues(t *testing.T) {
 	date, err := ReadIdentityDateTime(identityValueForTest(t, `"2026-01-02T03:04:05.123456789Z"`))
 	if err != nil || date.Nanosecond() != 123456789 {
