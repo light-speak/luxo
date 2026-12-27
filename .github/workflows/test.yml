@@ -81,19 +81,22 @@ jobs:
             esac
           }
           if verified_parents; then
+            if classifier=$(git show "${EVENT_BASE_SHA}:scripts/classify-ci-scope.sh" 2>/dev/null) &&
+               result=$(git diff --raw --no-abbrev --no-renames --no-ext-diff --ignore-submodules=none -z \
+                 "$EVENT_BASE_SHA" "$TESTED_SHA" -- | bash -c "$classifier"); then
+              case "$result" in
+                docs-only|benchmark-only|react-only|typescript-only|dart-only|kotlin-only|go-interop) kind="$result" ;;
+              esac
+            fi
             if [[ "$EVENT_NAME" == push && -n "${CI_READ_TOKEN:-}" ]] &&
                git diff-index --cached --quiet "$EVENT_BASE_SHA" -- .github scripts/verified_merge.py scripts/classify-ci-scope.sh &&
                tree=$(git rev-parse 'HEAD^{tree}') &&
-               proof=$(python3 -I scripts/verified_merge.py "$tree") &&
+               proof=$(CI_TEST_SCOPE="$kind" python3 -I scripts/verified_merge.py "$tree") &&
                [[ "$proof" =~ ^[1-9][0-9]*\ coverage-[0-9]+-[0-9a-f]{40}$ ]]; then
-              printf 'Tree %s passed in PR run %s\n' "$tree" "$proof"
+              printf 'Tree %s passed the %s checks in PR run %s\n' "$tree" "$kind" "$proof"
               kind=verified-merge
-            elif classifier=$(git show "${EVENT_BASE_SHA}:scripts/classify-ci-scope.sh" 2>/dev/null) &&
-                 result=$(git diff --raw --no-abbrev --no-renames --no-ext-diff --ignore-submodules=none -z \
-                   "$EVENT_BASE_SHA" "$TESTED_SHA" -- | bash -c "$classifier"); then
-              case "$result" in
-                docs-only|benchmark-only|react-only|typescript-only|dart-only|kotlin-only) kind="$result" ;;
-              esac
+            elif [[ "$EVENT_NAME" == push && "$kind" == go-interop ]]; then
+              kind=full
             fi
           fi
           # A missing output never skips a check, including when the classifier fails.
@@ -1266,10 +1269,17 @@ jobs:
         run: dart analyze --fatal-infos
 
       - name: Test SDK
+        if: &sdk_suite ${{ needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.kind != 'go-interop' }}
         working-directory: packages/dart
         run: dart test --concurrency=1
 
+      - name: Test Go interoperability
+        if: ${{ needs.pr-test-scope.result == 'success' && needs.pr-test-scope.outputs.kind == 'go-interop' }}
+        working-directory: packages/dart
+        run: dart test --concurrency=1 test/go_interop_test.dart
+
       - name: Test JavaScript and Wasm precision and WebSocket adapter
+        if: *sdk_suite
         working-directory: packages/dart
         run: >-
           dart test -p node -c dart2js -c dart2wasm -j 1
@@ -1329,6 +1339,7 @@ jobs:
           ./gradlew --version
 
       - name: Test Kotlin SDK and Gradle plugin
+        if: *sdk_suite
         working-directory: packages/kotlin
         run: ./gradlew build :gradle-plugin:validatePlugins --no-daemon --warning-mode fail
 
@@ -1344,6 +1355,7 @@ jobs:
           go run ./tests/sdk-interop -run -enum-upgrade -gateway -- ./packages/kotlin/gradlew -p tests/sdk-interop/kotlin build --project-cache-dir .tmp/gradle-cache --no-daemon --warning-mode fail
 
       - name: Test external Kotlin consumer
+        if: *sdk_suite
         working-directory: tests/kotlin-consumer
         env:
           LUXO_INTROSPECTION_KEY: ci-fixture-key

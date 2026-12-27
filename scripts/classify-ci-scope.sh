@@ -15,6 +15,11 @@ source_name='([A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*'
 typescript="^packages/(client|react|vite-plugin)/src/$source_name\\.tsx?$"
 dart="^packages/dart/(bin|lib|test)/$source_name\\.dart$"
 kotlin="^packages/kotlin/(gradle-plugin/)?src/$source_name\\.kt$"
+backend="^(pkg|cmd|internal)/$source_name\\.go$"
+go_source=false
+interop_allowed=true
+docs=false
+benchmarks=false
 scope=
 header=
 while IFS= read -r -d '' header; do
@@ -30,9 +35,16 @@ while IFS= read -r -d '' header; do
   IFS= read -r -d '' changed_path || full_scope
   if [[ "$changed_path" == scripts/performance_test.go ||
         "$changed_path" =~ $tool_source || "$changed_path" =~ $layout_source ]]; then
-    file_scope=benchmark-only
+    benchmarks=true
+    [[ "$changed_path" == scripts/benchrun/* ]] || interop_allowed=false
+    continue
   elif [[ "$status" == M && "$changed_path" =~ $doc_source ]]; then
-    file_scope=docs-only
+    docs=true
+    case "$changed_path" in
+      README.md|README_CN.md|docs/reference.md|docs/reference.zh.md) ;;
+      *) interop_allowed=false ;;
+    esac
+    continue
   elif [[ "$changed_path" =~ $typescript ]]; then
     # React tests consume the client and generator. Neither imports React.
     if [[ "$changed_path" == packages/react/* && "$scope" != typescript-only ]]; then
@@ -45,6 +57,13 @@ while IFS= read -r -d '' header; do
     file_scope=dart-only
   elif [[ "$changed_path" =~ $kotlin ]]; then
     file_scope=kotlin-only
+  elif [[ "$changed_path" =~ $backend ]]; then
+    # Protocol, layout and test inputs with their own consumers must stay full.
+    case "$changed_path" in
+      internal/benchlayout/*|internal/wire/*|pkg/lux/codec/*|pkg/lux/rpc/*|*/testdata/*) full_scope ;;
+    esac
+    go_source=true
+    continue
   else
     full_scope
   fi
@@ -52,5 +71,17 @@ while IFS= read -r -d '' header; do
   scope="$file_scope"
 done
 
-[[ -n "$scope" && -z "$header" ]] || full_scope
+[[ -z "$header" ]] || full_scope
+if [[ -n "$scope" ]]; then
+  [[ "$go_source" == false && "$docs" == false && "$benchmarks" == false ]] || full_scope
+elif [[ "$go_source" == true ]]; then
+  [[ "$interop_allowed" == true ]] || full_scope
+  scope=go-interop
+elif [[ "$docs" == true && "$benchmarks" == false ]]; then
+  scope=docs-only
+elif [[ "$benchmarks" == true && "$docs" == false ]]; then
+  scope=benchmark-only
+else
+  full_scope
+fi
 printf '%s\n' "$scope"

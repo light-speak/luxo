@@ -52,7 +52,7 @@ func TestCIScopeRequiresOrdinaryFilesWithKnownConsumers(t *testing.T) {
 		{"symlink", record("000000 120000", "A", "packages/dart/lib/user.dart"), "full"},
 		{"benchmark report prose", modified("docs/benchmarks/native-rpc.md"), "docs-only"},
 		{"benchmark report data", modified("docs/benchmarks/4891d13-postgresql.json"), "full"},
-		{"docs and production", modified("README.md") + modified("pkg/lux/schema/convert.go"), "full"},
+		{"docs and production", modified("README.md") + modified("pkg/lux/schema/convert.go"), "go-interop"},
 		{"docs and benchmark code", modified("README_CN.md") + benchmarkFiles, "full"},
 		{"deleted public reference", record("100644 000000", "D", "docs/reference.md"), "full"},
 		{"changed package installation guide", modified("packages/dart/README.md"), "full"},
@@ -60,11 +60,36 @@ func TestCIScopeRequiresOrdinaryFilesWithKnownConsumers(t *testing.T) {
 		{"empty", "", "full"},
 		{"Go runtime", benchmarkFiles + modified("pkg/lux/codec/wire.go"), "full"},
 		{"HTTP runtime and benchmark tools", transportBenchmarkFiles + modified("pkg/lux/api/stream_prepare.go"), "full"},
+		{"RPC contract", modified("pkg/lux/rpc/header.go"), "full"},
+		{"shared wire helpers", modified("internal/wire/check.go"), "full"},
+		{"embedded test data", modified("pkg/codegen/testdata/fixture.go"), "full"},
 		{"SDK and benchmark tools", transportBenchmarkFiles + modified("packages/client/src/transport.ts"), "full"},
-		{"shared compiler", modified("pkg/codegen/compile.go"), "full"},
+		{"shared compiler", modified("pkg/codegen/compile.go"), "go-interop"},
+		{"only Go and reference", modified("cmd/luxo/gen.go") + modified("docs/reference.zh.md") + modified("internal/builtin/member.go"), "go-interop"},
+		{"test and production", modified("pkg/semantic/foo_test.go") + modified("pkg/semantic/analyzer.go"), "go-interop"},
+		{"new Go source", record("000000 100644", "A", "pkg/lux/api/handler.go"), "go-interop"},
+		{"benchmark fixture and generator", modified("scripts/benchrun/fixture.go") + modified("pkg/codegen/model.go"), "go-interop"},
+		{"reference before benchmark", modified("docs/reference.md") + modified("scripts/benchrun/sealed_fixture.go") + modified("pkg/codegen/handler.go"), "go-interop"},
+		{"reference after benchmark", modified("pkg/codegen/handler.go") + modified("scripts/benchrun/sealed_fixture.go") + modified("docs/reference.md"), "go-interop"},
+		{"Go and benchmark layout", modified("pkg/codegen/model.go") + modified("internal/benchlayout/profile.go"), "full"},
+		{"Go and benchmark plan", modified("scripts/benchplan/inventory.go") + modified("pkg/codegen/model.go"), "full"},
+		{"Go and benchmark docs", modified("docs/benchmarks/native-rpc.md") + modified("pkg/codegen/model.go"), "full"},
+		{"Go test only keeps interop", modified("pkg/semantic/analyzer_test.go"), "go-interop"},
+		{"mixed third party files", benchmarkFiles + modified("README.md") + modified("packages/dart/lib/foo.dart"), "full"},
+		{"Go and SDK test", modified("pkg/codegen/model.go") + modified("packages/dart/test/example_test.dart"), "full"},
+		{"Go and package metadata", modified("pkg/lux/example.go") + modified("packages/kotlin/gradle.properties"), "full"},
+		{"Go and protocol corpus", modified("pkg/lux/example.go") + modified("pkg/lux/codec/testdata/protocol-v1.json"), "full"},
+		{"Go and module", modified("pkg/lux/example.go") + modified("cmd/luxo/go.mod"), "full"},
+		{"Go and release", modified("pkg/lux/example.go") + modified("VERSION"), "full"},
+		{"Go and Kotlin fixture", modified("pkg/lux/example.go") + modified("tests/sdk-interop/kotlin/build.gradle.kts"), "full"},
+		{"Go and interop", modified("pkg/lux/example.go") + modified("tests/sdk-interop/main.go"), "full"},
+		{"Go and workflow", modified("pkg/lux/example.go") + modified(".github/workflows/test.yml"), "full"},
+		{"Go and ambiguous path", modified("pkg/lux/example.go") + modified("pkg/src/../change.go"), "full"},
+		{"Go and truncated record", modified("pkg/lux/example.go") + "missing", "full"},
+		{"Go and symlink", modified("pkg/lux/example.go") + record("000000 120000", "A", "pkg/lux/alias.go"), "full"},
 		{"unlisted layout file", transportBenchmarkFiles + modified("internal/benchlayout/new.go"), "full"},
 		{"nested layout file", modified("internal/benchlayout/testdata/profile.go"), "full"},
-		{"other internal package", modified("internal/inferred/inferred.go"), "full"},
+		{"other internal package", modified("internal/inferred/inferred.go"), "go-interop"},
 		{"Go dependency", modified("go.sum"), "full"},
 		{"nested module", modified("scripts/benchrun/go.mod"), "full"},
 		{"layout module", modified("internal/benchlayout/go.mod"), "full"},
@@ -109,7 +134,10 @@ func TestCIScopeRunsProductChecksForUnclassifiedRevisions(t *testing.T) {
 		{"identical tested merge", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture MATCH=1\n", "verified-merge"},
 		{"changed CI implementation", "export EVENT_NAME=push ONLY_PARENT=1 CI_READ_TOKEN=fixture MATCH=1 CI_CHANGED=1 DIFF_PATH=.github/workflows/test.yml\n", "full"},
 		{"unknown prior checks", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=pkg/codegen/handler.go\n", "full"},
-		{"PR cannot reuse a run", "export MATCH=1 CI_READ_TOKEN=fixture DIFF_PATH=pkg/codegen/handler.go\n", "full"},
+		{"eligible tested merge", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=pkg/codegen/handler.go REQUIRE_SCOPE=go-interop MATCH=1\n", "verified-merge"},
+		{"unrelated SDK proof", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=VERSION REQUIRE_SCOPE=go-interop MATCH=1\n", "full"},
+		{"classification failed", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=pkg/codegen/handler.go DIFF_FAILED=1 REQUIRE_SCOPE=go-interop MATCH=1\n", "full"},
+		{"PR cannot reuse a run", "export MATCH=1 CI_READ_TOKEN=fixture DIFF_PATH=pkg/codegen/handler.go\n", "go-interop"},
 		{"main merge", "export EVENT_NAME=push EVENT_HEAD_SHA= DIFF_PATH=packages/dart/lib/src/client.dart\n", "dart-only"},
 		{"non-contiguous push", "export EVENT_NAME=push EVENT_BASE_SHA=$EVENT_HEAD_SHA ONLY_PARENT=1\n", "full"},
 		{"invalid PR parent count", "export ONLY_PARENT=1\n", "full"},
@@ -138,6 +166,7 @@ func runCIScopeWorkflowStep(t *testing.T, step, adjustment string) string {
 	fixture.write(t, "trusted-classifier.sh", readQualityFile(t, "classify-ci-scope.sh"))
 	fixture.tool(t, "python3", `
   [ "${MATCH:-}" = 1 ] && [ "$1" = -I ] && [ "$2" = scripts/verified_merge.py ] || exit 1
+  [ -z "${REQUIRE_SCOPE:-}" ] || [ "${CI_TEST_SCOPE:-}" = "$REQUIRE_SCOPE" ] || exit 1
   printf '42 coverage-7-%s\n' "$ACTUAL_HEAD_SHA"`, false)
 	fixture.tool(t, "bash", "exec /bin/bash \"$@\"", false)
 	fixture.tool(t, "git", `
@@ -182,7 +211,7 @@ func TestCISelectsOnlyIndependentChecks(t *testing.T) {
 		{"packages/kotlin/src/test/Auth.kt", "kotlin-only", "go lint performance ts dart"},
 		{"README_CN.md", "docs-only", "go lint performance ts dart kotlin"},
 		{"scripts/benchgate/report.go", "benchmark-only", "go ts dart kotlin"},
-		{"pkg/codegen/handler.go", "full", ""},
+		{"pkg/codegen/handler.go", "go-interop", ""},
 		{"scripts/classify-ci-scope.sh", "full", ""},
 		{".github/workflows/test.yml", "full", ""},
 	} {
@@ -226,6 +255,38 @@ func TestCISelectsOnlyIndependentChecks(t *testing.T) {
 
 func scopeGuard(group string) string {
 	return "(needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs." + group + " != 'skip')"
+}
+
+func TestBackendPRRetainsSDKInterop(t *testing.T) {
+	const own = "${{ needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.kind != 'go-interop' }}"
+	workflow := readQualityWorkflow(t)
+	required := map[string]string{
+		"Test SDK": own,
+		"Test JavaScript and Wasm precision and WebSocket adapter": own,
+		"Test Kotlin SDK and Gradle plugin":                        own,
+		"Test external Kotlin consumer":                            own,
+		"Test Go interoperability":                                 "${{ needs.pr-test-scope.result == 'success' && needs.pr-test-scope.outputs.kind == 'go-interop' }}",
+	}
+	for _, job := range []string{"sdk-dart", "sdk-kotlin"} {
+		for _, step := range workflow.Jobs[job].Steps {
+			if when, ok := required[step.Name]; ok {
+				if step.If != when || step.ContinueOnError {
+					t.Errorf("unexpected condition or non-blocking check %s: %s", step.Name, step.If)
+				}
+				delete(required, step.Name)
+			}
+			if strings.Contains(step.Run, "./tests/sdk-interop") && step.If != "" {
+				t.Errorf("real Kotlin consumer must run in both modes: %s", step.Name)
+			}
+			if step.Name == "Test Go interoperability" && (job != "sdk-dart" ||
+				step.Run != "dart test --concurrency=1 test/go_interop_test.dart") {
+				t.Errorf("Dart must exercise the real Go consumer: %s", step.Run)
+			}
+		}
+	}
+	if len(required) > 0 {
+		t.Fatalf("missing required SDK test steps: %v", required)
+	}
 }
 
 func TestCIScopeRetainsLightweightChecks(t *testing.T) {

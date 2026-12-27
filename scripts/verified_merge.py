@@ -8,7 +8,7 @@ import urllib.request
 SHA = re.compile("[0-9a-f]{40}")
 
 
-def full_checks_passed(jobs):
+def required_checks_passed(jobs, scope):
     names = {job["name"] for job in jobs if job["conclusion"] == "success"}
     expected = {
         "pr-test-scope", "test", "go-coverage", "codegen-coverage",
@@ -17,10 +17,27 @@ def full_checks_passed(jobs):
         "sdk-ts (client)", "sdk-ts (react)", "sdk-ts (vite-plugin)",
         "race (0)", "race (1)", "race (2)", "race (3)",
     }
-    return expected <= names and sum(name.startswith("sdk-dart (") for name in names) == 2
+    dart = {"sdk-dart (3.13.0)", "sdk-dart (3.13.4)"}
+    if not (expected | dart) <= names:
+        return False
+    # A green job alone cannot distinguish a Go integration run from a full
+    # SDK suite. The push recomputes the required scope from its own parents.
+    kotlin_steps = {"Test generated Kotlin client against Go",
+                    "Test Kotlin gateway responses, errors and stream terminals",
+                    "Test old Kotlin SDK against new enum services"}
+    dart_steps = {"Test Go interoperability"}
+    if scope != "go-interop":
+        kotlin_steps.update({"Test Kotlin SDK and Gradle plugin", "Test external Kotlin consumer"})
+        dart_steps = {"Test SDK", "Test JavaScript and Wasm precision and WebSocket adapter"}
+    for job in jobs:
+        if job["name"] in dart or job["name"] == "sdk-kotlin":
+            steps = {s["name"] for s in job.get("steps", []) if s["conclusion"] == "success"}
+            if not (dart_steps if job["name"] in dart else kotlin_steps) <= steps:
+                return False
+    return True
 
 
-def verified_run(get, pushed, base, tree):
+def verified_run(get, pushed, base, tree, scope="full"):
     pulls = get(f"commits/{pushed}/pulls")
     if len(pulls) != 1:
         return None
@@ -46,7 +63,7 @@ def verified_run(get, pushed, base, tree):
     if len(matches) != 1:
         return None
     merge = matches[0][1]
-    if not full_checks_passed(get(f"actions/runs/{run_id}/jobs?per_page=100")["jobs"]):
+    if not required_checks_passed(get(f"actions/runs/{run_id}/jobs?per_page=100")["jobs"], scope):
         return None
     commit = get(f"git/commits/{merge}")
     if (commit["sha"] == merge and commit["tree"]["sha"] == tree and
@@ -70,7 +87,7 @@ def main(tree):
     if os.environ["EVENT_NAME"] != "push" or not all(map(SHA.fullmatch, inputs)):
         return 1
     try:
-        run = verified_run(github, *inputs)
+        run = verified_run(github, *inputs, scope=os.environ.get("CI_TEST_SCOPE", "full"))
     except (OSError, ValueError, LookupError, TypeError) as exc:
         print(f"Cannot verify previous run ({type(exc).__name__})", file=sys.stderr)
         return 1
