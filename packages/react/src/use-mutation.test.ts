@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 
-import { act, renderHook, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, waitFor } from '@testing-library/react'
+import { createElement, startTransition, Suspense, useLayoutEffect } from 'react'
 import { describe, expect, it, vi } from 'vitest'
+import { QueryClientProvider } from './provider'
 import { QueryClient, type QueryFunctionContext } from './query-client'
 import { useLuxoMutation } from './use-mutation'
 import { useLuxoQuery } from './use-query'
@@ -118,6 +120,87 @@ describe('useLuxoMutation', () => {
     expect(reads.A).toHaveBeenCalledOnce()
     expect(reads.B).toHaveBeenCalledOnce()
     expect(queryClient.getQueryData(keys.B)).toBe('closed')
+  })
+
+  it('uses the committed project for each mutation during a suspended transition', async () => {
+    type Project = 'A' | 'B'
+    type Mutate = (ticket: number) => Promise<Project>
+    const clients = { A: new QueryClient(), B: new QueryClient() }
+    const invalidateA = vi.spyOn(clients.A, 'invalidateQueries')
+    const invalidateB = vi.spyOn(clients.B, 'invalidateQueries')
+    const callbacks = { A: vi.fn(), B: vi.fn() }
+    const attempted = vi.fn<(project: Project) => void>()
+    const committed = vi.fn<(project: Project, mutate: Mutate) => void>()
+    let ready = false
+    let releaseB!: () => void
+    const suspended = new Promise<void>(resolve => { releaseB = resolve })
+    let finishA!: (value: Project) => void
+    const pendingA = new Promise<Project>(resolve => { finishA = resolve })
+    const write = vi.fn(async (project: Project, ticket: number) => ticket === 1 ? pendingA : project)
+
+    function CommitProbe({ project, mutate }: { project: Project; mutate: Mutate }) {
+      useLayoutEffect(() => {
+        committed(project, mutate)
+        if (project === 'B') void mutate(3)
+      }, [project, mutate])
+      return null
+    }
+
+    function ProjectPage({ project }: { project: Project }) {
+      const { mutate } = useLuxoMutation((ticket: number) => write(project, ticket), {
+        onSuccess: callbacks[project],
+        invalidateQueries: [['tickets', project]],
+      })
+      attempted(project)
+      if (project === 'B' && !ready) throw suspended
+      return createElement('div', null,
+        createElement('button', { onClick: () => { void mutate(1) } }, `Start ${project}`),
+        createElement('button', { onClick: () => { void mutate(2) } }, `Save ${project}`),
+        createElement(CommitProbe, { project, mutate }),
+      )
+    }
+
+    function page(project: Project) {
+      return createElement(QueryClientProvider, {
+        client: clients[project],
+        children: createElement(Suspense, { fallback: 'Loading project' }, createElement(ProjectPage, { project })),
+      })
+    }
+
+    const view = render(page('A'))
+    const mutate = committed.mock.calls[0][1]
+    fireEvent.click(view.getByRole('button', { name: 'Start A' }))
+    await act(async () => { startTransition(() => view.rerender(page('B'))) })
+    expect(attempted).toHaveBeenCalledWith('B')
+    expect(committed.mock.calls).toEqual([['A', mutate]])
+    expect(view.queryByRole('button', { name: 'Save B' })).toBeNull()
+
+    await act(async () => { fireEvent.click(view.getByRole('button', { name: 'Save A' })) })
+    expect({
+      writes: write.mock.calls,
+      callbacks: [callbacks.A.mock.calls, callbacks.B.mock.calls],
+      invalidations: [invalidateA.mock.calls, invalidateB.mock.calls],
+    }).toEqual({
+      writes: [['A', 1], ['A', 2]],
+      callbacks: [[['A', 2]], []],
+      invalidations: [[[{ queryKey: ['tickets', 'A'] }]], []],
+    })
+
+    await act(async () => {
+      ready = true
+      releaseB()
+    })
+    expect(view.getByRole('button', { name: 'Save B' })).toBeTruthy()
+    expect(committed.mock.calls).toEqual([['A', mutate], ['B', mutate]])
+    expect(write.mock.calls).toEqual([['A', 1], ['A', 2], ['B', 3]])
+    expect(callbacks.B).toHaveBeenCalledExactlyOnceWith('B', 3)
+    expect(invalidateB).toHaveBeenCalledExactlyOnceWith({ queryKey: ['tickets', 'B'] })
+
+    await act(async () => { finishA('A') })
+    expect(callbacks.A.mock.calls).toEqual([['A', 2], ['A', 1]])
+    expect(invalidateA.mock.calls).toEqual([[{ queryKey: ['tickets', 'A'] }], [{ queryKey: ['tickets', 'A'] }]])
+    expect(callbacks.B).toHaveBeenCalledOnce()
+    expect(invalidateB).toHaveBeenCalledOnce()
   })
 
   it.each(['throw', 'reject'] as const)('resolves a saved mutation and refreshes active queries when onSuccess can %s', async kind => {
