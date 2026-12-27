@@ -400,6 +400,12 @@ type generatedLoaders struct {
 	computed bool
 }
 
+// Keep the source-only entry point available when the loader benchmark
+// compiles independently. Full generation also needs the transaction bindings.
+func (g *GeneratorContext) generateDataLoaderFile(result *semantic.Result, packageName string, enums, softModels map[string]bool) []byte {
+	return g.emitDataLoaders(result, packageName, enums, softModels).source
+}
+
 func (g *GeneratorContext) emitDataLoaders(result *semantic.Result, packageName string, enums map[string]bool, externalSoftModels map[string]bool) generatedLoaders {
 	var inputs dataLoaderInputs
 	if g.bindingPlan != nil && g.bindingPlan.source == result && g.bindingPlan.loaders != nil {

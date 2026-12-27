@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -188,11 +189,48 @@ func TestQueueStreamNameRequiresItsPhysicalAdapter(t *testing.T) {
 	}
 }
 
-func TestCompilerBenchmarkProfilesMatchNativeFixtures(t *testing.T) {
+func compilerFixtureRoot(t *testing.T) string {
+	t.Helper()
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(root, ".tmp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func TestRelationLoaderProfileRunsWithoutOtherTestFiles(t *testing.T) {
+	root := compilerFixtureRoot(t)
+	overlay, cleanup, err := compileOverlay(root, benchlayout.CodegenPackage, false, benchlayout.CodegenRelationLoaderProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := cleanup(); err != nil {
+			t.Error(err)
+		}
+	}()
+	// A matching source digest cannot prove that the isolated fixture links.
+	name := benchlayout.CodegenRelationLoaderBenchmark
+	cmd := exec.CommandContext(t.Context(), "go", "test", "-mod=readonly", "-overlay="+overlay,
+		"-run=^$", "-bench=^"+name+"$", "-benchtime=1x", "-count=1", "-cpu=2", "./"+benchlayout.CodegenPackage)
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "GOWORK=off")
+	data, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("isolated relation loader: %v\n%s", err, data)
+	}
+	for _, suffix := range []string{"/1/metadata", "/1/source", "/128/metadata", "/128/source"} {
+		if !bytes.Contains(data, []byte(name+suffix+"-2")) {
+			t.Errorf("missing %s%s in isolated output:\n%s", name, suffix, data)
+		}
+	}
+}
+
+func TestCompilerBenchmarkProfilesMatchNativeFixtures(t *testing.T) {
+	root := compilerFixtureRoot(t)
 	for _, tc := range []struct{ pkg, profile, name, sourceHash, projectionHash string }{
 		{"pkg/lux/luvia", "luvia-latency-percentiles", "metrics_json_test.go",
 			"3956d8a85e34e50d5cf063966b1280b66816c0b5e7f942453d91ee8e765e5632", "964ac247762369401367e3bdcfe1568c317821432ddc2815ebb78d472bd4b3d5"},
