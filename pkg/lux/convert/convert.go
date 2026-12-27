@@ -6,11 +6,102 @@ import (
 	"fmt"
 	gomath "math"
 	"strconv"
+	"strings"
 )
 
 // ToString converts any value to its string representation.
 func ToString(v any) string {
 	return fmt.Sprint(v)
+}
+
+// ListToString formats a scalar list using the compiler-selected element formatter.
+func ListToString[T any](values []T, format func(T) string) string {
+	return formatList(values, func(out *strings.Builder, value T) {
+		out.WriteString(format(value))
+	})
+}
+
+// IntegerListToString writes the decimal values directly into one output buffer.
+func IntegerListToString[T byte | int64](values []T) string {
+	if len(values) == 0 {
+		return "[]"
+	}
+	// Two brackets and one space between adjacent values.
+	size := len(values) + 1
+	for _, value := range values {
+		size += integerWidth(int64(value))
+	}
+	var text strings.Builder
+	text.Grow(size)
+	// Keep room for the next separator and a signed int64.
+	var block [256]byte
+	buf := block[:0]
+	sep := byte('[')
+	for _, value := range values {
+		if cap(buf)-len(buf) < 21 {
+			text.Write(buf)
+			buf = block[:0]
+		}
+		buf = append(buf, sep)
+		buf = appendInteger(buf, int64(value))
+		sep = ' '
+	}
+	text.Write(buf)
+	text.WriteByte(']')
+	return text.String()
+}
+
+func integerWidth(value int64) int {
+	width := 1
+	if value < 0 {
+		width++
+	}
+	// Dividing the signed value also handles MinInt64 without negation.
+	for value <= -10 || value >= 10 {
+		value /= 10
+		width++
+	}
+	return width
+}
+
+func appendInteger(dst []byte, value int64) []byte {
+	n := uint64(value)
+	switch {
+	case n < 10:
+		return append(dst, '0'+byte(n))
+	case n < 100:
+		return append(dst, '0'+byte(n/10), '0'+byte(n%10))
+	case n < 1000:
+		return append(dst, '0'+byte(n/100), '0'+byte(n/10%10), '0'+byte(n%10))
+	default:
+		return strconv.AppendInt(dst, value, 10)
+	}
+}
+
+// FloatListToString uses the same precision and exponent rules as ToString.
+func FloatListToString(values []float64) string {
+	return formatList(values, func(out *strings.Builder, value float64) {
+		var digits [32]byte
+		out.Write(strconv.AppendFloat(digits[:0], value, 'g', -1, 64))
+	})
+}
+
+func formatList[T any](values []T, write func(*strings.Builder, T)) string {
+	if len(values) == 0 {
+		return "[]"
+	}
+	var text strings.Builder
+	// Start with a short scalar and a separator for each value.
+	text.Grow(len(values)*4 + 1)
+	text.WriteByte('[')
+	for i, value := range values {
+		if i > 0 {
+			text.WriteByte(' ')
+		}
+		write(&text, value)
+	}
+	text.WriteByte(']')
+	return text.String()
 }
 
 // ToInt converts a value to int64.
@@ -21,16 +112,13 @@ func ToInt(v any) (int64, error) {
 	case int:
 		return int64(val), nil
 	case float64:
-		return floatToInt(val)
+		return FloatToInt(val)
 	case float32:
-		return floatToInt(float64(val))
+		return FloatToInt(float64(val))
 	case string:
 		return strconv.ParseInt(val, 10, 64)
 	case bool:
-		if val {
-			return 1, nil
-		}
-		return 0, nil
+		return BoolToInt(val), nil
 	case uint64:
 		if val > gomath.MaxInt64 {
 			return 0, fmt.Errorf("convert: uint64 %d overflows int64", val)
@@ -41,9 +129,8 @@ func ToInt(v any) (int64, error) {
 	}
 }
 
-// toIntReflect handles less common integer types.
-// floatToInt converts a float64 to int64 with NaN/Inf/overflow guards.
-func floatToInt(f float64) (int64, error) {
+// FloatToInt converts a float64 to int64 with NaN/Inf/overflow guards.
+func FloatToInt(f float64) (int64, error) {
 	if gomath.IsNaN(f) || gomath.IsInf(f, 0) {
 		return 0, fmt.Errorf("convert: float %v cannot be converted to int64", f)
 	}
@@ -83,9 +170,9 @@ func toIntReflect(v any) (int64, error) {
 func ToFloat(v any) (float64, error) {
 	switch val := v.(type) {
 	case float64:
-		return finiteFloat(val)
+		return FiniteFloat(val)
 	case float32:
-		return finiteFloat(float64(val))
+		return FiniteFloat(float64(val))
 	case int:
 		return float64(val), nil
 	case int64:
@@ -93,10 +180,7 @@ func ToFloat(v any) (float64, error) {
 	case string:
 		return StringToFloat(val)
 	case bool:
-		if val {
-			return 1, nil
-		}
-		return 0, nil
+		return float64(BoolToInt(val)), nil
 	default:
 		return toFloatReflect(v)
 	}
@@ -104,7 +188,8 @@ func ToFloat(v any) (float64, error) {
 
 var errNonFiniteFloat = errors.New("convert: Float must be finite")
 
-func finiteFloat(value float64) (float64, error) {
+// FiniteFloat rejects non-finite Float values at the conversion boundary.
+func FiniteFloat(value float64) (float64, error) {
 	if gomath.IsNaN(value) || gomath.IsInf(value, 0) {
 		return 0, errNonFiniteFloat
 	}
@@ -181,4 +266,20 @@ func StringToFloat(s string) (float64, error) {
 		return 0, &strconv.NumError{Func: "ParseFloat", Num: s, Err: strconv.ErrRange}
 	}
 	return value, nil
+}
+
+// BoolToInt maps true to one and false to zero.
+func BoolToInt(value bool) int64 {
+	if value {
+		return 1
+	}
+	return 0
+}
+
+// Nullable converts a checked scalar to the nullable representation used by try conversions.
+func Nullable[T int64 | float64](value T, err error) *T {
+	if err != nil {
+		return nil
+	}
+	return &value
 }

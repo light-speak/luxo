@@ -118,18 +118,17 @@ api namespace(): Int { return Item.count() }
 func TestIdentityContextKeepsAuthenticatedAccess(t *testing.T) {
 	result := analyze(t, `
 model Detail @noTime { id: Int @id }
-model User @noTime @withAuth(stores: [id, name, detail]) {
- id: Int @id name: String detailId: Int detail: Detail
+model User @noTime @withAuth(stores: [id, name, detail, load]) {
+ id: Int @id name: String detailId: Int detail: Detail load: String
 }
 api identityID(): Int @auth { return my.id }
 api identityName(): String @auth { return my.name }
 api identityModel(): Int @auth { return my.detail.id }
-api identityLoad(): String @auth { val loaded = my.load(name, role) return "done" }
 `)
 	expectNoErrors(t, result)
 	identity := result.Types["Identity"]
-	if identity == nil || identity.Kind != TypeModel || identity.Fields["load"].Type != identity {
-		t.Fatal("runtime identity context or its load method was replaced")
+	if identity == nil || identity.Kind != TypeModel || identity.Fields["load"] != nil {
+		t.Fatal("runtime identity context advertises an unsupported load method")
 	}
 	if result.Types["User"].Fields["detail"].Type.Name != "Detail" {
 		t.Fatal("a declared stored model lost its type")

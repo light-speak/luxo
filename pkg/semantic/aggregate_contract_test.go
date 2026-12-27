@@ -6,6 +6,7 @@ import (
 )
 
 func TestAggregateIgnoresNonModelReceivers(t *testing.T) {
+	expectError(t, analyze(t, `fn invalid(): Int { return missing.sum(price) }`), "missing")
 	for _, typ := range []*ResolvedType{{Kind: TypeInt}, {Kind: TypeQueryBuilder}, {Kind: TypeModel, IsList: true}} {
 		a := &Analyzer{}
 		scope := NewScope()

@@ -451,7 +451,7 @@ func TestAppDatabaseRequirementsIncludeEveryBody(t *testing.T) {
 	if fileAppUsesDatabase(&ast.File{Middlewares: []*ast.MiddlewareDecl{{Body: &ast.Block{}}}}) {
 		t.Fatal("empty middleware unexpectedly requires a database")
 	}
-	legacy := &ast.Block{Stmts: []ast.Stmt{&ast.ExprStmt{Expr: &ast.CallExpr{Func: &ast.Ident{Name: "transaction"}}}}}
+	legacy := &ast.Block{Stmts: []ast.Stmt{&ast.ExprStmt{Expr: transactionCallFixture()}}}
 	if !bodyContainsTransaction(legacy) {
 		t.Fatal("internal transaction-call AST lost detection")
 	}

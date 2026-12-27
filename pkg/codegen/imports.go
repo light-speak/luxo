@@ -21,7 +21,14 @@ func writeOptionalStandardImports(b *strings.Builder, packages generatedImports,
 	}
 }
 
+func writeRuntimeMathImport(b *strings.Builder, packages generatedImports) {
+	if packages.has("luxomath") {
+		b.WriteString("\tluxomath \"github.com/light-speak/luxo/pkg/lux/math\"\n")
+	}
+}
+
 func writeRuntimeUtilityImports(b *strings.Builder, packages generatedImports) {
+	writeRuntimeMathImport(b, packages)
 	for _, name := range []string{"str", "convert", "dataloader"} {
 		if packages.has(name) {
 			fmt.Fprintf(b, "\t\"github.com/light-speak/luxo/pkg/lux/%s\"\n", name)
@@ -223,7 +230,7 @@ func generatedPackageBit(name string) generatedImports {
 		return 1 << 17
 	case "jsonutil":
 		return 1 << 18
-	case "str", "convert", "dataloader", "api":
+	case "str", "convert", "dataloader", "api", "luxomath":
 		return generatedUtilityPackageBit(name)
 	case "context":
 		return 1 << 21
@@ -248,6 +255,8 @@ func generatedUtilityPackageBit(name string) generatedImports {
 		return 1 << 24
 	case "api":
 		return 1 << 25
+	case "luxomath":
+		return 1 << 27
 	}
 	return 0
 }

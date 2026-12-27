@@ -19,6 +19,9 @@ func (c *compiler) compileTypeTest(expr *ast.BinaryExpr) string {
 		return "false"
 	}
 	value := c.compileBooleanValue(expr.Left)
+	if value == "nil" {
+		return "false"
+	}
 	matching := !expr.Left.IsListType() && c.matchesTypeTest(expr.Left.GetTypeTag(), target.GetTypeTag())
 	if matching && expr.Left.IsNullable() {
 		return "(" + value + " != nil)"

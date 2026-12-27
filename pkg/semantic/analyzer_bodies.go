@@ -237,8 +237,23 @@ func (a *Analyzer) checkStmt(stmt ast.Stmt, scope *Scope) {
 		a.checkForStmt(s, scope)
 
 	case *ast.ReturnStmt:
+		if a.expectedReturn == scopeLetReturn {
+			a.checkExpr(s.Value, scope)
+			a.letReturns = append(a.letReturns, s)
+			break
+		}
+		if a.expectedReturn == transactionResultReturn {
+			a.addError(s.Pos, "return cannot exit a transaction expression; use the final expression as its value / return 不能退出事务表达式；请用最后一条表达式提供结果")
+			a.checkExpr(s.Value, scope)
+			break
+		}
 		if a.expectedReturn == discardedWhenReturn {
-			a.checkDiscardedWhenValue(s.Value, scope)
+			if !a.checkTransactionStatement(s.Value, scope) {
+				a.checkDiscardedWhenValue(s.Value, scope)
+			}
+			break
+		}
+		if isVoidResult(a.expectedReturn) && a.checkTransactionStatement(s.Value, scope) {
 			break
 		}
 		if s.Value == nil {
@@ -270,7 +285,9 @@ func (a *Analyzer) checkStmt(stmt ast.Stmt, scope *Scope) {
 		case *ast.AwaitExpr:
 			a.checkAwaitStatement(expression, scope)
 		default:
-			a.checkExpr(expression, scope)
+			if !a.checkTransactionStatement(expression, scope) {
+				a.checkExpr(expression, scope)
+			}
 		}
 	}
 }
@@ -306,6 +323,9 @@ func (a *Analyzer) checkValStmt(s *ast.ValStmt, scope *Scope) {
 		a.addError(s.Pos, "void operation cannot initialize a variable / 无返回值操作不能初始化变量")
 		return
 	}
+	if a.rejectUntypedNullTransaction(s, exprType) {
+		return
+	}
 	if exprType != nil && exprType.Kind == TypeTuple {
 		if await, ok := s.Value.(*ast.AwaitExpr); ok && a.rejectAwaitTupleBinding(s, await, exprType) {
 			return
@@ -324,6 +344,9 @@ func (a *Analyzer) checkValStmt(s *ast.ValStmt, scope *Scope) {
 		if isEmptyListExpr(s.Value) {
 			a.setExprResolvedType(s.Value, declaredType)
 		}
+	} else if isNullType(exprType) {
+		a.addError(s.Pos, "null initializer requires a declared nullable type / null 初始化器需要声明可空类型")
+		return
 	}
 	if len(s.Names) > 0 {
 		a.defineDestructured(s, exprType, scope)

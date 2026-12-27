@@ -141,6 +141,19 @@ val sure = maybe ?: throw error.not_found
 例如 `(maybeEnabled ?: false) && hasAccess` 或 `maybeEnabled ?: (enabled && hasAccess)`。
 算术运算照常按优先级求值，`maybeCount ?: base + 1` 的缺省值是 `base + 1`。
 
+`?.let` 只在接收者有值时执行，块内的 `it` 已排除空值。下例中，未传值或传入无效数字会得到 10。
+输入 `"0"` 能成功转换，经过 `clampInt` 后得到 1。
+
+```luxo
+fn readLimit(raw: String?): Int {
+  val number = raw?.let { convert.tryInt(it) } ?: 10
+  return math.clampInt(number, 1, 100)
+}
+```
+
+转换失败时，`convert.tryInt`、`convert.tryFloat` 返回 `null`，`convert.toInt`、`convert.toFloat` 传播错误。
+`math`、`convert`、`json.valid`、`json.rawMessage` 使用位置参数。
+
 ### 模式匹配 — `when`
 
 `when` 取代 if/else 多分支逻辑：
@@ -162,7 +175,8 @@ when(result) {
 覆盖每个变体。可空主体还需覆盖 `null`。动态表达式可用于匹配，其值由运行时决定。使用 `else`
 覆盖剩余情况，包括开放类型和无主体的 `when`。
 
-新分支的括号条件可以另起一行，前一分支可使用单行值。
+条件按顺序求值，匹配后停止。`else` 必须放在最后。编译器会拒绝重复的字面量分支，包括写法不同但数值相同的常量。
+前一分支使用单行值时，新分支的括号条件或负数字面量可以另起一行。
 
 ### Result 类型 + `?` 操作符
 
@@ -228,6 +242,10 @@ val ch = Channel<Int>(10)
 ch <- 42                             // 发送
 val value = <-ch                     // 接收
 ```
+
+### 事务
+
+`transaction { ... }` 可以作为语句执行。用作表达式时，块末尾可以写表达式或 `return 表达式`。两种写法都在提交成功后交出结果，嵌套事务则要等保存点释放。提前 `return` 会报编译错误。块内操作或提交失败时，调用方只会收到错误。
 
 ### yield — for 循环作为表达式
 

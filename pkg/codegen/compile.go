@@ -512,7 +512,7 @@ func (c *compiler) goTypeForExpr(expr ast.Expr) string {
 }
 
 func (c *compiler) localGoTypeForValType(value valType) string {
-	if value.isChan && !value.isList && !value.nullable && c.channelNeedsModelReferences(value.typeRef) {
+	if value.name == "Channel" && !value.isList && c.channelNeedsModelReferences(value.typeRef) {
 		return compiledFunctionGoType(value.typeRef, c.models)
 	}
 	return goTypeForValType(value)
@@ -864,6 +864,12 @@ func (c *compiler) compileReturn(s *ast.ReturnStmt) {
 		return
 	}
 
+	if expected != nil && c.models[expected.Name] != nil && transactionExpressionBody(s.Value) != nil {
+		c.writeReturnByType(expr, valType{name: expected.Name, isModel: true, isList: expected.IsList}, c.pageTotal(s.Value))
+		c.write("return nil")
+		return
+	}
+
 	// 2. Variable with tracked type
 	if ident, ok := s.Value.(*ast.Ident); ok {
 		if vt, exists := c.vars[ident.Name]; exists {
@@ -1185,22 +1191,11 @@ func (c *compiler) compileExprStmt(s *ast.ExprStmt) {
 }
 
 func (c *compiler) compileTransactionStatement(expression ast.Expr) bool {
-	var compiled string
-	switch expression := expression.(type) {
-	case *ast.TransactionExpr:
-		compiled = c.compileTransaction(expression)
-	case *ast.CallExpr:
-		var ok bool
-		compiled, ok = c.compileTransactionCall(expression)
-		if !ok {
-			return false
-		}
-	default:
+	body := transactionExpressionBody(expression)
+	if body == nil {
 		return false
 	}
-	c.write("if err := %s; err != nil {", compiled)
-	c.writeErrorReturn("\t", "err")
-	c.write("}")
+	c.writeTransactionErrorGuard(c.compileTransactionBlock(body, "", nil))
 	return true
 }
 
@@ -1255,6 +1250,10 @@ func (c *compiler) compileElvisGuard(e *ast.ElvisExpr) {
 		return
 	}
 	left := c.compileExpr(e.Left)
+	if left == "nil" {
+		c.writeConditionalThrow("true", e.Right)
+		return
+	}
 	c.writeConditionalThrow(left+" == nil", e.Right)
 }
 
@@ -1343,7 +1342,7 @@ func (c *compiler) compileBlockExpr(expr ast.Expr) string {
 	case *ast.LambdaExpr:
 		panic(&InternalCompilerError{Detail: "untyped lambda reached generic expression lowering; a static consumer is required"})
 	case *ast.TransactionExpr:
-		return c.compileTransaction(e)
+		return c.compileTransactionValue(e, e.Body)
 	case *ast.AsyncExpr:
 		return c.compileAsync(e)
 	case *ast.AwaitExpr:
@@ -1411,6 +1410,11 @@ func compileBuiltinError(name string) string {
 
 // compileMember: obj.field
 func (c *compiler) compileMember(e *ast.MemberExpr) string {
+	if _, namespace := builtinUtilityMember(e); namespace == "math" {
+		if constant := builtin.MathConstant(e.Field); constant.GoName != "" && c.vars[namespace].name == "" {
+			return resolveGoType(&ast.TypeRef{Name: constant.Result}) + "(math." + constant.GoName + ")"
+		}
+	}
 	if isNullDebugChain(e) {
 		return "nil"
 	}
@@ -1448,10 +1452,8 @@ func (c *compiler) compileMember(e *ast.MemberExpr) string {
 	}
 	// Duration properties: n.days, n.hours, n.minutes, n.seconds, n.milliseconds
 	// Uses TypeTag set by semantic analyzer — only triggers when object is numeric
-	if e.GetTypeTag() == "Duration" {
-		if unit, ok := durationUnits[e.Field]; ok && isIntScalar(e.Object) {
-			return c.checkedIntegerCall("DurationFromUnits", "Duration."+e.Field, c.compileMaterializedValue(e.Object, nil), unit)
-		}
+	if unit := checkedDurationUnit(e); unit != "" {
+		return c.checkedIntegerCall("DurationFromUnits", "Duration."+e.Field, c.compileMaterializedValue(e.Object, nil), unit)
 	}
 	return c.structuredMemberValue(e, c.compileFieldAccess(e.Object, str.Capitalize(e.Field)))
 }
@@ -1529,6 +1531,15 @@ func (c *compiler) compileCall(e *ast.CallExpr) string {
 			return c.compileObject(&ast.ObjectExpr{TypeTagged: e.TypeTagged, Pos: e.Pos, TypeName: e.ConstructorType.Name, Fields: e.Args})
 		}
 	}
+	if value, handled := c.compileUtilityCall(e); handled {
+		return value
+	}
+	if member, block := scopeLetBlock(e); block != nil {
+		if member.SafeCall {
+			return c.compileSafeAccess(member, e)
+		}
+		return c.compileScopeLet(member, block)
+	}
 	c.checkCollectionCallBoundary(e)
 	c.checkModelQueryReceiver(e)
 	if member, ok := e.Func.(*ast.MemberExpr); ok && member.SafeCall {
@@ -1575,8 +1586,8 @@ func (c *compiler) compileCall(e *ast.CallExpr) string {
 
 	c.rejectUntypedChannelConstructor(e)
 
-	if result, ok := c.compileTransactionCall(e); ok {
-		return result
+	if body := transactionCallBody(e); body != nil {
+		return c.compileTransactionValue(e, body)
 	}
 
 	if result, ok := c.compileChannelClose(e); ok {
@@ -1595,18 +1606,6 @@ func (c *compiler) rejectUntypedChannelConstructor(e *ast.CallExpr) {
 		return
 	}
 	panic(&InternalCompilerError{Detail: "Channel constructor requires a typed variable declaration"})
-}
-
-func (c *compiler) compileTransactionCall(e *ast.CallExpr) (string, bool) {
-	ident, ok := e.Func.(*ast.Ident)
-	if !ok || ident.Name != "transaction" || len(e.Args) != 1 {
-		return "", false
-	}
-	lambda, ok := e.Args[0].Value.(*ast.LambdaExpr)
-	if !ok {
-		return "", false
-	}
-	return c.compileTransactionBlock(lambda.Body), true
 }
 
 func (c *compiler) compileChannelClose(e *ast.CallExpr) (string, bool) {
@@ -2182,7 +2181,7 @@ func (c *compiler) compileWherePredicate(modelName string, expr ast.Expr, receiv
 			combine = "AnyOf"
 		}
 		left := c.compileWherePredicate(modelName, bin.Left, receiver)
-		if expressionMayHaveEffects(bin.Right) {
+		if expressionNeedsOrderedEvaluation(bin.Right) {
 			left = c.captureExpressionValue(bin.Left, left, "")
 		}
 		right := c.compileWherePredicate(modelName, bin.Right, receiver)
@@ -2350,7 +2349,7 @@ func (c *compiler) compileBinary(e *ast.BinaryExpr) string {
 		return c.compileLogicalBinary(e, left)
 	}
 	wait := c.awaitPhasePrefix.completionSite(e) != nil
-	if left != "nil" && (wait || expressionMayHaveEffects(e.Right)) {
+	if left != "nil" && (wait || expressionNeedsOrderedEvaluation(e.Right)) {
 		leftType := c.goTypeForExpr(e.Left)
 		if c.models[e.Left.GetTypeTag()] != nil && !e.Left.IsListType() {
 			leftType = "*" + e.Left.GetTypeTag()
@@ -2393,7 +2392,7 @@ func (c *compiler) compileScalarComparison(expr *ast.BinaryExpr, left, right str
 		return expression, true
 	}
 	if expr.Left.GetTypeTag() != expr.Right.GetTypeTag() || expr.Left.IsListType() || expr.Right.IsListType() {
-		return c.compileAwaitNullComparison(expr, left, right)
+		return c.compileComputedNullComparison(expr, left, right)
 	}
 	var goType, order string
 	switch expr.Left.GetTypeTag() {
@@ -2571,7 +2570,11 @@ func (c *compiler) compileUnary(e *ast.UnaryExpr) string {
 			phase.cut.suspensions = append(phase.cut.suspensions, awaitSuspension{beforeIO: beforeIO, afterIO: c.b.Len() + 1})
 		}
 		c.writeErrorGuard()
-		if c.nativeValueModelResult(e.Value) {
+		if e.GetTypeTag() == "Channel" && e.IsNullable() {
+			if nativeResult := c.nativeCallResult(e.Value); nullableChannelType(nativeResult) {
+				return unwrapNullableChannel(name, nativeResult)
+			}
+		} else if c.nativeValueModelResult(e.Value) {
 			return "(&" + name + ")"
 		}
 		return name
@@ -3360,13 +3363,13 @@ func (c *compiler) compileAssignment(s *ast.AssignStmt, target string) {
 		return
 	}
 	expected := &ast.TypeRef{Name: s.Target.GetTypeTag(), IsList: s.Target.IsListType(), Nullable: s.Target.IsNullable()}
-	if _, member := s.Target.(*ast.MemberExpr); member && s.Op == "=" && expressionMayHaveEffects(s.Value) {
+	if _, member := s.Target.(*ast.MemberExpr); member && s.Op == "=" && expressionNeedsOrderedEvaluation(s.Value) {
 		slot := c.captureAssignmentSlot(target)
 		value := c.compileAssignedValue(s.Value, expected)
 		c.write("*%s = %s", slot, value)
 		return
 	}
-	if s.Op != "=" && expressionMayHaveEffects(s.Value) {
+	if s.Op != "=" && expressionNeedsOrderedEvaluation(s.Value) {
 		slot, old := c.captureAssignmentTarget(target)
 		value := c.compileAssignedValue(s.Value, expected)
 		c.write("*%s = %s %s (%s)", slot, old, strings.TrimSuffix(s.Op, "="), value)
@@ -3489,7 +3492,7 @@ func (c *compiler) compileRange(e *ast.RangeExpr) string {
 // Preserve the start value before evaluating a potentially effectful end.
 func (c *compiler) compileRangeBounds(bounds *ast.RangeExpr) (string, string) {
 	start := c.compileExpr(bounds.Start)
-	if expressionMayHaveEffects(bounds.End) {
+	if expressionNeedsOrderedEvaluation(bounds.End) {
 		start = c.captureExpressionValue(bounds.Start, start, "int64")
 	}
 	return start, c.compileExpr(bounds.End)
@@ -3530,7 +3533,13 @@ func (c *compiler) compileObjectFields(values []*ast.NamedArg, references bool) 
 
 // compileWhen: when { cond -> expr, else -> expr }
 func (c *compiler) compileWhen(e *ast.WhenExpr) string {
-	return c.compileWhenValue(e)
+	value := c.compileWhenValue(e)
+	if e.GetTypeTag() == "null" {
+		// Evaluate the selected arm exactly once, then let the caller type nil.
+		c.write("_ = %s", value)
+		return "nil"
+	}
+	return value
 }
 
 func (c *compiler) compileWhenValue(e *ast.WhenExpr) string {
@@ -3551,7 +3560,7 @@ func (c *compiler) compileWhenValue(e *ast.WhenExpr) string {
 	}
 	hasIsType := hasWhenTypeBranch(e)
 	hasMembership := hasWhenMembershipPattern(e)
-	nullSubject := isStaticWhenNullSubject(e.Subject)
+	nullSubject := isStaticallyNull(e.Subject)
 	if c.awaitPhasePrefix.completionSite(e) != nil || nullSubject || !hasIsType && (whenConditionsNeedStatements(e) || whenNeedsValueEquality(e)) {
 		if e.Subject != nil && !nullSubject {
 			if hasMembership {
@@ -3602,6 +3611,9 @@ func (c *compiler) compileWhenSwitch(e *ast.WhenExpr, subject string) {
 // inferWhenReturnType infers the Go return type for a when expression.
 // Uses the API return type if available, otherwise falls back to "any".
 func (c *compiler) inferWhenReturnType(e *ast.WhenExpr) string {
+	if e.GetTypeTag() == "null" {
+		return "*struct{}"
+	}
 	if goType := c.goTypeForExpr(e); goType != "" {
 		return goType
 	}
@@ -3698,21 +3710,6 @@ func extractLambdaField(expr ast.Expr) string {
 		return member.Field
 	}
 	return ""
-}
-
-// compileTransaction binds model operations to the transaction's App.
-func (c *compiler) compileTransaction(e *ast.TransactionExpr) string {
-	return c.compileTransactionBlock(e.Body)
-}
-
-func (c *compiler) compileTransactionBlock(body *ast.Block) string {
-	sub := c.errorCompiler()
-	sub.indent = c.indent + "\t"
-	for _, stmt := range body.Stmts {
-		sub.compileStmt(stmt)
-	}
-	return fmt.Sprintf("app.Tx(ctx, func(app *App) error {\n%s%s\treturn nil\n%s})",
-		sub.b.String(), c.indent, c.indent)
 }
 
 // subCompiler creates a child compiler with its own buffer and vars scope.
@@ -3815,7 +3812,7 @@ func goTypeForValType(value valType) string {
 		}
 		return "*" + value.name
 	}
-	ref := ast.TypeRef{Name: value.name, IsList: value.isList, Nullable: value.nullable}
+	ref := ast.TypeRef{Name: value.name, IsList: value.isList, Nullable: value.nullable && value.name != "Channel"}
 	if value.typeRef != nil {
 		ref.TypeArgs = value.typeRef.TypeArgs
 	}
@@ -4613,20 +4610,24 @@ func firstModelSet(sets []map[string]*ast.ModelDecl) map[string]*ast.ModelDecl {
 
 // Native scalar model results are values; compiled expressions hold references.
 func (c *compiler) nativeValueModelResult(expr ast.Expr) bool {
+	return nativeCopiesModelValue(c.nativeCallResult(expr), c.models)
+}
+
+// Native result slots use the resolver's Go ABI before conversion to a DSL value.
+func (c *compiler) nativeCallResult(expr ast.Expr) *ast.TypeRef {
 	call, ok := expr.(*ast.CallExpr)
 	if !ok {
-		return false
+		return nil
 	}
 	ident, ok := call.Func.(*ast.Ident)
 	if !ok || !c.nativeFunctions[ident.Name] {
-		return false
+		return nil
 	}
 	fn := c.functions[ident.Name]
 	if fn == nil {
-		return false
+		return nil
 	}
-	ref := unwrapResultType(fn.ReturnType)
-	return ref != nil && !ref.IsList && !ref.Nullable && c.models[ref.Name] != nil
+	return unwrapResultType(fn.ReturnType)
 }
 
 // Preserve the declared Go ABI while capturing argument values in source order.
@@ -4637,6 +4638,9 @@ func (c *compiler) compileCallableArgument(expr ast.Expr, ref *ast.TypeRef, nati
 	}
 	if nativeCopiesModelValue(ref, c.models) {
 		value = "*(" + value + ")"
+	}
+	if nullableChannelType(ref) {
+		value = wrapNullableChannel(value, ref, expr.IsNullable())
 	}
 	return value, nativeGoType(ref, c.models)
 }

@@ -211,7 +211,14 @@ func (a *Analyzer) resolveModelFields(file *ast.File) {
 
 // Value and abstract declarations have no database relation or column mapping.
 func (a *Analyzer) validateStoredField(owner string, field *ast.FieldDecl, resolved *FieldInfo, projection bool) {
-	if field.Computed != nil || resolved == nil || resolved.Type == nil {
+	if field.Computed != nil {
+		return
+	}
+	if field.Type != nil && len(field.Type.Tuple) != 0 {
+		a.addError(field.Type.Pos, "polymorphic type has no database mapping for stored field '%s.%s'. Store the target kind and primary key explicitly / 持久化字段没有多态类型映射，请分别存储目标种类和主键", owner, field.Name)
+		return
+	}
+	if resolved == nil || resolved.Type == nil {
 		return
 	}
 	switch resolved.Type.Kind {

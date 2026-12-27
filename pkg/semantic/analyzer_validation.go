@@ -215,7 +215,8 @@ func injectIdentityStores(identityType, typ *ResolvedType, directives []*ast.Dir
 			}
 			for _, elem := range list.Items {
 				ident, ok := elem.(*ast.Ident)
-				if !ok {
+				// Keep load reserved in the identity namespace.
+				if !ok || ident.Name == "load" {
 					continue
 				}
 				// Preserve declared fields and methods; resolve untyped defaults

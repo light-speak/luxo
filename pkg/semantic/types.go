@@ -345,13 +345,8 @@ func (t *ResolvedType) inheritsFrom(name string) bool {
 }
 
 func newIdentityType() *ResolvedType {
-	identityType := &ResolvedType{Kind: TypeModel, Name: builtinIdentityName, Fields: map[string]*FieldInfo{
-		"id":   {Name: "id", Type: nil},                                                                                        // Resolved from stores, otherwise defaults to Int before body analysis.
-		"load": {Name: "load", Type: nil, IsMethod: true, Doc: ".load(fields...): Identity — Lazy load user fields / 懒加载用户字段"}, // my.load(fields...) — lazy load
-		"role": {Name: "role", Type: nil},                                                                                      // role from JWT stores, type resolved at codegen
+	return &ResolvedType{Kind: TypeModel, Name: builtinIdentityName, Fields: map[string]*FieldInfo{
+		"id":   {Name: "id", Type: nil},   // Resolved from stores, otherwise defaults to Int before body analysis.
+		"role": {Name: "role", Type: nil}, // role from JWT stores, type resolved at codegen
 	}}
-	// self-reference: load() returns Identity
-	identityType.Fields["load"].Type = identityType
-
-	return identityType
 }

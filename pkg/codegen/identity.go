@@ -99,16 +99,16 @@ func inferMyFieldType(compiled string, self ast.Expr, other ast.Expr, identityEx
 func conditionUsesIdentity(expr ast.Expr) bool {
 	found := false
 	walkExpr(expr, func(value ast.Expr) {
-		member, ok := value.(*ast.MemberExpr)
-		if !ok {
-			return
-		}
-		ident, ok := member.Object.(*ast.Ident)
-		if ok && ident.Name == "my" {
+		if member, ok := value.(*ast.MemberExpr); ok && isIdentityMember(member) {
 			found = true
 		}
 	})
 	return found
+}
+
+func isIdentityMember(member *ast.MemberExpr) bool {
+	ident, ok := member.Object.(*ast.Ident)
+	return ok && ident.Name == "my"
 }
 
 // Emit the checked read at the expression's evaluation point. The compiler's

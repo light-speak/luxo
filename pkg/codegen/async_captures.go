@@ -227,7 +227,7 @@ func (w *asyncCaptures) when(value *ast.WhenExpr) {
 		w.expression(condition)
 		previous := w.effectsDisabled
 		match, known := constantWhenMatch(value.Subject, branch.Condition)
-		if branch.IsType != "" && isStaticWhenNullSubject(value.Subject) {
+		if branch.IsType != "" && isStaticallyNull(value.Subject) {
 			match, known = false, true
 		}
 		w.effectsDisabled = previous || known && !match
@@ -250,7 +250,7 @@ func constantWhenMatch(subject, condition ast.Expr) (match, known bool) {
 	}
 	literal, ok := subject.(*ast.Literal)
 	if !ok {
-		return pattern.Kind == token.Null, isNullAwait(subject)
+		return pattern.Kind == token.Null, isStaticallyNull(subject)
 	}
 	if literal.Kind == token.Null {
 		return pattern.Kind == token.Null, true
@@ -356,7 +356,7 @@ func (w *asyncCaptures) call(value *ast.CallExpr) {
 		w.readCallArguments(value)
 	}
 	w.expression(value.Func)
-	if name, ok := value.Func.(*ast.Ident); ok && name.Name == "transaction" {
+	if transactionCallBody(value) != nil {
 		w.arguments(value.Args)
 	} else {
 		w.callArguments(value.Args)

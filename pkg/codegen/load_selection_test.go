@@ -162,6 +162,8 @@ func TestLoadProjectionScopesAndExpressions(t *testing.T) {
 		{"method_field_collision", `val rows = Product.load(id: id) return rows.map { it.name }.joinToString(",")`, "String", "id,name,price,flag", false},
 		{"closure_shadow", `val p = (Product.load(id) ?: throw error.NotFound) [0].forEach { p -> "inner".d } return p.price`, "Int", "price", false},
 		{"transaction", `return transaction { val p = (Product.load(id) ?: throw error.NotFound) p.name }`, "String", "name", false},
+		{"let", `return Product.load(id)?.let { it.name } ?: ""`, "String", "name", false},
+		{"let_explicit", `return Product.load(id)?.let { p -> p.name } ?: ""`, "String", "name", false},
 		{"async", `val p = (Product.load(id) ?: throw error.NotFound) async { p.name.d } return 0`, "Int", "name", false},
 		{"throw", `val p = (Product.load(id) ?: throw error.NotFound) if p.flag { throw error.NotFound } return p.name`, "String", "name,flag", false},
 		{"emit", `val p = (Product.load(id) ?: throw error.NotFound) emit Read(name: p.name) return 0`, "Int", "name", false},

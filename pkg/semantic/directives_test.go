@@ -1437,10 +1437,6 @@ func TestDefaultIdentityAcrossFiles(t *testing.T) {
 		if identity.Fields["id"].Type.Name != "String" || identity.Fields["flag"] != nil {
 			t.Fatal("cross-file default identity is not isolated")
 		}
-		load := identity.Fields["load"]
-		if load.Type != identity || !load.IsMethod || !strings.Contains(load.Doc, "Lazy load") {
-			t.Fatal("default identity lost builtin method metadata")
-		}
 	}
 }
 

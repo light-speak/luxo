@@ -562,10 +562,15 @@ func TestCollectionMethodCompletion(t *testing.T) {
 	// Use a variable name (lowercase) that is NOT a known type, so collection methods are included
 	openDoc(server, output, "file:///test.luxo", "model User { name: String }\nusers.")
 	resp := requestCompletion(server, output, "file:///test.luxo", Position{Line: 1, Character: 6})
-	methods := []string{"filter", "map", "sumOf", "count", "any", "firstOrNull", "sortBy", "groupBy", "forEach", "size", "length", "contains", "lowercase", "uppercase"}
+	methods := []string{"filter", "map", "sumOf", "any", "sortBy", "forEach", "joinToString", "size", "isEmpty", "length", "contains", "lowercase", "uppercase"}
 	for _, m := range methods {
 		if !strings.Contains(resp, m) {
 			t.Errorf("expected collection method %q in member completion", m)
+		}
+	}
+	for _, name := range []string{"count", "all", "firstOrNull", "groupBy", "first", "last", "distinct", "flatten", "take", "drop"} {
+		if strings.Contains(resp, `"label":"`+name+`"`) {
+			t.Errorf("invalid list method %s suggested", name)
 		}
 	}
 }
@@ -2867,8 +2872,8 @@ func TestStdlibHttpCompletions(t *testing.T) {
   resp
 }`)
 	result := requestCompletion(server, output, uri, Position{Line: 1, Character: 18})
-	if !strings.Contains(result, "get") {
-		t.Errorf("expected 'get' in http completions, got: %s", result)
+	if strings.Contains(result, `"label":"get"`) {
+		t.Errorf("unexpected HTTP client completion: %s", result)
 	}
 }
 
@@ -2899,11 +2904,27 @@ func TestStdlibMyCompletions(t *testing.T) {
 	if !names["id"] {
 		t.Errorf("missing my.id in completions, got: %v", names)
 	}
-	if !names["load"] {
-		t.Errorf("missing my.load in completions, got: %v", names)
+	if names["load"] {
+		t.Errorf("offered an unsupported my.load completion: %v", names)
 	}
 	if !names["role"] {
 		t.Errorf("missing my.role in completions, got: %v", names)
+	}
+}
+
+func TestIdentityLoadEditorGuidance(t *testing.T) {
+	srv, output := newTestServer()
+	const uri = "file:///identity-load.luxo"
+	const source = `api test(): String @auth { my.load(name) return "done" }`
+	openDoc(srv, output, uri, source)
+	hover := requestHover(srv, output, uri, Position{Character: strings.Index(source, "my.load") + 1})
+	if !strings.Contains(hover, "authenticated") || strings.Contains(hover, "my.load()") {
+		t.Fatalf("identity hover should describe only supported behavior: %s", hover)
+	}
+	diagnostics := srv.docs.Get(uri).Diagnostics()
+	if len(diagnostics) != 1 || diagnostics[0].Range.Start.Character != strings.Index(source, ".load") ||
+		!strings.Contains(diagnostics[0].Message, "Model.load(key)") {
+		t.Fatalf("expected a positioned diagnostic with a model-load hint, got %+v", diagnostics)
 	}
 }
 
@@ -5457,13 +5478,13 @@ func TestMemberMethodDescriptionCRUDChain(t *testing.T) {
 		{"min", true},
 		{"max", true},
 		{"select", true},
-		{"fields", true},
-		{"has", true},
+		{"fields", false},
+		{"has", false},
 	}
 	for _, tt := range tests {
 		desc := memberMethodDescription(tt.word)
-		if tt.expect && desc == "" {
-			t.Errorf("expected description for %q", tt.word)
+		if (desc != "") != tt.expect {
+			t.Errorf("description for %q = %q, want present = %t", tt.word, desc, tt.expect)
 		}
 	}
 }

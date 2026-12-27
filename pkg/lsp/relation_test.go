@@ -740,7 +740,7 @@ func TestMemberCompletionWhileTyping(t *testing.T) {
 
 func TestCompilerBackedSnippets(t *testing.T) {
 	edits := map[string]string{
-		"find":        "${1:Model}.find(id: ${2:id})",
+		"find":        "${1:Model}.find(${2:key})",
 		"create":      "${1:Model}.create(${2:field}: ${3:value})",
 		"update":      "${1:record}.update(${2:field}: ${3:value})",
 		"delete":      "${1:record}.delete()",
@@ -755,6 +755,10 @@ func TestCompilerBackedSnippets(t *testing.T) {
 	}
 	if len(edits) > 0 {
 		t.Errorf("missing snippets: %v", edits)
+	}
+	hint := builtinFunctionDescription("find")
+	if !strings.Contains(hint, "Model.find(key)") || !strings.Contains(hint, "column named `id`") {
+		t.Errorf("find must distinguish a positional key from a filter by column name: %s", hint)
 	}
 	if !strings.Contains(keywordDescription("when"), "else") || !strings.Contains(keywordDescription("if"), "if !") || !strings.Contains(directiveDescription("by"), "@encrypt") {
 		t.Error("missing exhaustiveness, negated guard or encrypted-key guidance")

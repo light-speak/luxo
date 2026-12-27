@@ -132,7 +132,7 @@ func (a *Analyzer) checkCollectionLambda(lambda *ast.LambdaExpr, member *ast.Mem
 	if member.Field == "any" {
 		mode = sealedMatchingCallback
 	}
-	a.checkRepeatingCollectionBlock(lambda.Body, member.Object, child, parameter, mode)
+	a.checkRepeatingCollectionBlock(lambda.Body, member.Object, child, parameter, mode, true)
 	a.inLambda, a.expectedReturn = previousLambda, previousReturn
 	value := collectionResultExpr(lambda.Body)
 	output := a.resolvedExprType(value)
@@ -158,15 +158,15 @@ func (a *Analyzer) checkForEachLambda(lambda *ast.LambdaExpr, receiver ast.Expr,
 	child.Define(&Symbol{Name: parameter, Kind: SymVariable, Type: element})
 	previousLambda, previousReturn := a.inLambda, a.expectedReturn
 	a.inLambda, a.expectedReturn = true, output
-	a.checkRepeatingCollectionBlock(lambda.Body, receiver, child, parameter, sealedPlainBlock)
+	a.checkRepeatingCollectionBlock(lambda.Body, receiver, child, parameter, sealedPlainBlock, false)
 	a.inLambda, a.expectedReturn = previousLambda, previousReturn
 	a.checkCollectionReturns(lambda.Body, output, true)
 	a.setExprResolvedType(lambda, output)
 }
 
-func (a *Analyzer) checkRepeatingCollectionBlock(block *ast.Block, receiver ast.Expr, child *Scope, parameter string, mode sealedBlockMode) {
+func (a *Analyzer) checkRepeatingCollectionBlock(block *ast.Block, receiver ast.Expr, child *Scope, parameter string, mode sealedBlockMode, value bool) {
 	if !a.tracksSealedProofs() {
-		a.checkIsolatedLoopBlock(block, child)
+		a.checkIsolatedLoopBlock(block, child, value)
 		return
 	}
 	if a.sealedCollectionMayRepeat(receiver) {
@@ -180,7 +180,7 @@ func (a *Analyzer) checkRepeatingCollectionBlock(block *ast.Block, receiver ast.
 	previous := a.sealedProofBoundary
 	writes := a.sealedWriteVersion
 	a.sealedProofBoundary = child
-	a.checkIsolatedLoopBlock(block, child)
+	a.checkIsolatedLoopBlock(block, child, value)
 	a.sealedProofBoundary = previous
 	if a.sealedWriteVersion != writes {
 		a.mergeSealedProofWrites(child.parent, func(name string) bool {

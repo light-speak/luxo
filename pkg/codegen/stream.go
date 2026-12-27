@@ -379,7 +379,11 @@ func (g *GeneratorContext) writeStreamImports(b *strings.Builder, streams []stre
 		b.WriteString("\t\"fmt\"\n")
 	}
 	writeScalarTypeImports(b, body)
-	writeOptionalStandardImports(b, packages, "math", "sync")
+	writeOptionalStandardImports(b, packages, "math", "strconv", "sync")
+	writeRuntimeMathImport(b, packages)
+	if packages.has("convert") {
+		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/convert\"\n")
+	}
 	if packages.has("lux") {
 		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux\"\n")
 	}

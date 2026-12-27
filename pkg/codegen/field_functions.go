@@ -22,7 +22,7 @@ func (g *GeneratorContext) withTransformFunctions(result *semantic.Result, decla
 				continue
 			}
 			directive := findDirective(field.Directives, "transform")
-			if directive == nil || !(fieldBodyCallsFunction(directive.Body, functions) || fieldBodyPropagatesError(directive.Body)) {
+			if directive == nil || !transformNeedsHelper(directive.Body, functions) {
 				continue
 			}
 			name := fmt.Sprintf("_luxoTransform%d", len(helpers))
@@ -68,7 +68,7 @@ func fieldBodyPropagatesError(body *ast.Block) bool {
 	return found
 }
 
-// Keep fallible field bodies on the same typed compiler/error ABI as functions.
+// Route checked expressions and lexical blocks through the typed compiler.
 func fieldExpressionMayFail(expression ast.Expr) bool {
 	switch value := expression.(type) {
 	case *ast.UnaryExpr:
@@ -78,25 +78,36 @@ func fieldExpressionMayFail(expression ast.Expr) bool {
 		method, _ := checkedIntegerMethod(value.Op, value.Left, value.Right)
 		return method != "" || value.Left.GetTypeTag() == "Decimal" && value.Right.GetTypeTag() == "Decimal" && decimalArithmeticMethod(value.Op) != ""
 	case *ast.MemberExpr:
-		_, unit := durationUnits[value.Field]
-		return unit && value.GetTypeTag() == "Duration" && isIntScalar(value.Object)
+		if _, namespace := builtinUtilityMember(value); namespace == "math" {
+			return true
+		}
+		return checkedDurationUnit(value) != ""
 	case *ast.CallExpr:
+		if _, block := scopeLetBlock(value); block != nil {
+			return true
+		}
+		if member, _ := builtinUtilityMember(value.Func); member != nil {
+			return true
+		}
 		member, ok := value.Func.(*ast.MemberExpr)
 		return ok && (member.Field == "repeat" || member.Field == "substring") && member.Object.GetTypeTag() == "String"
 	}
 	return false
 }
 
-func fieldBodyCallsFunction(body *ast.Block, functions map[string]*ast.FnDecl) bool {
+func transformNeedsHelper(body *ast.Block, functions map[string]*ast.FnDecl) bool {
 	found := false
 	ast.WalkExprs(body, func(expression ast.Expr) {
-		if call, ok := expression.(*ast.CallExpr); ok {
-			if name, ok := call.Func.(*ast.Ident); ok && functions[name.Name] != nil {
+		switch value := expression.(type) {
+		case *ast.TemplateString:
+			found = true
+		case *ast.CallExpr:
+			if name, ok := value.Func.(*ast.Ident); ok && functions[name.Name] != nil {
 				found = true
 			}
 		}
 	})
-	return found
+	return found || fieldBodyPropagatesError(body)
 }
 
 func collectFieldFunctions(fn *ast.FnDecl, functions, dependencies map[string]*ast.FnDecl, targets map[string]string, prefix string) {
@@ -160,6 +171,7 @@ func mergeFieldFunctionImportNeeds(needs *writeJSONImportNeeds, packages generat
 }
 
 func writeFieldFunctionExtraImports(b *strings.Builder, packages generatedImports) {
+	writeRuntimeMathImport(b, packages)
 	writeOptionalStandardImports(b, packages, "strconv", "math", "slices", "sync")
 	for _, name := range []string{"errors", "convert", "lux"} {
 		if packages.has(name) {

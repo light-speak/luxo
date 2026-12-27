@@ -175,9 +175,9 @@ func (w *writeJSONContext) scanWriteJSONImports(m *ast.ModelDecl, needs *writeJS
 			}
 			w.scanVisibleImportNeeds(f, directive, needs)
 		}
-		// Fallible expressions are compiled into helpers, whose imports are scanned separately.
+		// Generated transform helpers contribute their imports separately.
 		transform := findDirective(f.Directives, "transform")
-		if transform == nil || !fieldBodyPropagatesError(transform.Body) {
+		if transform != nil && w.fieldTransforms[f] == "" && !fieldBodyPropagatesError(transform.Body) {
 			if expression := compileTransformDirectiveExpr(f, "value"); expression != "value" {
 				needs.inline |= generatedPackages(expression)
 			}

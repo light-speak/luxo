@@ -875,6 +875,74 @@ func TestDocumentedStringTransform(t *testing.T){
 `)
 }
 
+func TestGeneratedTransformInterpolation(t *testing.T) {
+	runGeneratedFixture(t, `
+model User @noTime {
+ id: Int @id
+ name: String @transform { "https://cdn.example.com/${it}" }
+ caption: String? @transform { "caption=" + "${it.trim()}: ${9007199254740993}".lowercase() }
+}
+`, `package generated
+
+import (
+	"testing"
+
+	"github.com/light-speak/luxo/pkg/lux/api"
+	"github.com/light-speak/luxo/pkg/lux/codec"
+)
+
+func TestTransformInterpolation(t *testing.T) {
+	caption := " A "
+	users := []User{{Id: 1, Name: "cover", Caption: &caption}, {Id: 2, Name: "avatar"}}
+	mask, err := codec.AppendSelectionMask(nil, []byte{7}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(index int, got User) {
+		t.Helper()
+		if want := "https://cdn.example.com/" + users[index].Name; got.Name != want {
+			t.Fatalf("name = %q, want %q", got.Name, want)
+		}
+		if index == 0 && (got.Caption == nil || *got.Caption != "caption=a: 9007199254740993") || index == 1 && got.Caption != nil {
+			t.Fatalf("unexpected caption for row %d: %v", index, got.Caption)
+		}
+	}
+	for index := range users {
+		out := &api.ResponseBuf{}
+		if err := users[index].WriteLuxo(out, mask); err != nil {
+			t.Fatal(err)
+		}
+		decoder := codec.NewDecoder(out.B)
+		var got User
+		got.ReadLuxo(decoder)
+		if err := decoder.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		check(index, got)
+	}
+	for _, write := range []func(*api.ResponseBuf) error{
+		func(out *api.ResponseBuf) error { return WriteColumnarUser(out, []*User{&users[0], &users[1]}, mask) },
+		func(out *api.ResponseBuf) error { return WriteColumnarUserValues(out, users, mask) },
+	} {
+		out := &api.ResponseBuf{}
+		if err := write(out); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := ReadColumnarUser(out.B)
+		if err != nil || len(rows) != len(users) {
+			t.Fatal(rows, err)
+		}
+		for index, row := range rows {
+			check(index, row)
+		}
+	}
+	if caption != " A " || users[0].Name != "cover" || users[1].Name != "avatar" {
+		t.Fatal("transformation modified the source model")
+	}
+}
+`, StableIDs{ModelFields: map[string]map[string]int{"User": {"id": 1, "name": 2, "caption": 3}}})
+}
+
 func TestGeneratedTransformFunctionCall(t *testing.T) {
 	runGeneratedTransactionFixture(t, `
 fn normalize(value: String): String { return value.trim() }

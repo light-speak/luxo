@@ -195,20 +195,23 @@ func TestCompileCompatibilityPaths(t *testing.T) {
 	}
 
 	c := newCompiler(makeModels("User"))
-	if _, ok := c.compileTransactionCall(&ast.CallExpr{
+	if body := transactionCallBody(&ast.CallExpr{
 		Func: &ast.Ident{Name: "transaction"},
 		Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "notLambda"}}},
-	}); ok {
+	}); body != nil {
 		t.Fatal("transaction with a non-lambda argument was accepted")
 	}
-	transaction, ok := c.compileTransactionCall(&ast.CallExpr{
+	transactionBody := transactionCallBody(&ast.CallExpr{
 		Func: &ast.Ident{Name: "transaction"},
 		Args: []*ast.NamedArg{{Value: &ast.LambdaExpr{Body: &ast.Block{Stmts: []ast.Stmt{
 			&ast.ExprStmt{Expr: &ast.Literal{Kind: token.Int, Value: "1"}},
 		}}}}},
 	})
-	if !ok || !strings.Contains(transaction, "app.Tx") {
-		t.Fatalf("transaction = %q, %v", transaction, ok)
+	if transactionBody == nil {
+		t.Fatal("transaction block was not recognized")
+	}
+	if transaction := c.compileTransactionBlock(transactionBody, "", nil); !strings.Contains(transaction, "app.Tx") {
+		t.Fatalf("transaction = %q", transaction)
 	}
 
 	if _, ok := c.compileChannelClose(&ast.CallExpr{Func: &ast.MemberExpr{
@@ -2769,9 +2772,16 @@ func TestCompileLambdaImplicitIt(t *testing.T) {
 	})
 }
 
+// Statement transactions route errors to the enclosing function. A transaction
+// used as an expression additionally requires a resolved result type.
+func compileTransactionStatementForTest(c *compiler, expr ast.Expr) string {
+	c.compileStmt(&ast.ExprStmt{Expr: expr})
+	return compilerOut(c)
+}
+
 func TestCompileTransaction(t *testing.T) {
 	c := newCompiler(nil)
-	got := c.compileExpr(&ast.TransactionExpr{
+	got := compileTransactionStatementForTest(c, &ast.TransactionExpr{
 		Body: &ast.Block{Stmts: []ast.Stmt{
 			&ast.ExprStmt{Expr: &ast.Ident{Name: "doSomething"}},
 		}},
@@ -3559,7 +3569,7 @@ func TestCompileAssignCompound(t *testing.T) {
 func TestCompileTransactionWithModelOps(t *testing.T) {
 	models := makeModels("User")
 	c := newCompiler(models)
-	got := c.compileExpr(&ast.TransactionExpr{
+	got := compileTransactionStatementForTest(c, &ast.TransactionExpr{
 		Body: &ast.Block{Stmts: []ast.Stmt{
 			&ast.ValStmt{
 				Name: "user",
@@ -5345,7 +5355,7 @@ func TestCompileLambdaWithForLoop(t *testing.T) {
 func TestCompileNestedTransaction(t *testing.T) {
 	models := makeModels("User", "Post")
 	c := newCompiler(models)
-	got := c.compileExpr(&ast.TransactionExpr{
+	got := compileTransactionStatementForTest(c, &ast.TransactionExpr{
 		Body: &ast.Block{Stmts: []ast.Stmt{
 			// val user = User.create(name: "alice")
 			&ast.ValStmt{
@@ -5871,7 +5881,7 @@ func TestCompileModelDeleteWithCondition(t *testing.T) {
 // TestCompileEmptyTransaction — tx { } (empty body)
 func TestCompileEmptyTransaction(t *testing.T) {
 	c := newCompiler(nil)
-	got := c.compileExpr(&ast.TransactionExpr{
+	got := compileTransactionStatementForTest(c, &ast.TransactionExpr{
 		Body: &ast.Block{Stmts: nil},
 	})
 	if !strings.Contains(got, "app.Tx(ctx, func(app *App) error {") {
@@ -7280,12 +7290,7 @@ func TestCompileCallChannelClose(t *testing.T) {
 
 func TestCompileCallTransactionLambda(t *testing.T) {
 	c := newCompiler(nil)
-	got := c.compileExpr(&ast.CallExpr{
-		Func: &ast.Ident{Name: "transaction"},
-		Args: []*ast.NamedArg{
-			{Value: &ast.LambdaExpr{Body: &ast.Block{Stmts: []ast.Stmt{}}}},
-		},
-	})
+	got := compileTransactionStatementForTest(c, transactionCallFixture())
 	if !strings.Contains(got, "app.Tx(ctx") {
 		t.Fatalf("transaction should compile to app.Tx, got %q", got)
 	}

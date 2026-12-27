@@ -1807,7 +1807,7 @@ func TestCompiledReturnBoundaries(t *testing.T) {
 	if !strings.Contains(async, "luxolog.Error((sentinel).Error())") || strings.Contains(async, "return _value") || strings.Contains(async, "return nil") {
 		t.Fatalf("async ABI: %s", async)
 	}
-	transaction := c.compileTransaction(&ast.TransactionExpr{Body: &ast.Block{Stmts: []ast.Stmt{&ast.ThrowStmt{Error: &ast.Ident{Name: "sentinel"}}}}})
+	transaction := c.compileTransactionBlock(&ast.Block{Stmts: []ast.Stmt{&ast.ThrowStmt{Error: &ast.Ident{Name: "sentinel"}}}}, "", nil)
 	if !strings.Contains(transaction, "return sentinel") || strings.Contains(transaction, "return _value") {
 		t.Fatalf("transaction ABI: %s", transaction)
 	}

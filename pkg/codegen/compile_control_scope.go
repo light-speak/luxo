@@ -263,7 +263,7 @@ func (c *compiler) compileWhenStatement(expr *ast.WhenExpr) {
 		subject = sub.compileBooleanValue(expr.Subject)
 		if hasWhenMembershipPattern(expr) {
 			subject = sub.captureExpressionValue(expr.Subject, subject, sub.goTypeForExpr(expr.Subject))
-		} else if !isStaticWhenNullSubject(expr.Subject) {
+		} else if !isStaticallyNull(expr.Subject) {
 			sub.resultTmp++
 			name := "_subject" + strconv.Itoa(sub.resultTmp)
 			sub.write("%s := %s", name, subject)
@@ -279,7 +279,7 @@ func (c *compiler) compileWhenStatement(expr *ast.WhenExpr) {
 		sub.compileSelectBody(expr)
 	} else if sub.sealedWhenOwner(expr) != nil {
 		sub.compileSealedWhenBranches(expr, subject)
-	} else if !isStaticWhenNullSubject(expr.Subject) && hasWhenTypeBranch(expr) {
+	} else if !isStaticallyNull(expr.Subject) && hasWhenTypeBranch(expr) {
 		sub.compileWhenSwitch(expr, subject+".(type)")
 	} else {
 		sub.compileWhenConditions(expr, subject)

@@ -1162,6 +1162,33 @@ func TestStoredFieldsRejectAbstractDeclarations(t *testing.T) {
 	}
 }
 
+func TestStoredFieldsRejectPolymorphicTypes(t *testing.T) {
+	const declarations = `model Post @noTime { id: Int @id }
+model Video @noTime { id: Int @id }
+`
+	for _, sample := range []struct{ name, source string }{
+		{"declared", `model Reaction @noTime { id: Int @id target: (Post, Video) }`},
+		{"inherited type", "type TargetFields { target: (Post, Video) }\nmodel Reaction : TargetFields @noTime { id: Int @id }"},
+		{"inherited interface", "interface TargetFields { target: (Post, Video) }\nmodel Reaction : TargetFields @noTime { id: Int @id }"},
+		{"projection", `extend Reaction { target: (Post, Video) }`},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			source := declarations + sample.source
+			result := analyze(t, source)
+			if len(result.Errors) != 1 || result.Errors[0].Pos.Offset != strings.Index(source, "(Post, Video)") {
+				t.Fatalf("expected one diagnostic at the polymorphic field type, got %v", result.Errors)
+			}
+			expectError(t, result, "no database mapping for stored field 'Reaction.target'")
+			expectError(t, result, "target kind and primary key")
+		})
+	}
+	expectNoErrors(t, analyze(t, declarations+`
+interface TargetFields { target: (Post, Video) }
+enum TargetKind { POST VIDEO }
+model Reaction : TargetFields @noTime { id: Int @id target: TargetKind targetId: Int }
+`))
+}
+
 func TestExplicitRelationOverridesImplicitForeignKey(t *testing.T) {
 	input := analyze(t, `model User { id: Int name: String } model Post { id: Int userId: Int authorId: Int author: User @by(authorId -> id) }`)
 	expectNoErrors(t, input)

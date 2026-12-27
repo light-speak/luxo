@@ -144,6 +144,21 @@ membership (`in`), or type tests (`is`). For example, use `(maybeEnabled ?: fals
 `maybeEnabled ?: (enabled && hasAccess)`. Arithmetic keeps its usual precedence,
 so `maybeCount ?: base + 1` uses `base + 1` as the fallback.
 
+`?.let` runs the block only for a present value. The block sees a non-null
+`it`. For example, a missing or invalid number below gives 10. A valid zero
+reaches `clampInt` and gives 1.
+
+```luxo
+fn readLimit(raw: String?): Int {
+  val number = raw?.let { convert.tryInt(it) } ?: 10
+  return math.clampInt(number, 1, 100)
+}
+```
+
+`convert.tryInt` and `convert.tryFloat` return `null` on conversion failure.
+`convert.toInt` and `convert.toFloat` propagate the error. Use positional
+arguments for `math`, `convert`, `json.valid` and `json.rawMessage`.
+
 ### Pattern Matching — `when`
 
 `when` replaces if/else for multi-branch logic:
@@ -167,8 +182,10 @@ type. Cover `null` as well for a nullable subject. Dynamic patterns are
 evaluated at runtime. Use `else` for the remaining cases, including open types
 and `when` without a subject.
 
-A parenthesized condition can start the next arm on its own line after a bare
-value.
+Conditions run in order until one matches. Put `else` last. The compiler
+rejects repeated literal cases, including different spellings of the same
+number. Parenthesized conditions and negative literals may start a new arm
+on the next line after a bare value.
 
 ### Result Type + `?` Operator
 
@@ -234,6 +251,10 @@ val ch = Channel<Int>(10)
 ch <- 42                             // send
 val value = <-ch                     // receive
 ```
+
+### Transactions
+
+`transaction { ... }` can run as a statement. When used as a value, end the block with an expression or `return expression`. Both yield a result to the caller after commit or, for a nested transaction, after the savepoint is released. An early `return` inside a value-producing transaction is a compile error. If the block or commit fails, the caller receives the error and no result.
 
 ### yield — For Loops as Expressions
 

@@ -60,6 +60,12 @@ func (s *Server) queryAwareMemberCompletions(doc *Document, pos Position, cursor
 			}
 			scope = queryCompletionScopeAt(view, repairMissingMember(view, index), dot)
 		}
+		if namespace, direct := reservedNamespaceAtDot(scope, index); namespace != "" {
+			if direct && (namespace == "json" || builtin.UtilityNamespace(namespace)) {
+				return getStdlibModuleMethods(namespace), true
+			}
+			return nil, true
+		}
 		receiver := scope.receiverAtDot(index)
 		if receiver.model != nil {
 			return s.modelQueryCompletions(receiver), true
@@ -100,6 +106,12 @@ func (s *Server) modelQueryCompletions(receiver queryReceiver) []CompletionItem 
 		}
 		return !receiver.allowsMethod(item.Label)
 	})
+	if receiver.kind == queryModel {
+		return append(items, CompletionItem{
+			Label: "load", Kind: 2, SortText: "c_load",
+			Detail: "load(field: value) — batch by named keys or pass a declared primary key / 按命名字段批量读取，也可传入已声明的主键值",
+		})
+	}
 	if !receiver.allowsMethod("update") {
 		return items
 	}
@@ -339,6 +351,10 @@ func modelQueryReceiver(doc *Document, name string, kind queryReceiverKind) quer
 	typ := doc.Result.Types[name]
 	if typ != nil && typ.Kind == semantic.TypeModel {
 		return queryReceiver{model: typ, kind: kind}
+	}
+	// A declared value can shadow a namespace. Only expose its actual fields.
+	if typ != nil && typ.Kind == semantic.TypeCustom && (kind == queryRow || kind == queryValue) {
+		return queryReceiver{model: typ, kind: queryFields}
 	}
 	return queryReceiver{}
 }
