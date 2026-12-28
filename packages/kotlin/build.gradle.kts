@@ -289,7 +289,7 @@ tasks.wrapper {
 
 // --- Luxo codegen tasks (for user projects) ---
 // Usage:
-//   ./gradlew luxoGenerate -Pluxo.endpoint=http://localhost:4000/luvia -Pluxo.key=YOUR_KEY
+//   LUXO_INTROSPECTION_KEY="$INTROSPECTION_KEY" ./gradlew luxoGenerate
 
 tasks.register<JavaExec>("luxoGenerate") {
     group = "luxo"
@@ -301,7 +301,7 @@ tasks.register<JavaExec>("luxoGenerate") {
         System.getenv("LUXO_INTROSPECTION_KEY") ?: project.findProperty("luxo.key")?.toString().orEmpty(),
     )
     args(
-        project.findProperty("luxo.endpoint")?.toString() ?: "http://localhost:4000/luvia",
+        project.findProperty("luxo.endpoint")?.toString() ?: "http://localhost:8080/luvia",
         project.findProperty("luxo.outDir")?.toString() ?: "src/main/kotlin/com/luxo/generated",
         project.findProperty("luxo.package")?.toString() ?: "com.luxo.generated",
         project.findProperty("luxo.schemaFile")?.toString()

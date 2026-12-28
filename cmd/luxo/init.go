@@ -11,6 +11,16 @@ import (
 	"github.com/spf13/cobra"
 )
 
+const projectFirstRun = `  luxo add todo
+  cp .env.example .env
+  # Set PostgreSQL options in .env / 在 .env 配置 PostgreSQL
+  # Edit origin/todo.luxo / 编辑 origin/todo.luxo
+  luxo gen
+  luxo migrate diff initial
+  go mod tidy
+  # Review the SQL before startup / 启动前检查迁移 SQL
+  luxo run`
+
 var initCmd = &cobra.Command{
 	Use:   "init <project-name>",
 	Short: "Create a new Luxo project / 创建新项目",
@@ -23,15 +33,10 @@ Generated files / 生成的文件:
   .gitignore      Git ignore rules / Git 忽略规则
   go.mod          Go module file / Go 模块文件
 
-Next steps / 下一步:
-  luxo add <module>    Add a service module / 添加服务模块
-  luxo gen             Generate Go code / 生成 Go 代码
-
 Example / 示例:
-  luxo init my-app
-  cd my-app
-  luxo add user
-  luxo gen`,
+  luxo init demo
+  cd demo
+` + projectFirstRun,
 	Args: cobra.ExactArgs(1),
 	RunE: runInit,
 }
@@ -127,17 +132,11 @@ func writeProjectScaffold(root *os.Root, files map[string][]byte) (err error) {
 
 func printInitializedProject(projectName string) {
 	green := "\033[32m"
-	cyan := "\033[36m"
 	dim := "\033[2m"
 	bold := "\033[1m"
 	reset := "\033[0m"
 
 	fmt.Printf("\n%s%s✓ Project %s created / 项目已创建%s\n\n", bold, green, projectName, reset)
 	fmt.Printf("  %sGet started / 开始使用:%s\n\n", dim, reset)
-	fmt.Printf("    %s$%s cd %s\n", cyan, reset, projectName)
-	fmt.Printf("    %s$%s luxo add user          %s# add a module / 添加模块%s\n", cyan, reset, dim, reset)
-	fmt.Printf("    %s$%s luxo gen               %s# generate code / 生成代码%s\n", cyan, reset, dim, reset)
-	fmt.Printf("    %s$%s cp .env.example .env   %s# configure env / 配置环境%s\n", cyan, reset, dim, reset)
-	fmt.Printf("    %s$%s luxo run               %s# start server / 启动服务%s\n", cyan, reset, dim, reset)
-	fmt.Println()
+	fmt.Printf("  cd %s\n%s\n\n", projectName, projectFirstRun)
 }

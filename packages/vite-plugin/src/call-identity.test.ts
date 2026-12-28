@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { LuxoSchema } from '@luxojs/client'
 import type { Plugin } from 'vite'
 import { createServer } from 'vite'
+import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { luxo } from './index'
@@ -32,18 +33,18 @@ afterEach(async () => {
   }
 })
 
-async function prepare(configured: boolean) {
+async function prepare(configured: boolean, project: { schema: LuxoSchema; outDir?: string } = { schema, outDir: 'src/generated' }) {
   mkdirSync(temporary, { recursive: true })
   const directory = mkdtempSync(join(temporary, 'vite-call-identity-'))
   mkdirSync(join(directory, 'src'))
   mkdirSync(join(directory, 'node_modules/@luxojs'), { recursive: true })
   symlinkSync(join(repository, 'packages/client'), join(directory, 'node_modules/@luxojs/client'), 'dir')
-  writeFileSync(join(directory, 'schema.json'), JSON.stringify(schema))
+  writeFileSync(join(directory, 'schema.json'), JSON.stringify(project.schema))
   if (configured) writeFileSync(join(directory, 'tsconfig.json'), JSON.stringify({
     compilerOptions: { target: 'esnext', module: 'esnext', moduleResolution: 'bundler', strict: true, skipLibCheck: true },
     include: ['src/**/*'],
   }))
-  const plugin = luxo({ schema: 'schema.json', outDir: 'src/generated' })
+  const plugin = luxo({ schema: 'schema.json', outDir: project.outDir })
   fixtures.push({ directory, plugin })
   ;(plugin.configResolved as (config: { root: string }) => void)({ root: directory })
   await (plugin.buildStart as () => Promise<void>).call(hookContext)
@@ -53,6 +54,43 @@ async function prepare(configured: boolean) {
 async function transform(plugin: Plugin, code: string, file: string) {
   return await (plugin.transform as (code: string, file: string) => Promise<{ code: string } | null>).call(hookContext, code, file)
 }
+
+it('typechecks the README with default SDK paths and tracks optional post relations', async () => {
+  const { directory, plugin } = await prepare(true, { schema: {
+    models: {
+      Post: { name: 'Post', fields: [
+        { id: 1, name: 'title', type: 'String' },
+        { id: 2, name: 'user', type: 'Model', typeName: 'User', relation: true },
+        { id: 3, name: 'comments', type: 'Model', typeName: 'Comment', relation: true, isList: true },
+      ] },
+      Comment: { name: 'Comment', fields: [
+        { id: 1, name: 'user', type: 'Model', typeName: 'User', relation: true },
+      ] },
+      User: { name: 'User', fields: [
+        { id: 1, name: 'name', type: 'String' }, { id: 2, name: 'avatar', type: 'String' },
+      ] },
+    },
+    apis: { getPost: { id: 1, name: 'getPost', module: 'posts', returnType: 'Post',
+      params: [{ id: 1, name: 'id', type: 'Int' }],
+    } },
+  } })
+  const readme = readFileSync(join(import.meta.dirname, '../README.md'), 'utf8')
+  const example = (title: string) => {
+    const code = readme.split('### ' + title)[1]?.match(/```ts\r?\n([\s\S]*?)```/)?.[1]
+    if (!code) throw new Error('Missing README example for ' + title)
+    return code.split('// Compiled')[0]
+  }
+  const code = example('Compile-time $select') + '\n' + example('Nested field tracking')
+  const file = join(directory, 'src/post.ts')
+  writeFileSync(file, code)
+  const checked = spawnSync(process.execPath, [
+    join(import.meta.dirname, '../node_modules/typescript/bin/tsc'), '-p', directory, '--noEmit',
+  ], { encoding: 'utf8' })
+  expect(checked.status, checked.stdout + checked.stderr).toBe(0)
+  const result = await transform(plugin, code, file)
+  expect(result?.code).toContain('Prepare("title,user{name},comments{user{avatar}}")')
+  expect(result?.code).toContain('client.getPost({ $select:')
+}, 30000)
 
 const source = `import { LuxoClient as SDK } from './generated/client'
 const local = { async getUser(params: { id: bigint }) { return { id: params.id, name: 'local' } } }

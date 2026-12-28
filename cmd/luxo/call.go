@@ -26,10 +26,14 @@ var callCmd = &cobra.Command{
 	Long: `Send a request to a running Luxo server using the binary protocol.
 使用二进制协议向运行中的 Luxo 服务发送请求。
 
-Examples / 示例:
-  luxo call getUser id=1
-  luxo call listTasks projectId=1 --json
-  luxo call register username=alice email=alice@test.com password=secret`,
+Run from the project directory with the generated luxo.schema.json.
+Use --select for structured results. Use the ID returned by createTodo.
+在生成了 luxo.schema.json 的项目目录运行。结构化结果需要 --select。
+查询时请使用 createTodo 实际返回的 ID。
+
+Quick Start examples / 快速入门示例:
+  luxo call createTodo 'title=Ship Luxo' --select id,title
+  luxo call getTodo id=1 --select id,title`,
 	Args: cobra.MinimumNArgs(1),
 	RunE: runCall,
 }

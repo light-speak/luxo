@@ -13,7 +13,7 @@ part 'codegen_query.dart';
 /// Generate typed client from Luxo schema introspection.
 ///
 /// Usage:
-///   dart run luxo_client:generate --endpoint http://localhost:4000/luvia --key YOUR_KEY --out lib/src/luxo/
+///   dart run luxo_client:generate --endpoint http://localhost:8080/luvia --key YOUR_KEY --out lib/src/luxo/
 Future<void> generate({
   required String endpoint,
   required String key,

@@ -2,7 +2,7 @@
 
 [Project overview](../README.md) · [简体中文](reference.zh.md)
 
-This guide follows `main`. For features available in [v1.0.0-beta.2](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.2), see the [versioned reference](https://github.com/light-speak/luxo/blob/v1.0.0-beta.2/docs/reference.md).
+This guide follows `main`. See the [Beta.3 upgrade guide](releases/1.0.0-beta.3.md) and the [versioned Beta.2 reference](https://github.com/light-speak/luxo/blob/v1.0.0-beta.2/docs/reference.md).
 
 ## Why "Luxo"?
 
@@ -117,7 +117,7 @@ Bare `@crud` generates `get`, `list`, `create`, `update`, `delete` and `deleteMa
 
 Luxo checks the value produced by `@beforeSave` before hashing or encryption. For example, if the hook changes `10` to `11`, `@range(0, 10)` rejects the write. The same rule applies to generated CRUD, custom Luxo writes, typed Go builders, `save()` and `createMany()`. An invalid row prevents the batch from being sent. Omitted defaults are checked when applied. An omitted update field is left alone, and explicit `null` skips scalar checks on a nullable field.
 
-`@visible`, `@transform`, and `@beforeSave` can call functions defined in the same module. These expressions and their helpers run without an application context. Database queries, native functions, transactions, `await`, and event publication are rejected.
+`@visible`, `@transform`, and `@beforeSave` can call functions defined in the same module. These expressions and their helpers run without an application context. The compiler rejects database operations, `@native` and `@service` calls, transactions, `await`, and event publication anywhere in that call chain.
 
 A nonempty list returns `Forbidden` (HTTP 403) when `@visible` excludes every selected field.
 
@@ -194,6 +194,11 @@ fn readLimit(raw: String?): Int {
 `convert.toInt` and `convert.toFloat` propagate the error. Use positional
 arguments for `math`, `convert`, `json.valid` and `json.rawMessage`.
 
+On a `String`, read properties as `text.length` and call methods with parentheses,
+as in `text.trim()` and `text.lowercase()`. Named arguments use the declared
+parameter names, as in `text.split(sep: ",")`. String conversions return a
+`Result`. Use `text.toInt()?` or `text.toFloat()?` to propagate a conversion error.
+
 ### Pattern Matching — `when`
 
 `when` replaces if/else for multi-branch logic:
@@ -262,7 +267,7 @@ api releaseReady(projectId: Int, score: Int): Boolean {
 }
 ```
 
-Named arguments are matched to declarations at compile time. Defaults must be type-safe compile-time constants, and invalid names, duplicates, missing required values, or type mismatches stop generation during semantic analysis.
+Put positional arguments first. Named arguments are matched to declarations at compile time. Defaults must be type-safe compile-time constants, and invalid names, duplicates, missing required values, or type mismatches stop generation during semantic analysis.
 Value-returning native functions use `Result<T>` and explicit `?`; native functions without a value lower to Go `error` and propagate failures automatically.
 Put `...values: T` last, without a default. Each argument has type `T` and the function body sees `values` as `[T]`. Use a non-null, non-list element type. Compiled and `@native` functions use the same Go variadic signature. Public APIs and `@service` functions take an explicit `[T]` to give the list a single parameter ID.
 
@@ -406,45 +411,44 @@ api register(input: RegisterInput): AuthResult {
 api oauthLogin(provider: String, code: String): AuthResult @native
 ```
 
-### Modules — `use`
+### Modules
 
-```luxo
-use http                             // stdlib import
-use common.{ Base, Page }           // destructured import
-```
+A single file such as `origin/catalog.luxo` defines the `catalog` module. Files in `origin/catalog/` share that module. Put shared declarations in `common` and declare cross-module model projections with `extend`.
+
+The compiler reads source files directly under `origin/` and one module directory below it. If `origin/` itself contains a regular `go.mod`, `luxo.lock` or `luxo.cache.json` file, the nested `origin/origin/` belongs to a separate project. Without a marker, it is a module named `origin`. The editor's contract check and `luxo changes` use the same boundary. For Git comparisons each revision supplies its own markers.
+
+`use` syntax is parsed without adding imports or enabling a standard library. Use a Go `@native` implementation for HTTP calls.
 
 ### Current User — `my`
 
-Declare `@auth` on the model to protect its generated CRUD handlers. For
-operation-specific authorization, give the API its own implementation and
-declare `@auth` on that API. The compiler rejects a bodyless API's `@auth`
-when the route uses the generated model handler. A name-derived API with its
-own generated query handler may declare its own `@auth`.
+A bodyless declaration that reuses a generated CRUD handler can add route
+settings such as `@rateLimit`. Match the handler's parameter names, types,
+nullability and result type. Include the required create inputs. Each listed
+create parameter is required unless the declaration repeats the model's
+default. For example, `delay: Duration` is required even if the field defaults
+to `1d`. Declare `delay: Duration = 1d` to allow omission.
+A fully generated update requires only the primary-key input and preserves
+omitted fields. In a redeclared update, every listed field is required. A
+nullable field accepts explicit `null`.
 
-A same-name declaration can add route settings such as `@rateLimit` to an
-existing generated CRUD handler. Match the handler's parameter names, types,
-nullability, and result type. Include required create parameters and use the
-model's defaults. The fully generated update requires only its ID. Omitted
-fields keep their stored values. On a same-name bodyless declaration, every
-listed update parameter is required. A nullable parameter accepts explicit null.
-Use `@paginate` when redeclaring a generated list route. A plain
-`api listParcels(): [Parcel] @paginate` keeps the filters and sort keys
-declared on `Parcel @crud`, including when you add `@rateLimit`. If Luxo can
-infer the same list by name, it can supply the pagination too.
+Use `@paginate` when redeclaring a generated list. For example,
+`api listParcels(): [Parcel] @paginate` keeps the filters and sort keys on
+`Parcel @crud`, including when you add `@rateLimit`. Luxo can supply pagination
+if it infers the same list from the name.
 
-An independent query with its own `@scope`, `@auth` or `@cache` uses its own
-handler and does not inherit CRUD filters or sorting. The compiler rejects
-`@cache` on a declaration that can only use the automatic CRUD handler.
-For a custom signature, update default or filter, provide an explicit
-implementation. Name-derived handlers and their `@scope` declarations query
-models owned by the API's service. To read a model projected from another
-service through `extend`, write an explicit handler using an authorized
-`Model.load(id)`. For other queries or writes, use an API or `@service`
-function exposed by the owning service.
+Declare shared CRUD authorization on the model. The compiler rejects API-level
+`@auth`, `@scope` and `@cache` on a declaration that can only use the generated
+CRUD handler. A name-derived query with its own `@scope`, `@auth` or `@cache`
+uses a separate handler and does not inherit CRUD filters or sorting.
+The inferred handler uses model authorization by default. An API-level `@auth`
+replaces that authorization, including any model `own:` row filter. Preserve the
+ownership predicate explicitly if the query needs both policies.
+For a different signature, update default, filter or authorization policy,
+write an explicit implementation.
 
 ```luxo
 api createPost(title: String): Post @auth {
-  val post = Post.create(title: title, userId: my.id)
+  val post = Post.create(title: title, authorId: my.id)
   post
 }
 ```
@@ -529,11 +533,11 @@ but `minimum` must be non-null. A missing score does not match.
 
 ### Field Selection — All The Way Down
 
-```
-getUser(1) {
-  name email
-  posts { title comments { content user { name } } }
-}
+The `User @crud` model at the start of this guide generates `getUser`. Request
+two user fields and the title of each related post in a single call.
+
+```ts
+const user = await client.getUser({ id: 1n, $select: 'name,email,posts{title}' })
 ```
 
 Write the query with `.first()`, `.all()` or a `find` method. The compiler
@@ -579,38 +583,50 @@ warns because the compiler cannot inspect the native implementation. If
 the function needs only a title, pass `article.title` to a `String` parameter.
 
 `@scope(published)` filters both the page and the total for `listArticles`.
-Use scope names directly. For a variable filter, use `.where(...)` in the
-API body. Set each limit and offset in one place. An inferred page already
-supplies both. A scoped query cannot silently override either value.
 
-An API declared without a body derives its filters from its name. For example,
-`api deleteArticleById` takes an ID and returns the number of deleted rows
-as an `Int`. No match returns `NotFound`. A handwritten `api deleteArticle`
-has no implicit ID. Use a `By` condition, a scope with a filter or a positive
-limit, or an explicit body. Sorting, an offset or `where(true)` alone cannot
-bound a delete. A condition proved always true, such as `!(id in [])` or
-`!(1 is String)`, also leaves the delete unbounded. A dynamic filter can still match every row. The `deleteArticle`
-generated by `@crud` still takes the primary key.
+#### Name-derived queries
 
-Declare each scope name once per model and apply it once per inferred API.
-When two `By` clauses infer the same parameter name, name the parameters
-explicitly in clause order. A paginated list reserves `page` and `pageSize`.
+A name-derived API binds query parameters to the `By` clauses in its name.
+If you declare parameters explicitly, supply every parameter consumed by
+those clauses in order and with the expected type. `Between` takes two values,
+`In` takes one list, and `True` and `IsNull` take no argument. Give colliding
+inferred names distinct explicit names. Paginated lists reserve `page` and
+`pageSize`. `OrderBy` is available for list queries. Use a positive number
+after `Top` or `First`. For example, `listTop5Articles` returns up to five
+records without pagination. `IgnoreCase` matches literal text, including `%`
+and `_`. Use `Like` or `NotLike` for patterns.
 
-`IgnoreCase` matches literal text, including `%` and `_`. Use `Like` or
-`NotLike` for patterns. `OrderBy` in an inferred name requires a list.
-`listTop5Articles` returns up to five records and cannot use `@paginate`.
-The number after `Top` must be positive.
+For an inferred delete, use a `By` condition or a scope with a filter or
+positive limit. Sorting, an offset or a condition the compiler can prove
+always true, such as `!(id in [])` or `!(1 is String)`, is insufficient on
+its own. Dynamic filters can still match every row. Write an explicit body
+for an intentional unbounded delete. `api deleteArticleById` filters the
+`id` column, returns the deleted row count as `Int` and returns `NotFound`
+if no rows match. The `deleteArticle` generated directly by `@crud` takes
+the primary key.
 
-`@scope` filters direct queries on one model. For an API returning a model
-or a list of models, that model owns the scope. Other return types require
-one identifiable query model. Queries on other models keep their own filters
-even if they declare a scope with the same name. The scope does not propagate
-to helper functions or constrain inserts via `create` and `createMany`.
-For the scoped model, use `find` instead of `load`. The compiler rejects
-`load` because the shared loader cannot apply the filter.
-To modify a matching row, use a query such as
-`Article.where(id: id).update(title: title)`. The compiler rejects instance
-`update`, `delete` and `save` on the scoped model in that API.
+Name-derived APIs query models owned by their service. To read a model
+projected from another service through `extend`, write an explicit handler
+that authorizes `Model.load(id)`. For other queries or writes, call an API or
+`@service` function exposed by the owning service.
+
+#### Query scopes
+
+`@scope` filters direct queries on one model. List scope names in the
+directive and use `.where(...)` for parameterized filters. Declare each
+scope name once per model and apply it once per inferred API. With an
+explicit body, declare the return type and query the returned model or, for
+other return types, one identifiable model. Calls on other models and in
+helper functions keep their own filters. For the scoped model, read through
+a filtered query and write through a query such as
+`Article.where(id: id).update(title: title)`. The compiler rejects `load`
+and instance `update`, `delete` and `save` on the scoped model. It applies
+scope filters to queries, while inserts need their own checks.
+
+Set each `limit` and `offset` in one place. Pagination sets both, and
+inferred `get` and fixed-size lists set their own limit. Inferred `count`
+and `exists` use all matching rows and reject scope limits or offsets.
+The compiler rejects conflicting windows in scopes and direct queries.
 
 In `.where(id == id)` the left `id` is a model field. The right `id`
 comes from the caller. The implicit row name `it` is reserved in this form.
@@ -620,6 +636,8 @@ If a parameter is named `it`, name the row explicitly with
 For a filtered update, write `.where(...).update(field: value)`. Each field
 must be writable and appear once. For bulk deletion, use `.deleteMany(where: ...)`.
 Calling `.delete()` on a model declaration is rejected.
+
+#### Client field selection
 
 Every public API returning a structured value requires a non-empty `$select`;
 an omitted selection is a protocol error rather than an implicit full-table
@@ -658,8 +676,10 @@ Event payloads are explicit snapshots. The authenticated example uses the applic
 
 Start with a running PostgreSQL server.
 
+Install Beta.3 from the matching module tags when available. For an untagged checkout, [build the CLI from source](../.agents/skills/luxo/references/quick-start.md#find-a-matching-cli), skip `go install` and [bind the local core and PostgreSQL modules](../.agents/skills/luxo/references/quick-start.md#run-a-new-application) inside `my-app` before running `go mod tidy`.
+
 ```bash
-go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.2
+go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.3
 
 luxo init my-app
 cd my-app
@@ -679,14 +699,14 @@ go mod tidy
 luxo run
 ```
 
-`luxo migrate diff initial` writes the first migration from your schema.
+`luxo migrate diff initial` writes the first migration from `origin/`.
 Review its SQL before the app applies it on startup. `go mod tidy` resolves
 the generated imports and writes their checksums before the first build.
 
 The CLI and adapters are separate Go modules. Pin them to the same version as
 the core. Select optional backends before `luxo gen`. Changing a backend
 requires regenerating and rebuilding. For NATS, add
-`github.com/light-speak/luxo/pkg/lux/nats@v1.0.0-beta.2` and set
+`github.com/light-speak/luxo/pkg/lux/nats@v1.0.0-beta.3` and set
 `LUXO_EVENT_BACKEND=nats`. Runtime addresses do not select adapters.
 
 ### Shared rate limits
@@ -776,6 +796,13 @@ The preview is read-only. Applying converts the declared columns in one transact
 
 ### PostgreSQL migrations
 
+`luxo migrate diff [name]` compares `origin/` with the last generated schema
+in the local `migrations/.state.json` snapshot. When the schema changes,
+it writes a numbered SQL file and updates the snapshot. Keep the SQL and
+snapshot together. `luxo migrate up --dry-run` reads the target database's
+migration history and previews pending SQL without creating the history
+table or executing migration SQL.
+
 Run `luxo migrate verify` after applying migrations. It reads the current
 `origin`, checks migration history, and compares live tables, column types
 and nullability, primary keys, unique constraints and declared indexes.
@@ -783,11 +810,27 @@ It reports missing, invalid or mismatched definitions without repairing
 them. Extra indexes added by a DBA are allowed. A regular multi-column
 `@index` allows duplicate combinations.
 
-In PostgreSQL migrations, run each supported statement that requires execution outside a transaction, such as `CREATE INDEX CONCURRENTLY`, in its own numbered SQL file. For example, add the column in `002_add_column.sql` and create its index in `003_create_index.sql`. Write each `UP` or `DOWN` section as either ordinary transactional SQL or one standalone statement. Luxo validates the selected sections before applying or rolling back any migration. Rollback also checks each selected file against its recorded checksum when one exists. `luxo migrate up --dry-run` reads the pending plan without creating the history table or running migration SQL.
+In PostgreSQL migrations, run each supported statement that requires execution outside a transaction, such as `CREATE INDEX CONCURRENTLY`, in its own numbered SQL file. For example, add the column in `002_add_column.sql` and create its index in `003_create_index.sql`. Write each `UP` or `DOWN` section as either ordinary transactional SQL or one standalone statement. Luxo validates the selected sections before applying or rolling back any migration. Rollback also checks each selected file against its recorded checksum when one exists.
 
 With `id: Int @id @auto`, a new table gets a 64-bit identity column. `@smallint` selects a 16-bit identity. An explicit `@serial` declares a primary key with a 32-bit sequence, even when paired with `@auto`. For example, with `jobKey: Int @serial`, the `id` argument to generated CRUD operations selects `job_key`. Declare only one primary key per model.
 
 A primary key already enforces uniqueness. Adding or removing `@unique` on that column generates no migration. Check any previously generated, unapplied `DROP CONSTRAINT` on the primary key column before running it.
+
+#### Add a primary key to an existing column
+
+Beta.2 allowed positional lookups on a regular field named `id`. If the table has no primary key, `luxo migrate diff` rejects an automatic change to `@id`. You can keep the model keyless and use named conditions. To add a key, rehearse the change on its own against a restored copy.
+
+This example maps `Task.id` to `tasks.id`, a non-nullable `Int` column without auto-increment, a unique constraint or an existing primary key. Check the actual table name and column definition. Stop writes and confirm that `SELECT id FROM tasks GROUP BY id HAVING id IS NULL OR count(*) > 1` returns no rows. Resolve any conflicts before proceeding. Change the field to `id: Int @id` and regenerate. Add a new SQL file that sorts last in `migrations/` and keep the applied files intact.
+
+```sql
+-- ====== UP ======
+ALTER TABLE "tasks" ADD CONSTRAINT "task_explicit_primary_key" PRIMARY KEY ("id");
+-- ====== MANUAL DOWN ======
+```
+
+Review `luxo migrate up --dry-run`, then run `luxo migrate up` and `luxo migrate verify`. Once you confirm that the key exists and the original data is intact, set only `models.Task.columns.id.pk` to `true` in `migrations/.state.json`. Check that `luxo migrate diff` reports no changes. Commit the SQL, snapshot and model together. Changing an existing key or adding auto-increment requires a separate migration plan.
+
+#### Auto-increment columns
 
 Use a non-nullable integer without a default or `@beforeSave`. Omit it from `create` so PostgreSQL supplies the value. To import explicit IDs, use SQL and check the sequence afterward.
 
@@ -932,13 +975,13 @@ metadata.
 
 Commit `luxo.lock` with the source. Version 3 records registered methods, owners, call modes, field and parameter IDs, types, and what happens when an input is omitted. Removed IDs stay reserved. Two branches may still allocate the same ID independently.
 
-Each method must generate exactly one handler registration. If `luxo gen` reports zero registrations for `api total(price: Int): Int`, provide a function body or implement it with `@native`. Only supported inferred operations can omit both.
+Each method must generate exactly one handler registration. A declaration can omit both its body and `@native` when it matches a generated CRUD handler or a supported name-derived query. For other methods, such as `api total(price: Int): Int`, provide a body or implement the method with `@native`.
 
 If the lock goes missing, `luxo gen` stops before replacing an existing schema or generated Go file. Restore the original lock from version control. If both the lock and the outputs are gone, the sources alone cannot distinguish a new project from one that lost its history.
 
 In CI, run `luxo gen --check --base-lock path/to/target.lock` with a trusted v3 lock from the target branch. This checks IDs, contracts and generated files without writing files or opening a database. An explicitly empty baseline path is an error. If IDs conflict, reconcile the declarations and regenerate against the target lock. Use `--allow-breaking` only for intentional contract changes with a coordinated rebuild of every consumer. It cannot override a baseline ID conflict or replace an older lock format.
 
-For a pre-v3 project, preserve the original checkout and lock. Generate a fresh v3 project from the same source in a separate directory. Rebuild the services, gateway and SDK clients together. Do not mix releases or recreate the database to change wire IDs.
+For a pre-v3 project, preserve the original checkout, lock and database. Generate a fresh v3 project from the same source in a separate directory. Rebuild services, gateways and SDK clients together. Follow the [Beta.2 upgrade steps](releases/1.0.0-beta.3.md#upgrade-from-beta2).
 
 
 ### Studio Registration Transport Security
@@ -953,7 +996,7 @@ Delivery is best effort. The gateway skips acknowledged batches when retrying an
 
 ### Release and Stability Policy
 
-The Swift interoperability job checks out commit `5c68b88e9ce9b91fbfabf55ea9212e5c3c37550a` and verifies that its `VERSION` matches the core. The conformance lane checks direct and gateway calls, WebSocket token renewal, and rolling enum upgrades over JSON and Binary. Release validation also requires the remote checkout and complete release gates. Record the tested revisions and compatibility matrix for each candidate update.
+The Swift interoperability job checks out commit `e0b82f7027df16ff7820bc48ba645ae7125476ee` and verifies that its `VERSION` matches the core. The conformance lane checks direct and gateway calls, WebSocket token renewal, and rolling enum upgrades over JSON and Binary. Release validation also requires the remote checkout and complete release gates. Record the tested revisions and compatibility matrix for each candidate update.
 
 For a PR that changes only React sources, the [Tests workflow](../.github/workflows/test.yml) runs scope detection and the React job. The latter builds its client dependency, runs tests, builds the package and checks types. Changes confined to the TypeScript client or Vite plugin run all three TypeScript packages. Dart and Kotlin source changes run their respective suites. Shared changes or an unverified diff keep the full automatic checks. After a merge, main reuses a successful PR run only if its tested tree, base and head match the merged change. Missing evidence falls back to normal test selection.
 
@@ -974,11 +1017,11 @@ The command tests isolated snapshots and prints both commit IDs. Record them wit
 | Stable | `v1.0.0` | Publish the verified public contract. |
 | Maintenance | `v1.0.1` / `v1.1.0` / `v2.0.0` | Compatible fixes / compatible additions / incompatible public-contract changes. |
 
-Beta releases are prereleases, not a promise of production stability. From beta.1 onward, preserve compatibility by default. Any unavoidable beta contract break requires explicit review, migration instructions, updated SDKs, and compatibility tests; a new beta number alone does not make a breaking change safe. Published tags and artifacts must never be overwritten.
+Prereleases may revise the contract before `v1.0.0`. For a change that breaks an existing project, document the affected declarations and data, preserve a restorable copy, and validate the compiler, runtime, SDKs and examples at the matching version. Published tags and artifacts are immutable.
 
 The public contract covers DSL semantics, supported CLI/configuration, generated/native Go interfaces, SDK behavior, explicit field selection, schema/lock IDs and wire types, JSON/Binary and RPC/stream framing, errors, and Studio registration/telemetry. Internal implementation and trace timing measurements are not stable APIs. Product versions, wire-envelope versions, and `luxo.lock` versions are separate: a product release must not renumber unchanged encodings or reuse removed IDs.
 
-Each release must identify the exact core commit and tested TypeScript, Dart, Kotlin, and Swift SDK versions/commits. Release gates include compiler/runtime tests, race checks, lint and reachable-path coverage review, benchmark comparison against the previous baseline, cross-SDK protocol fixtures, and a clean external consumer build. Preserve baseline fixtures and generated consumers; running only regenerated clients against a new server is not a backward-compatibility test. Before the first stable release, verify Studio against the candidate without a developer Go workspace or unpinned sibling checkout.
+Each release must identify the exact core commit and tested TypeScript, Dart, Kotlin, and Swift SDK versions/commits. Release gates include compiler/runtime tests, race checks, lint and reachable-path coverage review, benchmark comparison against the previous baseline, cross-SDK protocol fixtures, and a clean external consumer build. Preserve baseline fixtures and generated consumers for comparisons. Check same-version interoperability for prereleases and independently upgraded consumers where a release promises compatibility. Before the first stable release, verify Studio against the candidate without a developer Go workspace or unpinned sibling checkout.
 
 SDK convenience features may follow the core release, but protocol correctness cannot: `Int` and `Duration` must preserve the entire signed 64-bit range, reject overflow/truncated binary values, and agree across JSON/Binary, nullable values, arrays, columns, and streams. Use shared exact-wire fixtures, not just same-SDK round trips. Validate Dart VM and JavaScript targets independently; passing native tests does not certify web precision. SDK version pinning is not a reason to defer these release blockers.
 
@@ -986,14 +1029,14 @@ The core, the four SDKs, the React and Vite packages, and the Kotlin plugin shar
 
 All six Go module tags must resolve to the same commit.
 
-| Module directory | Beta.2 Go tag |
+| Module directory | Beta.3 Go tag |
 | --- | --- |
-| Repository root | `v1.0.0-beta.2` |
-| `cmd/luxo` | `cmd/luxo/v1.0.0-beta.2` |
-| `pkg/lux/pg` | `pkg/lux/pg/v1.0.0-beta.2` |
-| `pkg/lux/cache/redis` | `pkg/lux/cache/redis/v1.0.0-beta.2` |
-| `pkg/lux/nats` | `pkg/lux/nats/v1.0.0-beta.2` |
-| `pkg/lux/storage/s3` | `pkg/lux/storage/s3/v1.0.0-beta.2` |
+| Repository root | `v1.0.0-beta.3` |
+| `cmd/luxo` | `cmd/luxo/v1.0.0-beta.3` |
+| `pkg/lux/pg` | `pkg/lux/pg/v1.0.0-beta.3` |
+| `pkg/lux/cache/redis` | `pkg/lux/cache/redis/v1.0.0-beta.3` |
+| `pkg/lux/nats` | `pkg/lux/nats/v1.0.0-beta.3` |
+| `pkg/lux/storage/s3` | `pkg/lux/storage/s3/v1.0.0-beta.3` |
 
 For each release, wait for the release gates and maintainer authorization before publishing. Verify the tags in an external consumer with `GOWORK=off` and no local replacements. Applications need only their selected adapters. Pin each Luxo dependency, including the CLI’s PostgreSQL adapter, to the matching release.
 
@@ -1005,7 +1048,11 @@ The S3 adapter uses HTTPS when no endpoint is configured. Explicit HTTPS and `Us
 
 Studio releases must pin the tested core Go module, CLI, frontend SDKs, and CI checkout to the recorded release/commit, never floating `main` or `latest`. Local source overrides are development-only. Studio keeps an independent version; any later independent SDK releases still need a compatibility matrix, not an assumption based on version numbers. PostgreSQL is the currently implemented database backend; future database backends and new Studio features are outside this release freeze.
 
-#### Pre-Beta Internal RPC Upgrade (Under Validation)
+<a id="pre-beta-internal-rpc-upgrade-under-validation"></a>
+
+#### Internal LRPC v5
+
+See [Beta.3 upgrade instructions](releases/1.0.0-beta.3.md#upgrade-from-beta2) for deploying the LRPC v5 boundary.
 
 A generated gateway shares one LRPC connection pool per target service. The default pool allows 32 connections, with at most 24 used by native streams. New native streams receive `LRPCPoolBusy` (503) immediately when the stream quota or the shared pool is full. Unary RPCs can use any available connection.
 
@@ -1024,7 +1071,7 @@ but excludes them from executable Playground APIs, including restored requests.
 Full deployment/performance acceptance remains in progress; this is not a
 frozen release or a replacement for RPC peer authentication.
 
-The unreleased internal protocol does not retain old-gateway compatibility or automatic fallback. Regenerate, rebuild, and deploy gateways and services together from the same verified core commit. This does not change the public SDK HTTP/WebSocket JSON/Binary formats.
+LRPC v5 requires matching gateways and services. Regenerate, rebuild and deploy them from the same verified core commit. Regenerate the public HTTP and WebSocket clients from the new project's Schema.
 
 LRPC v5 checks the version and required methods in one round trip on each new TCP connection. Each method adds 36 bytes to the client's opening message. The service checks the ID and compiler-generated signature against registered routes before accepting calls. A method mismatch stops the connection with `rpc.ErrContractMismatch`. Reusing a connection adds no handshake bytes. Peers still need separate authentication.
 
@@ -1161,9 +1208,17 @@ From the core checkout, run `./scripts/check` with Python 3.9+, the project Go t
 | `./scripts/check --base "$(git merge-base origin/main HEAD)"` | Include changes already committed on the branch. |
 | `./scripts/check --all` | Run full Go checks plus affected SDK checks. |
 
-A change to a Go test selects its package. Production changes also select reverse dependencies, test imports and known consumers of generated code. Unrecognized paths expand to full Go checks. Local SDK tests use the installed toolchains. CI and release checks still cover other platforms, performance and packaged consumers.
+A change to a Go test selects its package. Production changes also select reverse dependencies, test imports and known consumers of generated code. Unrecognized paths expand to full Go checks. The checker keeps build tags and parallelism and ignores inherited Go test filters and source overlays.
 
-For eligible Go pull requests, `go-interop` keeps the Go and TypeScript checks and runs generated Dart and Kotlin clients against real services. The two Dart versions exercise VM, JavaScript and Wasm. Kotlin covers direct and gateway requests with both enum revisions. Changes to HTTP, WebSocket, shared codecs, RPC, dependencies, fixtures, workflows or release versions require broader checks. On merge, CI verifies the tested tree, its parents and the required SDK steps before reusing results. New commits supersede earlier runs on the same pull request. Each push to main completes its own required checks.
+Go stops at nested `go.mod` files. When adding a module, register its local and CI checks. Run `./scripts/check --module-layout` to verify the staged list. For benchmark changes, the checker stages the selected modules in a temporary workspace and runs their checks without changing dependency files or launching a benchmark campaign.
+
+For an exact name such as `^TestTransactionResultTypes$`, the checker narrows vet and test to affected packages whose active test files contain that name. A wider pattern keeps all affected packages. A focused run needs a passing test with no skipped parent. Use the plain command to check the entire change before submitting.
+
+Direct SDK edits run their local checks. If a Go change affects client interoperability or the editor indirectly, the plan lists those checks. Use `--all` to run them locally with the installed toolchains. CI and release checks cover other platforms, performance and packaged consumers.
+
+For eligible Go pull requests, `go-interop` keeps the Go and TypeScript checks and runs generated Dart and Kotlin clients against real services. The two Dart versions exercise VM, JavaScript and Wasm. Kotlin covers direct and gateway requests with both enum revisions. Changes to HTTP, WebSocket, shared codecs, RPC, dependencies, fixtures, workflows or release versions require broader checks.
+
+On merge, CI verifies the tested tree, both parents and the required SDK steps. SDK-only changes can reuse their own results without a Go coverage archive. Go changes still require the matching coverage files. Missing evidence triggers a new run. Only a newer commit on the same pull request can supersede an earlier run.
 
 The optional [pre-commit hook](../scripts/pre-commit) runs `./scripts/check --staged --static` against the index. It never rewrites a dependency file. Inspect an existing hook before replacing it. The hook, `bash scripts/lint.sh` and CI share [check-go.sh](../scripts/check-go.sh). Unformatted files, missing tools, parse errors and complexity above 25 fail the check. When upgrading Go, rebuild the checker with `go install github.com/fzipp/gocyclo/cmd/gocyclo@v0.6.0` and inspect it with `go version -m "$(command -v gocyclo)"`.
 

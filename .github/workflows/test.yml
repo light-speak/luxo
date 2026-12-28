@@ -58,7 +58,7 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      - name: Classify changes from verified parents
+      - name: Classify ${{ github.event.pull_request.number || 'push' }} at ${{ github.sha }}
         id: classification
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -89,13 +89,17 @@ jobs:
                 docs-only|benchmark-only|react-only|typescript-only|dart-only|kotlin-only|go-interop) kind="$result" ;;
               esac
             fi
+            proof_type=coverage
+            case "$kind" in
+              react-only|typescript-only|dart-only|kotlin-only) proof_type=sdk ;;
+            esac
             if [[ "$EVENT_NAME" == push && -n "${CI_READ_TOKEN:-}" ]] &&
                git diff-index --cached --quiet "$EVENT_BASE_SHA" -- .github scripts/verified_merge.py scripts/classify-ci-scope.sh &&
                tree=$(git rev-parse 'HEAD^{tree}') &&
                proof=$(CI_TEST_SCOPE="$kind" python3 -I scripts/verified_merge.py "$tree") &&
-               [[ "$proof" =~ ^[1-9][0-9]*\ coverage-[0-9]+-[0-9a-f]{40}$ ]]; then
+               [[ "$proof" =~ ^[1-9][0-9]*\ ${proof_type}-[0-9]+-[0-9a-f]{40}$ ]]; then
               printf 'Tree %s passed the %s checks in PR run %s\n' "$tree" "$kind" "$proof"
-              kind=verified-merge
+              if [[ "$proof_type" == sdk ]]; then kind=verified-sdk; else kind=verified-merge; fi
             elif [[ "$EVENT_NAME" == push && "$kind" == go-interop ]]; then
               kind=full
             fi
@@ -106,7 +110,7 @@ jobs:
             react-only|typescript-only) skip="go lint performance dart kotlin" ;;
             dart-only) skip="go lint performance ts kotlin" ;;
             kotlin-only) skip="go lint performance ts dart" ;;
-            docs-only|verified-merge) skip="go lint performance ts dart kotlin" ;;
+            docs-only|verified-merge|verified-sdk) skip="go lint performance ts dart kotlin" ;;
             benchmark-only) skip="go ts dart kotlin" ;;
           esac
           {
@@ -1258,6 +1262,10 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Check mobile SDK examples
+        if: needs.pr-test-scope.outputs.kind == 'dart-only' && matrix.dart == '3.13.4'
+        run: &mobile_examples GOWORK=off go test ./scripts -run '^Test(SDKInstallationExamplesMatchCandidate|SDKLocalEndpointsMatchScaffold|DartREADMEGeneratedClientQuickStart)$' -count=1
+
       - name: Bind candidate modules for generated SDK fixtures
         uses: ./.github/actions/setup-modules
 
@@ -1333,9 +1341,9 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Check WebSocket examples embedded in Kotlin sources
+      - name: Check mobile SDK examples
         if: needs.pr-test-scope.outputs.kind == 'kotlin-only'
-        run: GOWORK=off go test ./scripts -run '^TestSDKInstallationExamplesMatchCandidate$' -count=1
+        run: *mobile_examples
 
       - name: Bind candidate modules for generated SDK fixtures
         uses: ./.github/actions/setup-modules

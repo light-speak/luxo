@@ -39,8 +39,13 @@ EXAMPLES = (
     ({EDITOR_CACHE}, "pkg/cachepolicy", "TestEditorDemoCacheCatalog"),
 )
 DOC_TESTS = ("^(TestReleaseLicenses|TestGoModuleReleaseTagsDocumented|TestQuickStartPreparesPostgresBeforeRunning|"
+             "TestSDKLocalEndpointsMatchScaffold|TestDartREADMEGeneratedClientQuickStart|"
              "TestSwiftCICheckoutIsDocumented|TestSDKInstallationExamplesMatchCandidate|"
              "TestSDKCandidateVersions|TestNPMPackagesIncludeNotice|TestKotlinCandidateVersionBindings)$")
+MOBILE_EXAMPLES = {"packages/dart/bin/generate.dart", "packages/dart/lib/src/codegen.dart",
+                   "packages/kotlin/src/main/kotlin/com/luxo/client/Codegen.kt",
+                   "packages/kotlin/src/main/kotlin/com/luxo/client/LuxoWebSocket.kt",
+                   "packages/kotlin/gradle-plugin/src/main/kotlin/com/luxo/gradle/LuxoExtension.kt"}
 LOCAL_TOOLS = {".github/workflows/test.yml", ".github/workflows/vscode.yml"} | {"scripts/" + file for file in (
     "check", "pre-commit", "check-go.sh", "check-node.sh", "lint.sh", "changed_go.py", "changed_sdk.py",
     "changed_go_test.py", "changed_sdk_test.py", "check_test.py",
@@ -300,7 +305,7 @@ def classify(names, full):
             continue
         elif name.endswith(".go"):
             go.append(name)
-        elif name in notices or name == "benchmark/compare/README.md" or (
+        elif name in notices or name in MOBILE_EXAMPLES or name == "benchmark/compare/README.md" or (
             name.endswith(".md") and name.startswith(("README", "docs/"))
         ):
             docs.append(name)

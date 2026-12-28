@@ -44,12 +44,14 @@ SELECT "id", "title" FROM "todos" WHERE "id" = $1 LIMIT $2
 
 ## 快速开始
 
-用 CLI 就能复现上面的查询。准备 **64 位 Go 1.27.4+** 和一个运行中的 **PostgreSQL** 实例。将 `GOBIN` 目录加入 `PATH`，默认是 `$(go env GOPATH)/bin`。以下示例使用 [v1.0.0-beta.2](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.2)。
+准备 **64 位 Go 1.27.4+** 和 **PostgreSQL**。将 `GOBIN` 加入 `PATH`，默认是 `$(go env GOPATH)/bin`。
+
+Beta.3 模块标签可用前，可按 [Beta.2 快速开始](https://github.com/light-speak/luxo/blob/v1.0.0-beta.2/README_CN.md#快速开始) 运行，或[从源码构建 CLI](.agents/skills/luxo/references/quick-start.md#find-a-matching-cli)。使用源码时跳过 `go install`，完成第 1 步后在 `demo` 里[绑定本地核心与 PostgreSQL 模块](.agents/skills/luxo/references/quick-start.md#run-a-new-application)。
 
 **1. 创建项目，添加任务模块。**
 
 ```bash
-go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.2
+go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.3
 luxo init demo
 cd demo
 luxo add todo
@@ -105,13 +107,13 @@ luxo call getTodo id=1 --select id,title
 
 <details><summary>安装 Luxo AI Skill</summary>
 
-把下面一行发给 Codex，即可安装 [Luxo 官方 Skill](.agents/skills/luxo/SKILL.md)。
+Beta.3 标签可用后，把下面一行发给 Codex，即可安装 [配套 Luxo Skill](.agents/skills/luxo/SKILL.md)。
 
 ```text
-$skill-installer 从 https://github.com/light-speak/luxo/tree/main/.agents/skills/luxo 安装 Luxo Skill
+$skill-installer 从 https://github.com/light-speak/luxo/tree/v1.0.0-beta.3/.agents/skills/luxo 安装 Luxo Skill
 ```
 
-新会话里试试 `$luxo 做一个 PostgreSQL 工单系统，只允许用户访问自己的工单，并用生成的 TypeScript SDK 验证。` 直接描述 Luxo 任务时，Codex 也可以自动选用已安装的 Skill。把安装链接中的 `main` 换成提交 SHA 可以固定版本。Skill 会引导你安装匹配的 CLI 和 SDK，也提供[可运行示例](.agents/skills/luxo/references/quick-start.md#authenticated-example)。
+新会话里试试 `$luxo 做一个 PostgreSQL 工单系统，只允许用户访问自己的工单，并用生成的 TypeScript SDK 验证。` 直接描述 Luxo 任务时，Codex 也可以自动选用已安装的 Skill。使用未打标签的构建时，把链接中的 `v1.0.0-beta.3` 换成对应的核心提交 SHA。Skill 会引导你安装匹配的 CLI 和 SDK，也提供[可运行示例](.agents/skills/luxo/references/quick-start.md#authenticated-example)。
 
 </details>
 
@@ -119,7 +121,7 @@ $skill-installer 从 https://github.com/light-speak/luxo/tree/main/.agents/skill
 
 ### 实时流
 
-其中，通知订阅需要项目已定义用于身份验证的 `User` 模型。
+本地单进程试跑时，先在 `.env` 里设置 `LUXO_EVENT_BACKEND=memory`，再执行 `luxo gen`。通知订阅使用标有 `@withAuth(stores: [id])` 的 `User` 模型，`id` 类型为 `Int`。比分流由 Go 实现，只试前两个例子时可以去掉最后一条声明。
 
 ```luxo
 type DanmakuSnapshot { roomId: Int text: String }
@@ -133,7 +135,7 @@ api watchDanmaku(roomId: Int): DanmakuSnapshot @stream(DanmakuSent) {
 }
 
 // 身份过滤
-api watchNotifications: NotificationSnapshot @stream(NotificationCreated) @auth {
+api watchNotifications: NotificationSnapshot @stream(NotificationCreated) @auth(subject: User) {
   it.userId == my.id
 }
 // Go 完全控制
@@ -144,9 +146,9 @@ api watchLiveScore(matchId: Int): ScoreEvent @stream @native
 
 <details><summary>发布标签和 Swift 修订</summary>
 
-Go 标签为 `v1.0.0-beta.2`、`cmd/luxo/v1.0.0-beta.2`、`pkg/lux/pg/v1.0.0-beta.2`、`pkg/lux/nats/v1.0.0-beta.2`、`pkg/lux/cache/redis/v1.0.0-beta.2` 和 `pkg/lux/storage/s3/v1.0.0-beta.2`。
+Beta.3 的 Go 标签为 `v1.0.0-beta.3`、`cmd/luxo/v1.0.0-beta.3`、`pkg/lux/pg/v1.0.0-beta.3`、`pkg/lux/nats/v1.0.0-beta.3`、`pkg/lux/cache/redis/v1.0.0-beta.3` 和 `pkg/lux/storage/s3/v1.0.0-beta.3`。
 
-当前源码的 Swift 互通测试固定使用 [`5c68b88e9ce9b91fbfabf55ea9212e5c3c37550a`](https://github.com/light-speak/luxo-swift/commit/5c68b88e9ce9b91fbfabf55ea9212e5c3c37550a)。使用 WebSocket 平滑下线和按需恢复订阅时，请将 SDK 和服务端一起升级到 Beta.2。切换到[新版锁文件](docs/reference.zh.md#wire-兼容性)时须一起重新生成客户端、网关和服务。
+当前源码的 Swift 互通测试固定使用 [`e0b82f7027df16ff7820bc48ba645ae7125476ee`](https://github.com/light-speak/luxo-swift/commit/e0b82f7027df16ff7820bc48ba645ae7125476ee)。SDK 和服务端配套使用。锁 v3、LRPC v5 和存量数据的处理步骤见 [Beta.3 升级说明](docs/releases/1.0.0-beta.3.zh.md#从-beta2-升级)。
 
 </details>
 

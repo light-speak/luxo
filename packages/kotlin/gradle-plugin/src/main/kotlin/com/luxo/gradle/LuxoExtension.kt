@@ -16,7 +16,7 @@ abstract class LuxoExtension {
 
     internal fun applyConventions(project: Project) {
         val properties = project.providers
-        endpoint.convention(properties.gradleProperty("luxo.endpoint").orElse("http://localhost:4000/luvia"))
+        endpoint.convention(properties.gradleProperty("luxo.endpoint").orElse("http://localhost:8080/luvia"))
         schemaTimeoutSeconds.convention(properties.gradleProperty("luxo.schemaTimeoutSeconds").map {
             requireNotNull(it.toIntOrNull()) { "luxo.schemaTimeoutSeconds must be an integer" }
         })

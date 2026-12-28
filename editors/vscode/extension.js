@@ -5,12 +5,13 @@ const fs = require('fs');
 const os = require('os');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
+const { luxoCoreVersion } = require('./package.json');
 
 const run = promisify(execFile);
 const windows = process.platform === 'win32';
 const suffix = windows ? '.exe' : '';
 const serverName = 'luxo-lsp' + suffix;
-const installTarget = 'github.com/light-speak/luxo/cmd/luxo-lsp@latest';
+const installTarget = 'github.com/light-speak/luxo/cmd/luxo-lsp@v' + luxoCoreVersion;
 const applyQuickFix = 'luxo.applyQuickFix';
 
 let activation;

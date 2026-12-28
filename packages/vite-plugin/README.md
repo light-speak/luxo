@@ -6,13 +6,13 @@
 
 ## Install / 安装
 
-Run these commands in an existing Vite app. For new projects with pnpm 11, review the build scripts required by your Vite version. The [standalone example](https://github.com/light-speak/luxo/blob/v1.0.0-beta.2/.agents/skills/luxo/references/quick-start.md#authenticated-example) uses Vite 7.3.2 and permits only the esbuild 0.27.7 postinstall script.
+Run these commands in an existing Vite app. For new projects with pnpm 11, review the build scripts required by your Vite version. The [standalone example](https://github.com/light-speak/luxo/blob/v1.0.0-beta.3/.agents/skills/luxo/references/quick-start.md#authenticated-example) uses Vite 7.3.2 and permits only the esbuild 0.27.7 postinstall script.
 
-在现有的 Vite 应用中执行以下命令。新项目使用 pnpm 11 时，请核对所选 Vite 版本需要的构建脚本。[独立示例](https://github.com/light-speak/luxo/blob/v1.0.0-beta.2/.agents/skills/luxo/references/quick-start.md#authenticated-example) 使用 Vite 7.3.2，仅允许 esbuild 0.27.7 运行安装脚本。
+在现有的 Vite 应用中执行以下命令。新项目使用 pnpm 11 时，请核对所选 Vite 版本需要的构建脚本。[独立示例](https://github.com/light-speak/luxo/blob/v1.0.0-beta.3/.agents/skills/luxo/references/quick-start.md#authenticated-example) 使用 Vite 7.3.2，仅允许 esbuild 0.27.7 运行安装脚本。
 
 ```bash
-pnpm add --save-exact @luxojs/client@1.0.0-beta.2
-pnpm add --save-exact -D @luxojs/vite-plugin@1.0.0-beta.2 typescript@7.0.2
+pnpm add --save-exact @luxojs/client@1.0.0-beta.3
+pnpm add --save-exact -D @luxojs/vite-plugin@1.0.0-beta.3 typescript@7.0.2
 ```
 
 Requires Node.js `^22.18.0 || >=24.11.0` and TypeScript `7.0.2`. The native
@@ -39,10 +39,13 @@ export default defineConfig({
 
 Export `luxo.schema.json` from the Luxo project first. Both `schema` and `outDir`
 (default `src/luxo`) resolve relative to Vite's `root`, not the shell's working
-directory. Alternatively configure `endpoint` and `introspectionKey`; the key is
-sent only in `X-Introspection-Key`. If both sources are configured, a local file
-is an explicit fallback and produces a warning when used. With no usable schema,
-the build fails instead of silently skipping generation and field selection.
+directory. For remote generation, set `endpoint` to the full `/luvia` URL,
+such as `http://localhost:8080/luvia`, and set a nonempty `INTROSPECTION_KEY`
+on the server. Supply the same key as the build-time `introspectionKey`.
+The generator sends it in `X-Introspection-Key`. If both sources are configured,
+a local file is an explicit fallback and produces a warning when used. With no
+usable schema, the build fails instead of silently skipping generation and
+field selection.
 
 Both sources decode UTF-8 strictly before parsing JSON or writing generated files.
 One document-leading BOM is accepted; U+FEFF/U+FFFD inside values is preserved.
@@ -67,14 +70,17 @@ during generation, not on the application's request path.
 
 ## Features / 功能
 
-Generated APIs use a static encoder per API with the original typed parameters;
-they do not allocate a per-call request wrapper. Custom transports must implement
-`GeneratedTransport.callGenerated` and `subscribeGenerated`. Dynamic Schema-based
-calls remain a separate, explicit client capability; they are not a fallback for generated APIs.
+Each generated API uses a static encoder with typed parameters. When the plugin
+injects a selection for a dynamic or spread argument, it can pass a parameter
+view with getters. Custom transports must implement `GeneratedTransport.callGenerated`
+and `subscribeGenerated`. Use the supplied encoder or read the named parameters
+directly, since object spread and enumeration skip prototype getters.
+Dynamic Schema-based calls have a separate entry point.
 
-生成API默认将每API静态编码器与原强类型参数交给Transport，不再逐请求创建请求包装对象。
-手写Transport需要实现`GeneratedTransport.callGenerated`和`subscribeGenerated`。
-动态Schema调用仍是独立、显式入口，不作为生成API的降级路径。
+每个生成 API 使用静态编码器和类型化参数。插件为动态参数或展开参数补充字段选择时，
+可以传入带 getter 的参数视图。手写 Transport 需实现 `GeneratedTransport.callGenerated`
+和 `subscribeGenerated`，使用传入的编码器或按名称读取参数。展开和枚举对象会跳过
+原型上的 getter。动态 Schema 调用有独立入口。
 
 ### Standalone SDK generation
 
@@ -87,28 +93,39 @@ await generateSDK({ schema: 'luxo.schema.json', outDir: 'sdk/src' }, import.meta
 ```
 
 The optional second argument is the project root (default: `process.cwd()`).
-The function returns the loaded Schema and writes `types.ts`, `schema.ts`, and
-`client.ts`. Errors reject the promise; no Vite server or API service is started.
+The function returns the loaded Schema and writes the five files listed under
+[Code generation](#code-generation--代码生成). Keep those files together.
+Errors reject the promise. No Vite server or API service is started.
 This only generates the SDK: automatic `$select` injection still requires the
 Vite plugin on application source. Other consumers must supply `$select` explicitly.
 
 ### Compile-time $select / 编译期字段选择
 
+Save the example in `src/post.ts` with the default output directory.
+It assumes `getPost` returns a non-null `Post`. Relations can be absent.
+
+使用默认输出目录时，将示例放在 `src/post.ts`。这里 `getPost` 返回非空的 `Post`，
+关联字段可能未加载。
+
 ```ts
 // Source / 源代码
+import { LuxoClient } from './luxo/client.js'
+
+const client = LuxoClient.create('http://localhost:8080/luvia')
 const post = await client.getPost({ id: 1n })
 console.log(post.title)
-console.log(post.user.name)
+console.log(post.user?.name)
 
 // Compiled / 编译后（自动注入）
-const post = await client.getPost({ id: 1n, $select: 'title,user{name}' })
+// Equivalent selection / 等效的字段选择
+// await client.getPost({ id: 1n, $select: 'title,user{name}' })
 ```
 
 ### Nested field tracking / 嵌套字段追踪
 
 ```ts
-post.comments.forEach(c => {
-  c.user.avatar  // → $select: "comments{user{avatar}}"
+post.comments?.forEach(c => {
+  console.log(c.user?.avatar)  // → $select: "comments{user{avatar}}"
 })
 ```
 
@@ -116,7 +133,7 @@ post.comments.forEach(c => {
 
 - Direct: `user.name`
 - Optional chain: `user?.name`
-- Nested relations: `post.user.name`
+- Nested relations: `post.user?.name`
 - Lambda params: `arr.forEach(item => item.field)`
 - Variable alias: `const author = post.user; author.name`
 - Paginated and list results: `page.items.map(user => user.name)`
@@ -149,6 +166,8 @@ below. Supply `$select` explicitly when a helper's field usage is not visible.
 Generates typed client from schema introspection:
 - `types.ts` — Interfaces for all models, enums (union types), type declarations
 - `schema.ts` — API schema for binary transport
+- `requests.ts` — Request encoders for generated methods
+- `queries.ts` — Typed filters and sorters for supported APIs
 - `client.ts` — Typed methods with async/await
 
 The generated `LuxoClient.create(url)` factory uses Binary for HTTP and WebSocket.

@@ -422,6 +422,15 @@ class CheckTest(unittest.TestCase):
         for command in ("pnpm", "dart", "lint.sh"):
             self.assertNotIn(command, plan)
 
+    def test_mobile_examples_check_the_generated_endpoints_without_go_suites(self):
+        for file in ("packages/dart/lib/src/codegen.dart", "packages/kotlin/src/main/kotlin/com/luxo/client/Codegen.kt"):
+            self.write(file, "// Test the default endpoint\n")
+            plan = self.check("--plan")
+            self.assertIn("TestSDKLocalEndpointsMatchScaffold", plan)
+            self.assertIn("TestDartREADMEGeneratedClientQuickStart", plan)
+            self.assertNotIn("scripts/lint.sh", plan)
+            (self.root / file).unlink()
+
     def test_node_and_editor_workflow_checks_do_not_require_all_go_packages(self):
         self.write("scripts/check-node.sh", "exit 0\n")
         self.write(".github/workflows/vscode.yml", "name: Editor\n")

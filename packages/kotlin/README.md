@@ -269,11 +269,11 @@ Pass these values to the generated `filters` / `sorters` arguments. The SDK gene
 
 ## Install / 安装
 
-This beta ships as tagged source. From `packages/kotlin` in the
-`v1.0.0-beta.2` checkout, publish the SDK, Gradle plugin and plugin marker
+From `packages/kotlin` in the matching Beta.3 source checkout, publish the SDK,
+Gradle plugin and plugin marker
 to your local Maven repository with the project's JDK 26 toolchain.
 
-本版提供源码标签。在 `v1.0.0-beta.2` 的 `packages/kotlin` 目录使用 JDK 26
+在 Beta.3 对应源码的 `packages/kotlin` 目录使用 JDK 26
 执行以下命令，将 SDK、Gradle 插件和插件标记发布到本机 Maven 仓库。
 
 ```sh
@@ -320,26 +320,38 @@ SDK 和插件的版本须完全一致。
 // build.gradle.kts
 plugins {
     kotlin("jvm") version "2.4.20"
-    id("com.luxo.select") version "1.0.0-beta.2"
+    id("com.luxo.select") version "1.0.0-beta.3"
 }
 
 dependencies {
-    implementation("com.luxo:luxo-client:1.0.0-beta.2")
+    implementation("com.luxo:luxo-client:1.0.0-beta.3")
 }
 
 luxo {
-    endpoint.set("http://localhost:4000/luvia")
+    endpoint.set("http://localhost:8080/luvia")
     packageName.set("com.example.luxo")
 }
 ```
 
-Generate the schema-driven client once, then build normally. Kotlin compilation
-loads the Luxo IR plugin to inject selections at each resolved call site. Keep the introspection key
-out of command-line arguments:
+Beta.3 changes the plugin's default port from `4000` to `8080` to match Quick Start.
+If you set `APP_PORT` to a different value, replace `8080` in the `endpoint` above
+with that port. Keep the `/luvia` path.
+Set a nonempty `INTROSPECTION_KEY` before starting
+the server and export the same value in the generator shell. Pass it to Gradle
+through the environment. Keep this key out of the application and disable
+introspection after generation.
+
+Beta.3 将插件的默认端口从 `4000` 改为 `8080`，与快速入门一致。
+如果自定义了 `APP_PORT`，请将上方 `endpoint` 中的 `8080` 换成实际端口，保留 `/luvia` 路径。
+服务端启动前设置非空的 `INTROSPECTION_KEY`，在生成客户端的终端导出同一个值，通过环境变量传给 Gradle。
+生成后关闭内省，不要把密钥编进应用。
 
 ```bash
-LUXO_INTROSPECTION_KEY=YOUR_KEY ./gradlew luxoGenerate build
+LUXO_INTROSPECTION_KEY="$INTROSPECTION_KEY" ./gradlew luxoGenerate build
 ```
+
+Build normally after generation. The Kotlin IR plugin injects selections at
+each resolved call site.
 
 Starting with `1.0.0-beta.2`, `luxoGenerate` allows 30 seconds by default
 for the entire Schema request, including DNS, connection setup, response headers and
@@ -387,9 +399,16 @@ direct TCP sockets enable `TCP_NODELAY` when created, before TLS wrapping; this
 does not add a per-request socket option call. OkHttp creates SOCKS proxy sockets
 separately, so this setting does not promise the same behavior through SOCKS.
 
+Use the generated `LuxoClient` for a service with `getUser(id: Int)` and a
+selectable `name` field. Use an existing user ID, supply an access token for
+protected APIs, and provide your application's `refreshToken()` helper.
+
+示例需要已生成的 `LuxoClient`、`getUser(id: Int)` 和可选取的 `name` 字段。
+请替换用户 ID，按需提供访问令牌，并接入应用的 `refreshToken()`。
+
 ```kotlin
 val transport = OkHttpTransport(
-    endpoint = "http://localhost:4000/luvia",
+    endpoint = "http://localhost:8080/luvia",
     token = "your-jwt-token",
     timeoutSeconds = 30,
     onTokenExpired = { refreshToken()?.token },
@@ -424,9 +443,15 @@ reconnecting with the expired credential; `setToken` replaces it explicitly.
 `LuxoWebSocket` 的 `onTokenExpired` 挂起回调取得新 access token 后重连；不重放旧调用或订阅。
 缺少回调、刷新失败或超时后停止使用过期凭据重连，可显式 `setToken` 替换。
 
+The coroutine example assumes a stream API `liveTraces(projectId: Int)`.
+For an authenticated stream, pass an access token as `token` when creating
+the WebSocket transport.
+
+协程示例假定服务提供 `liveTraces(projectId: Int)` 订阅。需要鉴权时，
+在创建 `LuxoWebSocket` 时传入 `token`。
 
 ```kotlin
-val ws = LuxoWebSocket("ws://localhost:4000/luvia")
+val ws = LuxoWebSocket("ws://localhost:8080/luvia")
 ws.connect()
 val cancel = ws.subscribe("liveTraces", { it }, mapOf("projectId" to 1L)) { data ->
     println("Trace: $data")
