@@ -345,6 +345,61 @@ func TestAnother(t *testing.T) {}
 	}
 }
 
+func TestAppTestFocusUsesLiteralPackageDirectories(t *testing.T) {
+	writeAppTestProject(t)
+	t.Setenv("GOFLAGS", "")
+	mod := string(contractFile(t, "go.mod"))
+	writeCoverageFile(t, "go.mod", strings.Replace(mod, "module example.com/generated", "module example.com/t...p", 1))
+
+	const rootTest = `package application
+import "testing"
+func TestExact(t *testing.T) {}
+`
+	writeCoverageFile(t, "app_test.go", rootTest)
+	writeCoverageFile(t, "selected/app_test.go", `package different_name
+import "testing"
+func TestExact(t *testing.T) {}
+`)
+	writeCoverageFile(t, "nested/go.mod", "module example.com/nested\n\ngo 1.27.4\n")
+	writeCoverageFile(t, "nested/app_test.go", `package nested
+import "testing"
+func TestExact(t *testing.T) { t.Fatal("test escaped into a nested module") }
+`)
+	marker, err := filepath.Abs("unselected-package-ran")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LUXO_APP_TEST_SCOPE_MARKER", marker)
+	writeCoverageFile(t, "other/app/setup_test.go", `package other
+import ("os"; "testing")
+func TestMain(m *testing.M) {
+	if err := os.WriteFile(os.Getenv("LUXO_APP_TEST_SCOPE_MARKER"), nil, 0600); err != nil {
+		panic(err)
+	}
+	os.Exit(m.Run())
+}
+`)
+
+	output, log, err := executeAppTests(t, "--gen", "--json", "TestExact")
+	var report appTestReport
+	if decodeErr := json.Unmarshal([]byte(output), &report); err != nil || decodeErr != nil ||
+		report.Status != "passed" || !slices.Equal(report.Passed, []string{"example.com/t...p/TestExact", "example.com/t...p/selected/TestExact"}) {
+		t.Fatalf("focused run: %v / %v / %s / %s", err, decodeErr, output, log)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unselected package ran TestMain or marker check failed: %v", err)
+	}
+
+	writeCoverageFile(t, "app_test.go", rootTest+"var _ = missingApplicationSymbol\n")
+	output, log, err = executeAppTests(t, "--json", "TestExact")
+	report = appTestReport{}
+	if decodeErr := json.Unmarshal([]byte(output), &report); err == nil || decodeErr != nil ||
+		report.Status != "incomplete" || len(report.BuildFailures) == 0 ||
+		!slices.Equal(report.PackageFailures, []string{"example.com/t...p"}) || !strings.Contains(log, "missingApplicationSymbol") {
+		t.Fatalf("selected package build error: %v / %v / %s / %s", err, decodeErr, output, log)
+	}
+}
+
 func TestAppTestFocusIgnoresOnlyUnrelatedPackageErrors(t *testing.T) {
 	writeAppTestProject(t)
 	writeCoverageFile(t, "one/app_test.go", `package one
@@ -487,6 +542,31 @@ func TestNestedGo(t *testing.T) {
 			t.Setenv("GOFLAGS", build+" "+test.flags)
 			assertAppModuleTest(t, "TestNestedGo")
 		})
+	}
+}
+
+func TestAppTestNestedGoDoesNotInheritTestFilters(t *testing.T) {
+	writeAppTestProject(t)
+	writeCoverageFile(t, "app_test.go", `package app
+import ("os/exec"; "testing")
+func TestNestedGo(t *testing.T) {
+	output, err := exec.Command("go", "test", "./probe").CombinedOutput()
+	if err != nil {
+		t.Fatalf("nested Go test: %v\n%s", err, output)
+	}
+}
+`)
+	writeCoverageFile(t, "probe/probe_test.go", `package probe
+import "testing"
+func TestNestedAssertion(t *testing.T) { t.Fatal("nested assertion failed") }
+`)
+	t.Setenv("GOFLAGS", "-test.run=^TestUnavailable$")
+	output, log, err := executeAppTests(t, "--gen", "--json", "TestNestedGo")
+	var report appTestReport
+	if decodeErr := json.Unmarshal([]byte(output), &report); err == nil || decodeErr != nil ||
+		report.Status != "failed" || !slices.Equal(report.Failed, []string{"example.com/generated/TestNestedGo"}) ||
+		!strings.Contains(log, "nested assertion failed") {
+		t.Fatalf("inherited flags hid a nested test failure: %v / %v / %s / %s", err, decodeErr, output, log)
 	}
 }
 
@@ -669,6 +749,9 @@ func TestParallel(t *testing.T) { t.Parallel() }
 
 func TestAppTestGoFlags(t *testing.T) {
 	for _, sample := range []struct{ input, want string }{
+		{"-run=TestOnly -test.skip=All -test.count=0 --test.short -cpu=1 -bench=. -benchmem -benchtime=1s -failfast -list=. -fuzz=. -fuzzminimizetime=5s -fuzztime=1s -race -timeout=2m", "-race -timeout=2m"},
+		{"--trace=a -memprofile=b -test.blockprofile=c -o=a -c -cpu=3 -cpuprofile=d -test.mutexprofile=e -artifacts -outputdir=out -coverprofile=out/c -cover -tags=enabled -parallel=2", "-tags=enabled -parallel=2"},
+		{"-test.unknown -test.overlay=x -test.c -test.test.run=A --test.timeout=3s", "-test.unknown -test.overlay=x -test.c -test.test.run=A --test.timeout=3s"},
 		{"\t -mod=mod \n --mod=readonly\r-p=2", "-p=2"},
 		{`--test -deps -e --m -f=other -versions --retracted -u -reuse=file -compiled -export -find --json '-tags=one two'`, `'-tags=one two'`},
 		{"deps ---test -p=1", "deps ---test -p=1"},

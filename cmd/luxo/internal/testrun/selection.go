@@ -25,6 +25,7 @@ type Selection struct {
 }
 
 type testPackage struct {
+	Root           string
 	Dir            string
 	ImportPath     string
 	TestGoFiles    []string
@@ -59,8 +60,12 @@ func Select(listing []byte, name string) (Selection, error) {
 				return Selection{}, err
 			}
 		}
-		if len(selection.tests) != before {
-			selection.Packages = append(selection.Packages, pkg.ImportPath)
+		if name != "" && len(selection.tests) != before {
+			pattern, err := pkg.localArgument()
+			if err != nil {
+				return Selection{}, err
+			}
+			selection.Packages = append(selection.Packages, pattern)
 		}
 	}
 	if name == "" {
@@ -71,6 +76,19 @@ func Select(listing []byte, name string) (Selection, error) {
 	}
 	slices.Sort(selection.tests)
 	return selection, nil
+}
+
+// Go expands "..." in module paths as a package pattern.
+// Select the directory while retaining the import path for test event IDs.
+func (pkg testPackage) localArgument() (string, error) {
+	rel, err := filepath.Rel(pkg.Root, pkg.Dir)
+	if err != nil || !filepath.IsLocal(rel) || strings.Contains(rel, "...") {
+		return "", fmt.Errorf("cannot select Go package %s by directory %q from %q", pkg.ImportPath, pkg.Dir, pkg.Root)
+	}
+	if rel == "." {
+		return rel, nil
+	}
+	return "./" + filepath.ToSlash(rel), nil
 }
 
 // A broken package may have an incomplete file list. Search its directory,

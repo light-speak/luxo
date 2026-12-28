@@ -821,9 +821,9 @@ luxo test                        # Check generated files and run the module suit
 
 Stale generated files stop the run. `--gen` opts into the usual generation and lock checks. Neither mode runs `go mod tidy`. Start in the directory containing the application's `go.mod`. Tests ignore parent workspaces, follow Go's automatic vendor selection and preserve your private module settings. Run `luxo test` separately in each nested Luxo application. For a Go-only nested module, run `GOWORK=off go test ./...` from the directory containing that module's `go.mod`.
 
-Luxo uses `go list` to discover active tests in the current module. With an exact name, only packages declaring that test run. Omitting the name checks `./...`. Tests in dependencies never count toward the application's result.
+Luxo uses `go list` to discover active tests in the current module. With an exact name, Luxo runs only packages declaring that test. If a package directory contains a literal `...`, Go would expand it as a pattern. Luxo stops the focused run and reports the directory. Omit the name to check `./...`. Tests in dependencies never count toward the application's result.
 
-Generation reads backend settings from `.env` without exporting them to tests. Set test variables and build tags in the calling environment, for example `GOFLAGS=-tags=integration luxo test`. The runner ignores saved `GOFLAGS`, package listing flags such as `-deps`, test filters, `-exec` overrides, source overlays, alternate module files and profiling outputs.
+Generation reads backend settings from `.env` without exporting them to tests. Set test variables and build tags in the calling environment, for example `GOFLAGS=-tags=integration luxo test`. The runner ignores saved `GOFLAGS`, package listing flags such as `-deps`, test filters, `-exec` overrides, source overlays, alternate module files and profiling outputs. Tests that invoke `go test` themselves also start without those inherited filters.
 
 When package discovery fails, a named run can skip that directory only if its test files rule out the requested name. Errors building the selected packages or their dependencies still stop the run.
 

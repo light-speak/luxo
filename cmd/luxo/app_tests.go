@@ -116,9 +116,10 @@ func runAppTests(ctx context.Context, name string, generate bool, log io.Writer)
 }
 
 func appTestSelection(ctx context.Context, name string, log io.Writer) (testrun.Selection, error) {
-	args := []string{"-json=Dir,ImportPath,TestGoFiles,XTestGoFiles,IgnoredGoFiles,Error", "./..."}
+	const fields = "-json=Dir,ImportPath,TestGoFiles,XTestGoFiles,IgnoredGoFiles,Error"
+	args := []string{fields, "./..."}
 	if name != "" {
-		args = append([]string{"-e"}, args...)
+		args = []string{"-e", fields + ",Root", "./..."}
 	}
 	cmd := appGoCommand(ctx, "list", args...)
 	cmd.Stderr = log
@@ -138,12 +139,7 @@ func appGoTestCommand(ctx context.Context, name string, packages []string) *exec
 	if name != "" {
 		pattern = "^" + regexp.QuoteMeta(name) + "$"
 	}
-	// Override inherited test selection, repetition, and execution flags while preserving
-	// Go build settings such as tags, the race detector, and build parallelism.
-	flags := []string{"-json", "-count=1",
-		"-run=" + pattern, "-skip=^$", "-short=false", "-failfast=false", "-list=", "-bench=", "-fuzz=", "-cpu=", "-c=false", "-o=", "-exec=",
-		"-trace=", "-cpuprofile=", "-memprofile=", "-blockprofile=", "-mutexprofile=", "-coverprofile=", "-cover=false",
-		"-artifacts=false", "-outputdir="}
+	flags := []string{"-json", "-count=1", "-run=" + pattern}
 	return appGoCommand(ctx, "test", append(flags, packages...)...)
 }
 
@@ -187,13 +183,30 @@ func appTestGoFlags(goflags string) string {
 // Keep discovery and execution in the application, including Go commands
 // started by a test. Discovery flags also control the shape of go list output.
 func appTestOwnsGoFlag(name string) bool {
-	if flag, ok := strings.CutPrefix(name, "-"); ok {
-		switch strings.TrimPrefix(flag, "-") {
-		case "exec", "mod", "modfile", "overlay":
-			return true
-		case "compiled", "deps", "e", "export", "f", "find", "json", "m", "retracted", "reuse", "test", "u", "versions":
-			return true
-		}
+	flag, ok := strings.CutPrefix(name, "-")
+	if !ok {
+		return false
+	}
+	flag = strings.TrimPrefix(flag, "-")
+	switch flag {
+	case "exec", "mod", "modfile", "overlay", "c", "o", "cover":
+		return true
+	case "compiled", "deps", "e", "export", "f", "find", "json", "m", "retracted", "reuse", "test", "u", "versions":
+		return true
+	}
+	// Command-line overrides only affect the outer go test. A test may run
+	// another package itself, which must not silently inherit a narrower run.
+	return appTestControlsTestFlag(strings.TrimPrefix(flag, "test."))
+}
+
+func appTestControlsTestFlag(flag string) bool {
+	switch flag {
+	case "run", "skip", "count", "cpu", "short", "failfast", "list":
+		return true
+	case "bench", "benchmem", "benchtime", "fuzz", "fuzztime", "fuzzminimizetime":
+		return true
+	case "trace", "cpuprofile", "memprofile", "blockprofile", "mutexprofile", "coverprofile", "artifacts", "outputdir":
+		return true
 	}
 	return false
 }

@@ -41,14 +41,14 @@ func TestTwo(t *T) {}
 			t.Fatal(err)
 		}
 	}
-	listing, _ := json.Marshal(testPackage{Dir: dir, ImportPath: "a", TestGoFiles: []string{"internal_test.go"}, XTestGoFiles: []string{"external_test.go"}})
+	listing, _ := json.Marshal(testPackage{Root: dir, Dir: dir, ImportPath: "a", TestGoFiles: []string{"internal_test.go"}, XTestGoFiles: []string{"external_test.go"}})
 	all, err := Select(listing, "")
 	want := []string{"a/Example", "a/ExampleTwo", "a/FuzzOne", "a/TestOne", "a/TestTwo", "a/Test二"}
 	if err != nil || !slices.Equal(all.tests, want) || !slices.Equal(all.Packages, []string{"./..."}) {
 		t.Fatalf("all: %+v, %v", all, err)
 	}
 	one, err := Select(listing, "TestTwo")
-	if err != nil || !slices.Equal(one.Packages, []string{"a"}) || !slices.Equal(one.tests, []string{"a/TestTwo"}) {
+	if err != nil || !slices.Equal(one.Packages, []string{"."}) || !slices.Equal(one.tests, []string{"a/TestTwo"}) {
 		t.Fatalf("one: %+v, %v", one, err)
 	}
 	if err := all.Verify(Summary{Passed: want[1:4], Failed: want[4:], Skipped: want[:1]}); err != nil {
@@ -88,7 +88,7 @@ func TestSelectDoesNotTrustPartialListings(t *testing.T) {
 
 func TestSelectRejectsInconsistentRuns(t *testing.T) {
 	dir := t.TempDir()
-	pkg := testPackage{ImportPath: "a", Dir: dir, TestGoFiles: []string{"a_test.go"}}
+	pkg := testPackage{ImportPath: "a", Root: dir, Dir: dir, TestGoFiles: []string{"a_test.go"}}
 	data, _ := json.Marshal(pkg)
 	source := filepath.Join(dir, "a_test.go")
 	if _, err := Select([]byte("{"), ""); err == nil {
@@ -118,5 +118,38 @@ func TestSelectRejectsInconsistentRuns(t *testing.T) {
 		if err := selection.Verify(Summary{Passed: got}); err == nil || !strings.Contains(err.Error(), "Go test") {
 			t.Fatalf("mismatch accepted: %v, %v", got, err)
 		}
+	}
+}
+
+func TestLocalPackageArguments(t *testing.T) {
+	root := t.TempDir()
+	sub := testPackage{Root: root, Dir: filepath.Join(root, "src", "engine"), ImportPath: "example.com/t...p/src/engine"}
+	if arg, err := sub.localArgument(); err != nil || arg != "./src/engine" {
+		t.Errorf("subdirectory selection: %q / %v", arg, err)
+	}
+	for _, dir := range []string{filepath.Dir(root), filepath.Join(root, "package...suffix"), "relative"} {
+		pkg := testPackage{Root: root, Dir: dir, ImportPath: "app/target"}
+		if _, err := pkg.localArgument(); err == nil || !strings.Contains(err.Error(), "app/target") {
+			t.Errorf("unsafe directory %q accepted: %v", dir, err)
+		}
+	}
+}
+
+func TestSelectCannotExpandDirectoryPatterns(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "source...go")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "app_test.go"), []byte("package app\nfunc TestSave() {}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(testPackage{Root: root, Dir: dir, ImportPath: "app/source...go", TestGoFiles: []string{"app_test.go"}})
+	if found, err := Select(data, "TestSave"); err == nil || len(found.Packages) != 0 || !strings.Contains(err.Error(), "app/source...go") {
+		t.Fatalf("ambiguous focused run: %+v / %v", found, err)
+	}
+	all, err := Select(data, "")
+	if err != nil || !slices.Equal(all.Packages, []string{"./..."}) || !slices.Equal(all.tests, []string{"app/source...go/TestSave"}) {
+		t.Fatalf("full application run: %+v / %v", all, err)
 	}
 }
