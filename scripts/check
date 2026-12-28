@@ -867,11 +867,11 @@ def independent_checks(args, modules, scratch, names):
 
 
 def sdk_suite(args, scratch, names, affected):
-    from changed_sdk import CLIENT, DART, INTEROP, KOTLIN, REACT, VITE, VSCODE, sdk_checks, sdk_notes
+    from changed_sdk import CLIENT, DART, INTEROP, INTEROP_TOOLS, KOTLIN, REACT, VITE, VSCODE, sdk_checks, sdk_notes
     interop = affected is None or INTEROP in affected
     editor = affected is None or "pkg/lsp" in affected or "cmd/luxo-lsp" in affected
     if not args.all:
-        if interop and not any(name.startswith(INTEROP + "/") for name in names):
+        if interop and not any(name.startswith(INTEROP + "/") and name not in INTEROP_TOOLS for name in names):
             print("SDK interoperability: covered by PR checks. Use --all to run locally.")
         if editor and not any(name.startswith(("pkg/lsp/", "cmd/luxo-lsp/")) for name in names):
             print("VS Code: use --all to test the downstream editor locally.")

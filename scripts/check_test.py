@@ -1453,6 +1453,24 @@ sys.exit(int(os.environ.get("KOTLIN_CONSUMER_EXIT", "0")))
         self.assertIn("./pkg/codegen", plan)
         self.assertIn("-count=1", plan)
 
+    def test_interop_tools_do_not_hide_pending_sdk_checks(self):
+        self.write("tests/sdk-interop/main.go", 'package main\n\nimport _ "example.org/check/pkg/a"\n')
+        self.git("add", ".")
+        baseline = self.git("write-tree")
+        self.write("pkg/a/a.go", "package a\n\nconst X = 7\n")
+        for name in ("README.md", "acceptance.sh"):
+            with self.subTest(name=name):
+                path = "tests/sdk-interop/" + name
+                self.write(path, "tooling\n")
+                plan = self.check("--base", baseline, "--plan")
+                (self.root / path).unlink()
+                self.assertEqual(plan.count("SDK interoperability: covered by PR checks"), 1, plan)
+                self.assertNotIn("go run ./tests/sdk-interop -run", plan)
+        self.write("tests/sdk-interop/schema.luxo", "model Example {}\n")
+        plan = self.check("--base", baseline, "--plan")
+        self.assertNotIn("SDK interoperability: covered by PR checks", plan)
+        self.assertEqual(plan.count("go run ./tests/sdk-interop -run"), 4)
+
     def test_transitive_sdk_checks_are_explicit_and_not_repeated(self):
         for directory in ("pkg/lsp", "tests/sdk-interop"):
             self.write(directory + "/fixture.go", 'package fixture\n\nimport _ "example.org/check/pkg/a"\n')
