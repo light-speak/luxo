@@ -45,10 +45,10 @@ func (g *GeneratorContext) generateScanner(b *strings.Builder, m *ast.ModelDecl,
 	debug.writeStart(b, receiver)
 	owner := g.projectionFields(name)
 	jsonFields, checkedFields := owner.writeScannerLocals(b, m, enums)
-	fmt.Fprintf(b, "\tfds := rows.FieldDescriptions()\n")
-	fmt.Fprintf(b, "\tdests := make([]any, len(fds))\n")
-	fmt.Fprintf(b, "\tfor i, fd := range fds {\n")
-	fmt.Fprintf(b, "\t\tswitch string(fd.Name) {\n")
+	b.WriteString("\tfds := rows.FieldDescriptions()\n")
+	b.WriteString("\tdests := make([]any, len(fds))\n")
+	b.WriteString("\tfor i, fd := range fds {\n")
+	b.WriteString("\t\tswitch string(fd.Name) {\n")
 
 	for _, f := range m.Fields {
 		if f.Computed != nil {
@@ -80,17 +80,17 @@ func (g *GeneratorContext) generateScanner(b *strings.Builder, m *ast.ModelDecl,
 	}
 
 	// pgx treats nil as an explicit skip; do not decode discarded values into any.
-	fmt.Fprintf(b, "\t\tdefault:\n")
-	fmt.Fprintf(b, "\t\t\tdests[i] = nil\n")
+	b.WriteString("\t\tdefault:\n")
+	b.WriteString("\t\t\tdests[i] = nil\n")
 
-	fmt.Fprintf(b, "\t\t}\n")
-	fmt.Fprintf(b, "\t}\n")
+	b.WriteString("\t\t}\n")
+	b.WriteString("\t}\n")
 	tracking := ""
 	if plan := g.instanceSaves[m.Name]; plan != nil {
 		tracking = plan.prefix
 	}
 	owner.writeScannerResult(b, name, receiver, jsonFields, checkedFields, enums, tracking)
-	fmt.Fprintf(b, "}\n\n")
+	b.WriteString("}\n\n")
 }
 
 func durationScanFormat(typ *ast.TypeRef) string {
