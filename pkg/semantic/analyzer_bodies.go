@@ -440,12 +440,13 @@ func (a *Analyzer) defineDestructured(s *ast.ValStmt, exprType *ResolvedType, sc
 }
 
 func (a *Analyzer) checkAssignStmt(s *ast.AssignStmt, scope *Scope) {
+	before := len(a.errors)
 	targetType := a.checkExpr(s.Target, scope)
-	operandType := targetType
-	valueType := a.checkExpr(s.Value, scope)
-	if !a.isWritableTarget(s.Target, scope) {
+	if len(a.errors) == before && !a.isWritableTarget(s.Target, scope) {
 		a.addError(s.Pos, "assignment target is not writable / 赋值目标不可写")
 	}
+	operandType := targetType
+	valueType := a.checkExpr(s.Value, scope)
 	if ident, ok := s.Target.(*ast.Ident); ok {
 		if s.Op == "=" {
 			ident.NarrowedTag = false
@@ -557,7 +558,7 @@ func (a *Analyzer) checkForBody(s *ast.ForStmt, scope *Scope, required bool) *Re
 			return sealedProofLoop(s, name, required, sealedPlainBlock).writes&sealedNext != 0
 		})
 	}
-	return a.inferForExprType(s.Body, childScope, required)
+	return a.inferForExprType(s.Body, required)
 }
 
 type awaitCheckContext uint8

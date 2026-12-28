@@ -115,7 +115,7 @@ model Other : Tag @noTime { extra: Int }
 		{`Tag.createMany(nullable)`, "expects a non-null [Tag]"},
 		{`Tag.createMany(child)`, "expects a non-null [Tag]"},
 		{`Tag.createMany([null])`, "list elements cannot be null"},
-		{`Tag.createMany([Tag])`, "model list elements require model values"},
+		{`Tag.createMany([Tag])`, "type 'Tag' cannot be used as a value"},
 		{`Tag.createMany([row])`, "model list elements must be non-null"},
 		{`val alias = [row] return Tag.createMany(alias)`, "model list elements must be non-null"},
 		{`val alias = [records] return Tag.createMany(alias)`, "model list elements must be non-null"},

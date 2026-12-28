@@ -34,7 +34,8 @@ func (a *Analyzer) checkFindArguments(call *ast.CallExpr, method string, outer, 
 		return
 	}
 	if len(args) != len(call.Args) {
-		types[0] = a.checkExpr(call.Args[0].Value, outer)
+		a.setExprResolvedType(call.Args[0].Value, model)
+		types[0] = model
 		types = types[1:]
 	}
 	a.checkDuplicateQueryArguments(args, findArguments)

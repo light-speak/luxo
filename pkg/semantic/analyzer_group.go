@@ -36,7 +36,7 @@ func (a *Analyzer) checkGroupedQuery(call *ast.CallExpr, scope *Scope) (*Resolve
 	groupMember := group.Func.(*ast.MemberExpr)
 	input := groupMember.Object
 	startErrors := len(a.errors)
-	model := a.checkExpr(input, scope)
+	model, _ := a.checkExprBinding(input, scope, memberReceiver)
 	if model == nil {
 		// Avoid checking a failed receiver again through the ordinary call path.
 		return nil, len(a.errors) != startErrors

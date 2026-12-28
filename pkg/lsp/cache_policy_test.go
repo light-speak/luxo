@@ -249,7 +249,12 @@ func TestEditorProjectNamedOrigin(t *testing.T) {
 			assertEditorPolicy(t, store.Open(top, 1, cachedEditorSource), time.Second)
 			nested := PathToURI(filepath.Join(source, "reader", "read.luxo"))
 			doc := store.Open(nested, 1, `api sample(): Label { return Label(name: "value") }`)
-			if text := editorDiagnostics(doc); text != "" {
+			if text := editorDiagnostics(doc); !strings.Contains(text, "Label { ... }") {
+				t.Fatalf("expected the record construction syntax, got %s", text)
+			}
+			store.Update(nested, 2, `api sample(): Label { return Label { name: "value" } }`)
+			store.analyzeAll()
+			if text := editorDiagnostics(store.Get(nested)); text != "" {
 				t.Fatalf("failed to load common module: %s", text)
 			}
 			assertEditorPolicy(t, store.Get(top), time.Second)
