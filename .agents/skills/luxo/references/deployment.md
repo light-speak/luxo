@@ -4,6 +4,8 @@ Choose embedded mode with PostgreSQL for a small single-process app. Select clus
 
 Apply reviewed migrations as a separate deployment step. In clustered mode, target the database for each module, which uses the configured prefix followed by `_<module>`. Provision those databases before starting the services. Inject credentials via the deployment's secret store and verify the target before applying a migration or deploying.
 
+For CLI migrations, set `DATABASE_PREFIX` to the full database name. This only selects the connection. Each module image includes the entire migration directory. Where databases hold different sets of tables, disable startup migrations and use the matching `origin/`, `migrations/` and state snapshot for each database. Stop if the scopes differ.
+
 ## Docker Compose
 
 Run `luxo deploy compose`. After applying migrations separately, set `AUTO_MIGRATE` to the string `"false"` in each database-backed service. Supply a separate override file, for example `compose.migrations.yaml` for the support desk module.

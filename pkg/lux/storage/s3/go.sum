@@ -14,7 +14,7 @@ github.com/klauspost/cpuid/v2 v2.4.0 h1:S6Hrbc7+ywsr0r+RLapfGBHfyefhCTwEh3A0tV91
 github.com/klauspost/cpuid/v2 v2.4.0/go.mod h1:19jmZ9mjzoF//ddRSUsv0zfBTJWh3QJh9FNxZTMrGxU=
 github.com/klauspost/crc32 v1.3.0 h1:sSmTt3gUt81RP655XGZPElI0PelVTZ6YwCRnPSupoFM=
 github.com/klauspost/crc32 v1.3.0/go.mod h1:D7kQaZhnkX/Y0tstFGf8VUzv2UofNGqCjnC3zdHB0Hw=
-github.com/light-speak/luxo v1.0.0-beta.3 h1:t6IemOalUAkA+THWydGd9Z6+//j1FTZ7bXsgY+b1/k4=
+github.com/light-speak/luxo v1.0.0-beta.3 h1:n2AWnUY6cPaWF9AH0jazTFqt0NNkoWAW6+2GwUjcHQ8=
 github.com/light-speak/luxo v1.0.0-beta.3/go.mod h1:S2FGarP+3iiTMhQJMBr+3ISkzn0NH5LtzGapZGNrW9k=
 github.com/minio/crc64nvme v1.1.1 h1:8dwx/Pz49suywbO+auHCBpCtlW1OfpcLN7wYgVR6wAI=
 github.com/minio/crc64nvme v1.1.1/go.mod h1:eVfm2fAzLlxMdUGc0EEBGSMmPwmXD5XiNRpnu9J3bvg=

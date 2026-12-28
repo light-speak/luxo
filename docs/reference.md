@@ -676,11 +676,24 @@ Event payloads are explicit snapshots. The authenticated example uses the applic
 
 Start with a running PostgreSQL server.
 
-Install Beta.3 from the matching module tags when available. For an untagged checkout, [build the CLI from source](../.agents/skills/luxo/references/quick-start.md#find-a-matching-cli), skip `go install` and [bind the local core and PostgreSQL modules](../.agents/skills/luxo/references/quick-start.md#run-a-new-application) inside `my-app` before running `go mod tidy`.
+Install Beta.3 from the matching module tags when available. For an untagged checkout, [build the CLI from source](../.agents/skills/luxo/references/quick-start.md#find-a-matching-cli), skip the install block below and [bind the local core and PostgreSQL modules](../.agents/skills/luxo/references/quick-start.md#run-a-new-application) inside `my-app` before running `go mod tidy`.
+
+Run this in Bash. Check for `1.0.0-beta.3` before creating the project.
 
 ```bash
 go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.3
+luxo_bin="$(go env GOBIN)"
+if [ -z "$luxo_bin" ]; then
+  gopath="$(go env GOPATH)"
+  luxo_bin="${gopath%%:*}/bin"
+fi
+export PATH="$luxo_bin:$PATH"
+luxo --version
+```
 
+Create an application in a fresh directory.
+
+```bash
 luxo init my-app
 cd my-app
 luxo add user
@@ -865,6 +878,8 @@ Standalone PostgreSQL statements and migration-history changes commit separately
 Regenerate the chart with `luxo deploy helm` after upgrading the CLI. Keep overrides in a separate values file. Each module checks `/health` every 5 seconds during startup and allows 60 consecutive failures (about 5 minutes). After startup, `/health` checks liveness and `/ready` controls traffic. The gateway keeps its existing probes.
 
 For a slow `user` module, use `--set modules.user.startupProbe.failureThreshold=120` for about 10 minutes. Both `periodSeconds` and `failureThreshold` must be positive integers. Allow extra time for image pulls and readiness in the rollout timeout.
+
+Set the CLI’s `DATABASE_PREFIX` to the full database name. Changing it does not filter modules. Each generated module image copies the project’s entire `migrations/` directory. If databases contain different subsets of tables, disable startup migrations and check `origin/`, the migration directory and the state snapshot against each database before applying its migrations.
 
 By default, each database-backed replica runs automatic migrations. For managed releases, provision the databases first and run migrations once per target database before rolling out. Use the release's migration files and the same database settings as the chart. For a single `user` module with prefix `demo` and a prepared `production.yaml`, run the following from the project root.
 

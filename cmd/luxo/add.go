@@ -142,6 +142,10 @@ func writeNewProjectFile(root *os.Root, path string, content []byte, mode os.Fil
 	if err := root.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return fmt.Errorf("create directory for %s: %w", path, err)
 	}
+	return writeNewFileInDirectory(root, path, content, mode)
+}
+
+func writeNewFileInDirectory(root *os.Root, path string, content []byte, mode os.FileMode) error {
 	file, err := root.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
 		return fmt.Errorf("create %s: %w", path, err)

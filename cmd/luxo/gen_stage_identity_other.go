@@ -10,6 +10,10 @@ func captureGenerationFileIdentity(file *os.File) (generationFileIdentity, error
 	return file.Stat()
 }
 
+func captureGenerationPathIdentity(path string) (generationFileIdentity, error) {
+	return os.Stat(path)
+}
+
 func captureGenerationGuardMetadata(file *os.File) (generationFileIdentity, bool, error) {
 	info, err := file.Stat()
 	if err != nil {

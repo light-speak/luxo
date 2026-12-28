@@ -45,14 +45,26 @@ Add `done` to `$select` and it appears in both the query and the response. If se
 
 ## Quick start
 
-You’ll need **64-bit Go 1.27.4+** and **PostgreSQL**. Add `GOBIN` to your `PATH` (default `$(go env GOPATH)/bin`).
+You’ll need **64-bit Go 1.27.4+** and **PostgreSQL**.
 
-Until the Beta.3 module tags are available, use the [Beta.2 quick start](https://github.com/light-speak/luxo/blob/v1.0.0-beta.2/README.md#quick-start) or [build the CLI from source](.agents/skills/luxo/references/quick-start.md#find-a-matching-cli). For a source build, skip `go install` and [bind the local core and PostgreSQL modules](.agents/skills/luxo/references/quick-start.md#run-a-new-application) inside `demo` after step 1.
+Until the Beta.3 module tags are available, use the [Beta.2 quick start](https://github.com/light-speak/luxo/blob/v1.0.0-beta.2/README.md#quick-start) or [build the CLI from source](.agents/skills/luxo/references/quick-start.md#find-a-matching-cli). For a source build, skip the install block below and [bind the local core and PostgreSQL modules](.agents/skills/luxo/references/quick-start.md#run-a-new-application) inside `demo` after step 1.
+
+Run this in Bash. Check for `1.0.0-beta.3` before creating the project.
+
+```bash
+go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.3
+luxo_bin="$(go env GOBIN)"
+if [ -z "$luxo_bin" ]; then
+  gopath="$(go env GOPATH)"
+  luxo_bin="${gopath%%:*}/bin"
+fi
+export PATH="$luxo_bin:$PATH"
+luxo --version
+```
 
 **1. Create a project and a module.**
 
 ```bash
-go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.3
 luxo init demo
 cd demo
 luxo add todo
@@ -82,10 +94,20 @@ go mod tidy
 Review the SQL before starting the app. The default `AUTO_MIGRATE=true` applies it on startup. Enable SQL logging locally to see which columns each call reads.
 
 ```bash
+command -v luxo
 DEBUG_SQL=true luxo run
 ```
 
-**4. Create a task and read it back.** Leave the app running and open a second terminal in `demo/`. Use the ID returned by the first call if it differs from `1`.
+**4. Create a task and read it back.** Leave the server running and open another Bash session in `demo/`. Repeat the PATH setup above starting at `luxo_bin=`. For a source build, put the same checkout’s `bin/` first on PATH.
+
+Check that the CLI path matches the first terminal and the version is `1.0.0-beta.3`.
+
+```bash
+command -v luxo
+luxo --version
+```
+
+If the first call returns a different ID, replace `1` in the second command.
 
 ```bash
 luxo call createTodo 'title=Ship Luxo' --select id,title

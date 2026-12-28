@@ -55,6 +55,11 @@ func LoadState(path string) (*SchemaState, error) {
 		}
 		return nil, err
 	}
+	return UnmarshalState(data)
+}
+
+// UnmarshalState validates a migration state read from an already selected file.
+func UnmarshalState(data []byte) (*SchemaState, error) {
 	var s SchemaState
 	if err := json.Unmarshal(data, &s); err != nil {
 		return nil, err

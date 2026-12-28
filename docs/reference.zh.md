@@ -608,11 +608,24 @@ api readArticle(id: Int): Article? {
 
 准备一个正在运行的 PostgreSQL 实例。
 
-Beta.3 的模块标签可用时，按以下命令安装。未打标签时，[从源码构建 CLI](../.agents/skills/luxo/references/quick-start.md#find-a-matching-cli) 并跳过 `go install`，在新建的 `my-app` 内[绑定本地核心与 PostgreSQL 模块](../.agents/skills/luxo/references/quick-start.md#run-a-new-application) 后再执行 `go mod tidy`。
+Beta.3 的模块标签可用时，按以下命令安装。未打标签时，[从源码构建 CLI](../.agents/skills/luxo/references/quick-start.md#find-a-matching-cli) 并跳过下面的安装代码块，在新建的 `my-app` 内[绑定本地核心与 PostgreSQL 模块](../.agents/skills/luxo/references/quick-start.md#run-a-new-application) 后再执行 `go mod tidy`。
+
+在 Bash 中安装后，确认版本为 `1.0.0-beta.3` 再创建项目。
 
 ```bash
 go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.3
+luxo_bin="$(go env GOBIN)"
+if [ -z "$luxo_bin" ]; then
+  gopath="$(go env GOPATH)"
+  luxo_bin="${gopath%%:*}/bin"
+fi
+export PATH="$luxo_bin:$PATH"
+luxo --version
+```
 
+在空目录下创建应用。
+
+```bash
 luxo init my-app
 cd my-app
 luxo add user
@@ -781,6 +794,8 @@ PostgreSQL 的独立事务外语句和迁移历史分开提交。失败可能发
 升级 CLI 后执行 `luxo deploy helm` 重新生成 Chart，部署覆盖值保存在单独的文件中。模块启动期间每 5 秒探测一次 `/health`，连续失败 60 次才触发重启，默认约 5 分钟。启动成功后，`/health` 检查存活，`/ready` 控制流量接入。网关沿用原探针。
 
 慢启动的 `user` 模块可以用 `--set modules.user.startupProbe.failureThreshold=120` 将窗口延长到约 10 分钟。`periodSeconds` 和 `failureThreshold` 均须为正整数。发布超时还应为镜像拉取和就绪检查留出时间。
+
+CLI 的 `DATABASE_PREFIX` 填完整数据库名。切换它不会筛选模块。每个生成的模块镜像都复制项目的整个 `migrations/` 目录。若各库只存各自模块的表，请关闭启动迁移，逐库核对 `origin/`、迁移目录和状态快照，只运行与该库匹配的迁移。
 
 默认情况下，使用数据库的每个副本启动时都会尝试迁移。托管环境应先建库，使用本次发布的迁移文件和与 Chart 一致的数据库配置，逐库执行迁移。假设只有一个 `user` 模块，数据库前缀为 `demo`，已准备好 `production.yaml`，在项目根目录执行以下命令。
 

@@ -348,6 +348,14 @@ func TestSDKLocalEndpointsMatchScaffold(t *testing.T) {
 func TestSkillQuickStartSelectsInstalledCLI(t *testing.T) {
 	guide := readQualityFile(t, "../.agents/skills/luxo/references/quick-start.md")
 	install, _, _ := strings.Cut(guide, "For an untagged build")
+	_, commands, _ := strings.Cut(install, "\n```sh\n")
+	commands, _, _ = strings.Cut(commands, "\n```")
+	for _, file := range []string{"../README.md", "../README_CN.md", "../docs/reference.md", "../docs/reference.zh.md"} {
+		beforeInit, _, found := strings.Cut(readQualityFile(t, file), "\nluxo init ")
+		if !found || commands == "" || !strings.Contains(beforeInit, "\n"+commands+"\n") {
+			t.Errorf("%s must select and check the installed CLI before creating a project", file)
+		}
+	}
 	for _, step := range []string{
 		"go install github.com/light-speak/luxo/cmd/luxo@v" + candidateVersion(t),
 		`luxo_bin="$(go env GOBIN)"`,
@@ -486,6 +494,36 @@ func TestSDKInstallationExamplesMatchCandidate(t *testing.T) {
 		for _, pkg := range expected {
 			if !slices.Contains(installed, pkg) {
 				t.Errorf("%s must show how to install @luxojs/%s", path, pkg)
+			}
+		}
+	}
+}
+
+func TestQuickStartChecksCLIInBothTerminals(t *testing.T) {
+	for _, file := range []string{"../README.md", "../README_CN.md"} {
+		body := readQualityFile(t, file)
+		for _, step := range []string{
+			"\ncommand -v luxo\nDEBUG_SQL=true luxo run\n",
+			"\ncommand -v luxo\nluxo --version\n",
+			"\nluxo call createTodo ",
+		} {
+			_, rest, found := strings.Cut(body, step)
+			if !found {
+				t.Errorf("%s should check the same CLI before running and calling the service, missing %q", file, step)
+				break
+			}
+			body = rest
+		}
+	}
+}
+
+func TestReleaseChecksMigrationScopeBeforeApplying(t *testing.T) {
+	for _, file := range []string{"../docs/releases/1.0.0-beta.3.md", "../docs/releases/1.0.0-beta.3.zh.md"} {
+		body := readQualityFile(t, file)
+		scope, _, preview := strings.Cut(body, "`luxo migrate up --dry-run`")
+		for _, input := range []string{"`DATABASE_PREFIX`", "`origin/`", "`migrations/`", "`migrations/.state.json`"} {
+			if !preview || !strings.Contains(scope, input) {
+				t.Errorf("%s must identify %s before previewing a target database", file, input)
 			}
 		}
 	}
