@@ -371,12 +371,16 @@ func TestTypeScriptQuickStartCompilesGeneratedSources(t *testing.T) {
 		for _, line := range []string{
 			"import { LuxoClient } from './generated/client.js'",
 			"console.log(todo)",
+			"node generate.mjs",
 			"pnpm exec tsc --ignoreConfig --target ES2022 --module NodeNext --outDir .tmp/luxo-example main.mts",
 			"node .tmp/luxo-example/main.mjs",
 		} {
 			if !strings.Contains(doc, "\n"+line+"\n") {
 				t.Errorf("%s is missing %q", file, line)
 			}
+		}
+		if !strings.Contains(doc, "`../demo/luxo.schema.json`") {
+			t.Errorf("%s must resolve the schema from the sibling client directory", file)
 		}
 	}
 	guide := readQualityFile(t, "../.agents/skills/luxo/references/quick-start.md")
