@@ -260,6 +260,53 @@ func TestSkipped(t *testing.T) { t.Skip("requires a real service") }
         self.assertIn("TestDirty", plan)
         self.assertNotIn("TestNever", plan)
 
+    def test_quick_ambiguous_external_name_cannot_hide_a_skip(self):
+        code = 'package a\n\nimport "testing"\n\nfunc TestBoth(t *testing.T) {}\n'
+        self.write("pkg/a/external_test.go", code.replace("package a", "package a_test"))
+        self.git("add", "pkg/a/external_test.go")
+        self.git("update-ref", "HEAD", self.git("commit-tree", self.git("write-tree"), "-p", "HEAD", "-m", "outside"))
+        self.write("pkg/a/a_test.go", code.replace("{}", "{ t.Skip() }"))
+        self.assertIn("Ambiguous", self.check("--quick", fail=True))
+
+    def test_quick_includes_tests_when_a_build_constraint_changes(self):
+        code = 'package a\n\nimport "testing"\n\nfunc TestEnabled(t *testing.T) {}\n'
+        self.write("pkg/a/guard_test.go", "//go:build ignore\n\n" + code)
+        self.git("add", "pkg/a/guard_test.go")
+        self.git("update-ref", "HEAD", self.git("commit-tree", self.git("write-tree"), "-p", "HEAD", "-m", "tags"))
+        self.write("pkg/a/guard_test.go", code)
+        self.assertIn("TestEnabled", self.check("--quick"))
+
+    def test_quick_ignores_inactive_packages_but_surfaces_other_errors(self):
+        code = 'package a\n\nimport "testing"\n\nfunc TestActive(t *testing.T) {}\n'
+        self.write("pkg/a/a_test.go", code)
+        self.write("pkg/ignored/tagged_test.go", "//go:build ignore\n\n" + code.replace("Active", "Never"))
+        plan = self.check("--quick", "--plan")
+        self.assertIn("TestActive", plan)
+        self.assertNotIn("TestNever", plan)
+        self.write("pkg/ignored/bad_test.go", "package x\n")
+        self.write("pkg/ignored/bad2_test.go", "package y\n")
+        self.assertIn("found packages", self.check("--quick", "--plan", fail=True))
+
+    def test_staged_git_rules_belong_to_the_snapshot(self):
+        self.write("pkg/a/a_test.go", '''package a
+import ("os/exec"; "testing")
+func TestIgnore(t *testing.T) {
+    if exec.Command("git", "check-ignore", "--no-index", "visible.go").Run() == nil {
+        t.Fatal("visible file inherited an ignore rule")
+    }
+    if err := exec.Command("git", "check-ignore", "--no-index", "ignored.go").Run(); err != nil {
+        t.Fatalf("staged rule missing: %v", err)
+    }
+}
+''')
+        self.write(".gitignore", ".tmp/\nignored.go\n")
+        self.git("add", ".gitignore", "pkg/a/a_test.go")
+        self.write(".gitignore", ".tmp/\nvisible.go\n")
+        self.env.update(GIT_DIR=str(self.root / ".git"), GIT_WORK_TREE=str(self.root))
+        original = self.git("write-tree")
+        self.assertIn("PASS", self.check("--quick", "--staged"))
+        self.assertEqual(self.git("write-tree"), original)
+
     def test_quick_handles_an_initial_index_and_syntax_errors(self):
         self.git("update-ref", "-d", "HEAD")
         name = "pkg/a/start_test.go"

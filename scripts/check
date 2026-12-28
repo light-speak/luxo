@@ -134,10 +134,16 @@ def workspace(scratch):
     return patterns
 
 
-def package_graph(patterns):
+def package_graph(patterns, *, tests_only=False):
     fields = ("ImportPath,Dir,Imports,TestImports,XTestImports,IgnoredGoFiles,"
               "EmbedFiles,TestEmbedPatterns,XTestEmbedPatterns,TestGoFiles,XTestGoFiles")
-    raw = subprocess.check_output(["go", "list", "-mod=readonly", "-json=" + fields, *patterns]).decode()
+    flags = []
+    if tests_only:
+        # A literal directory can contain only tests for another platform.
+        # Keep all other package loading errors fatal.
+        fields = "ImportPath,Dir,TestGoFiles,XTestGoFiles,IgnoredGoFiles,Error"
+        flags = ["-e", "-find"]
+    raw = subprocess.check_output(["go", "list", "-mod=readonly", *flags, "-json=" + fields, *patterns]).decode()
     decoder = json.JSONDecoder()
     dirs, imports, test_files, ignored = {}, {}, {}, set()
     fixtures, production = {}, set()
@@ -147,6 +153,11 @@ def package_graph(patterns):
             offset += 1
             continue
         pkg, offset = decoder.raw_decode(raw, offset)
+        if "Error" in pkg:
+            error = pkg["Error"]["Err"]
+            if pkg.get("IgnoredGoFiles") and error.startswith("build constraints exclude all Go files"):
+                continue
+            raise ValueError(error)
         directory = Path(pkg["Dir"]).relative_to(Path.cwd()).as_posix()
         dirs[pkg["ImportPath"]] = directory
         imports[directory] = (pkg.get("Imports", []), pkg.get("TestImports", []) + pkg.get("XTestImports", []))
@@ -204,6 +215,7 @@ def focused_tests(pattern, packages, plan, expected=()):
     exact = EXACT_TEST.fullmatch(pattern)
     requested = exact[1] if exact else None
     results = {}
+    ambiguous = set()
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True) as process:
         for line in process.stdout:
             event = json.loads(line)
@@ -211,11 +223,18 @@ def focused_tests(pattern, packages, plan, expected=()):
             if name and event["Action"] in {"pass", "skip"} and (
                 requested is None or name.partition("/")[0] == requested
             ):
-                results[event["Package"], name] = event["Action"]
+                key = (event["Package"], name)
+                # An internal and an external test can share a top-level
+                # name. Neither result can establish which edit passed.
+                if "/" not in name and key in results:
+                    ambiguous.add(name)
+                results[key] = event["Action"]
             if event.get("Output"):
                 print(event["Output"], end="")
         if process.wait():
             raise subprocess.CalledProcessError(process.returncode, cmd)
+    if ambiguous:
+        raise ValueError("Ambiguous Go test names in the same package: " + ", ".join(sorted(ambiguous)))
     passed = passing_tests(results)
     missing = sorted(set(expected) - passed)
     if missing:
@@ -230,7 +249,7 @@ def quick_tests(args, scratch, changed, base):
     if tests:
         workspace(scratch)
         directories = sorted({f"./{Path(name).parent}" for name in tests})
-        _, _, _, active = package_graph(directories)
+        _, _, _, active = package_graph(directories, tests_only=True)
         tests = [f for f in tests if Path(f).name in active.get(str(Path(f).parent), [])]
     if not tests:
         raise ValueError("No changed Go tests for this platform. Select an existing test with --run.")
@@ -510,7 +529,12 @@ def check(args, scratch):
         # Even a clean diff can hide ignored Go sources or generated files.
         source = scratch / "index"
         git("checkout-index", "--all", "--ignore-skip-worktree-bits", f"--prefix={source}/")
+        # Git-aware tests must see the staged ignore rules, not the
+        # enclosing checkout's .tmp/ rule or the parent hook's index.
+        for name in git("rev-parse", "--local-env-vars").decode().splitlines():
+            os.environ.pop(name, None)
         os.chdir(source)
+        git("init", "--quiet", "--template=")
     if not names and not args.all:
         if args.quick:
             raise ValueError("No changed Go tests.")

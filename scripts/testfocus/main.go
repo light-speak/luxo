@@ -6,19 +6,23 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/ast"
+	"go/build/constraint"
 	"go/parser"
 	"go/token"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 )
 
+var exitFocus = os.Exit
+
 func main() {
 	if err := compare(os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		exitFocus(1)
 	}
 }
 
@@ -42,15 +46,21 @@ func compare(input io.Reader, output io.Writer) error {
 
 func changed(path string, pair [2]string) ([]string, error) {
 	previous := make(map[string]string)
+	var oldContext []string
 	var names []string
 	for i, source := range pair {
 		if source == "" {
 			continue
 		}
 		files := token.NewFileSet()
-		file, err := parser.ParseFile(files, path, source, parser.SkipObjectResolution)
+		file, err := parser.ParseFile(files, path, source, parser.SkipObjectResolution|parser.ParseComments)
 		if err != nil {
 			return nil, err
+		}
+		if i == 0 {
+			oldContext = buildContext(file)
+		} else if !slices.Equal(oldContext, buildContext(file)) {
+			clear(previous)
 		}
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
@@ -68,6 +78,23 @@ func changed(path string, pair [2]string) ([]string, error) {
 		}
 	}
 	return names, nil
+}
+
+// Go has already selected the current file. An unchanged declaration may
+// be newly active when its package or build constraints change.
+func buildContext(file *ast.File) []string {
+	context := []string{file.Name.Name}
+	for _, group := range file.Comments {
+		if group.Pos() > file.Package {
+			break
+		}
+		for _, line := range group.List {
+			if constraint.IsGoBuild(line.Text) || constraint.IsPlusBuild(line.Text) {
+				context = append(context, line.Text)
+			}
+		}
+	}
+	return context
 }
 
 func isTest(name string) bool {
