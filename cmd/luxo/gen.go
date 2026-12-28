@@ -146,7 +146,15 @@ func planGenerationWithOptions(plan *generationPlan, options generationOptions) 
 		return 0, 0, err
 	}
 
-	totalFiles, err := planModules(plan, result, generator, modulePath)
+	// Group files by module — directory name or file name without .luxo.
+	modules := groupByModule(files)
+	plan.layout, err = projectServiceLayout(plan.project, modules)
+	if err != nil {
+		return 0, 0, err
+	}
+	generator = generator.WithServiceLayout(plan.layout)
+	backends = backends.WithServiceLayout(plan.layout)
+	totalFiles, err := planModules(plan, result, generator, modulePath, modules)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -410,7 +418,7 @@ func generateModules(result *semantic.Result, generator *codegen.GeneratorContex
 	var total int
 	err = executeGenerationPlan(context.Background(), func(plan *generationPlan) error {
 		var err error
-		total, err = planModules(plan, result, generator, modulePath)
+		total, err = planModules(plan, result, generator, modulePath, groupByModule(result.Files))
 		return err
 	})
 	if err != nil {
@@ -419,7 +427,7 @@ func generateModules(result *semantic.Result, generator *codegen.GeneratorContex
 	return total, nil
 }
 
-func planModules(plan *generationPlan, result *semantic.Result, generator *codegen.GeneratorContext, modulePath string) (int, error) {
+func planModules(plan *generationPlan, result *semantic.Result, generator *codegen.GeneratorContext, modulePath string, modules map[string][]*ast.File) (int, error) {
 	files := result.Files
 	if err := planSharedEnums(plan, generator); err != nil {
 		return 0, err
@@ -434,8 +442,6 @@ func planModules(plan *generationPlan, result *semantic.Result, generator *codeg
 			}
 		}
 	}
-	// Group files by module — directory name or file name without .luxo
-	modules := groupByModule(files)
 	plan.modules = make(map[string]*codegen.GenerateResult, len(modules))
 	commonGlobals := commonModuleGlobals(modules["common"])
 
@@ -456,7 +462,8 @@ func planModules(plan *generationPlan, result *semantic.Result, generator *codeg
 }
 
 func planServiceModule(plan *generationPlan, generator *codegen.GeneratorContext, result *semantic.Result, moduleName, modulePath string, softModels map[string]bool) (int, error) {
-	outDir := filepath.Join("service", moduleName, "luxo")
+	directory := plan.layout.Directory(moduleName)
+	outDir := filepath.Join("service", directory, "luxo")
 	exists, err := inspectGenerationDirectory(outDir)
 	if err != nil {
 		return 0, fmt.Errorf("create %s: %w", outDir, err)
@@ -482,7 +489,7 @@ func planServiceModule(plan *generationPlan, generator *codegen.GeneratorContext
 	}
 	// Data-only modules have no App and cannot host a native resolver.
 	if _, hasApp := generated.Files["app.gen.go"]; hasApp {
-		if err := planResolver(plan, moduleName, modulePath); err != nil {
+		if err := planResolver(plan, directory, modulePath); err != nil {
 			return 0, err
 		}
 	}

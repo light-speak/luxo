@@ -128,6 +128,49 @@ func TestApplicationTestCommandChecksBeforeExecution(t *testing.T) {
 	}
 }
 
+func TestApplicationTestRejectsRetiredService(t *testing.T) {
+	writeAppTestProject(t)
+	const sourcePath = "origin/retired/main.luxo"
+	writeCoverageFile(t, sourcePath, "api previousValue(): Int {return 13}")
+	if _, _, err := generateProject(t.Context(), io.Discard, generationOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	const retired = "service/retired"
+	const resolverPath = retired + "/resolver/resolver.go"
+	const testPath = retired + "/luxo/retired_test.go"
+	resolver := string(contractFile(t, resolverPath)) + "\nconst existingResolver = true\n"
+	source := strings.NewReplacer("VALUE_API", "previousValue", "LABEL_API", "", "MODE_API", "", "EXPECTED_VALUE", "13").Replace(cliGlobalAssertions)
+	writeCoverageFile(t, resolverPath, resolver)
+	writeCoverageFile(t, testPath, source)
+	if err := os.Remove(sourcePath); err != nil {
+		t.Fatal(err)
+	}
+	// Model a checkout whose previous generator refreshed the lock while leaving this package behind.
+	const saved = ".retired-service"
+	if err := os.Rename(retired, saved); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := generateProject(t.Context(), io.Discard, generationOptions{allowBreaking: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(saved, retired); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"--json", "TestGeneratedGlobalCalls"},
+		{"--gen", "--json", "TestGeneratedGlobalCalls"},
+	} {
+		out, _, err := executeAppTests(t, args...)
+		var report appTestReport
+		if decodeErr := json.Unmarshal([]byte(out), &report); err == nil || decodeErr != nil ||
+			report.Status != "incomplete" || !strings.Contains(filepath.ToSlash(report.Error), retired) {
+			t.Errorf("%q: wanted a retired service error, got %v / %s / %v", args, err, out, decodeErr)
+		}
+	}
+	assertPublicationContent(t, resolverPath, resolver)
+	assertPublicationContent(t, testPath, source)
+}
+
 func TestApplicationRunsGeneratedHandlersAndReportsResults(t *testing.T) {
 	writeAppTestProject(t)
 	if err := runGen(nil, nil); err != nil {

@@ -13,6 +13,8 @@ import (
 )
 
 type generationPlan struct {
+	project   *os.Root
+	layout    *codegen.ServiceLayout
 	modules   map[string]*codegen.GenerateResult
 	files     []generationFile
 	notices   []generationNotice
@@ -33,6 +35,7 @@ func executeGenerationPlan(ctx context.Context, prepare func(*generationPlan) er
 func executeGenerationPlanWithOutput(ctx context.Context, output io.Writer, prepare func(*generationPlan) error) error {
 	var plan generationPlan
 	if err := withGenerationProject(ctx, func(root *os.Root) error {
+		plan.project = root
 		if err := prepare(&plan); err != nil {
 			return err
 		}

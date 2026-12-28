@@ -2584,8 +2584,21 @@ func TestGenPreservesRegularFileAtUnusedAliasDirectory(t *testing.T) {
 }
 
 func TestGenRegeneratesAfterCaseOnlyModuleRename(t *testing.T) {
-	writeGlobalGenerationProject(t, map[string]string{"post": "api postValue(): Int { return 2 }"})
+	writeGlobalGenerationProject(t, map[string]string{
+		"post": `event PostPublished(value: Int)
+api postValue(): Int { emit PostPublished(value: 2) return 2 }`,
+		"feed": `event Indexed(value: Int)
+on PostPublished { emit Indexed(value: it.value) }`,
+	})
+	t.Setenv("LUXO_EVENT_BACKEND", "memory")
 	if _, err := captureCLIResponse(t, func() error { return runGen(nil, nil) }); err != nil {
+		t.Fatal(err)
+	}
+	const resolverPath = "service/post/resolver/resolver.go"
+	resolver := string(contractFile(t, resolverPath)) + "\nconst existingResolver = true\n"
+	writeCoverageFile(t, resolverPath, resolver)
+	before, err := lockfile.LoadExisting("luxo.lock")
+	if err != nil {
 		t.Fatal(err)
 	}
 	const oldOrigin = "origin/post.luxo"
@@ -2620,6 +2633,40 @@ func TestGenRegeneratesAfterCaseOnlyModuleRename(t *testing.T) {
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
+	}
+	assertPublicationContent(t, resolverPath, resolver)
+	assertCaseRenamedService(t, before.IDs().APIs["postValue"])
+}
+
+func assertCaseRenamedService(t *testing.T, apiID int) {
+	t.Helper()
+	entries, err := os.ReadDir("service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var directories []string
+	for _, entry := range entries {
+		if entry.IsDir() && strings.EqualFold(entry.Name(), "post") {
+			directories = append(directories, entry.Name())
+		}
+	}
+	if !slices.Equal(directories, []string{"post"}) {
+		t.Errorf("case-only rename changed the physical service layout: %v", directories)
+	}
+	locked, err := lockfile.LoadExisting("luxo.lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	api, event := locked.APIs["postValue"], locked.Events["PostPublished"]
+	if api == nil || api.Service != "Post" || api.ID != apiID || event == nil || event.Service != "Post" {
+		t.Errorf("wrong renamed API or event identity: API=%+v event=%+v", api, event)
+	}
+	assertDeployArtifactContains(t, "service/feed/luxo/event.gen.go", `"example.com/generated/service/post/luxo"`, "PostPublishedEvent")
+	if err := checkGeneratedFiles(t.Context()); err != nil {
+		t.Errorf("generated files are stale after a case-only rename: %v", err)
+	}
+	if out, err := exec.CommandContext(t.Context(), "go", "list", "./...").CombinedOutput(); err != nil {
+		t.Fatalf("Go package discovery after a case-only rename: %v\n%s", err, out)
 	}
 }
 

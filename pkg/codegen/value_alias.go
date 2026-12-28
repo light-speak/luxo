@@ -149,7 +149,7 @@ func (g *GeneratorContext) generateValueAliases(result *semantic.Result, package
 		if owners[owner] == "" {
 			alias := fmt.Sprintf("_luxoValueOwner%d", len(owners))
 			owners[owner] = alias
-			fmt.Fprintf(&b, "%s %q\n", alias, g.events.ModulePath+"/"+owner+"/luxo")
+			fmt.Fprintf(&b, "%s %q\n", alias, g.events.ModulePath+"/"+g.serviceLayout.Directory(owner)+"/luxo")
 		}
 	}
 	b.WriteString(")\n\n")

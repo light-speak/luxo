@@ -79,6 +79,7 @@ type GeneratorContext struct {
 	sqlDialect         lux.Dialect
 	ids                StableIDs
 	events             *EventContext
+	serviceLayout      *ServiceLayout
 	requestParams      map[string][]*ast.ParamDecl
 	modelDeclarations  map[string]*ast.ModelDecl
 	typeDeclarations   map[string]*ast.TypeDecl
@@ -139,6 +140,16 @@ func NewGenerator(config GeneratorConfig) (*GeneratorContext, error) {
 		ids:        cloneStableIDs(config.IDs),
 		events:     cloneEventContext(config.Events),
 	}, nil
+}
+
+// WithServiceLayout returns a generator using the supplied Go package layout.
+func (g *GeneratorContext) WithServiceLayout(layout *ServiceLayout) *GeneratorContext {
+	if g.serviceLayout == layout {
+		return g
+	}
+	configured := *g
+	configured.serviceLayout = layout
+	return &configured
 }
 
 // Keep generated imports and call sites bound to the same SQL dialect.

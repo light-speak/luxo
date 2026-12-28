@@ -50,7 +50,7 @@ func TestGenerationNoticesPreserveDisplayBytes(t *testing.T) {
 func TestGenPlanningLeavesProjectUntouched(t *testing.T) {
 	prepareCoverageGeneration(t)
 	before := addProjectSnapshot(t)
-	var plan generationPlan
+	plan := generationPlan{project: openPublicationTestRoot(t)}
 	if _, _, err := planGeneration(&plan); err != nil {
 		t.Fatal(err)
 	}

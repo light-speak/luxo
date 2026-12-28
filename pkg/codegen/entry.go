@@ -220,7 +220,7 @@ func emitEntryFile(modules []moduleInfo, modulePath string, backends EntryBacken
 	b.WriteString("\t\"fmt\"\n")
 	b.WriteString("\t\"os\"\n\n")
 
-	writeEntryModuleImports(&b, modules, modulePath)
+	writeEntryModuleImports(&b, modules, modulePath, backends.serviceLayout)
 	anyLoaders := modulesNeedLoaders(modules)
 
 	if anyDatabase {
@@ -377,16 +377,16 @@ func writeAutoMigration(b *bytes.Buffer) {
 	b.WriteString("\t}\n\n")
 }
 
-func writeEntryModuleImports(b *bytes.Buffer, modules []moduleInfo, modulePath string) {
+func writeEntryModuleImports(b *bytes.Buffer, modules []moduleInfo, modulePath string, layout *ServiceLayout) {
 	for _, module := range modules {
-		writeEntryModuleImport(b, module.name, modulePath, "luxo")
+		writeEntryModuleImport(b, module.name, modulePath, "luxo", layout)
 	}
 	for _, module := range modules {
-		writeEntryModuleImport(b, module.name, modulePath, "resolver")
+		writeEntryModuleImport(b, module.name, modulePath, "resolver", layout)
 	}
 }
 
-func writeEntryModuleImport(b *bytes.Buffer, name, modulePath, part string) {
+func writeEntryModuleImport(b *bytes.Buffer, name, modulePath, part string, layout *ServiceLayout) {
 	b.WriteByte('\t')
 	b.WriteString(name)
 	b.WriteByte('_')
@@ -394,7 +394,7 @@ func writeEntryModuleImport(b *bytes.Buffer, name, modulePath, part string) {
 	b.WriteString(" \"")
 	b.WriteString(modulePath)
 	b.WriteString("/service/")
-	b.WriteString(name)
+	b.WriteString(layout.Directory(name))
 	b.WriteByte('/')
 	b.WriteString(part)
 	b.WriteString("\"\n")
@@ -970,7 +970,7 @@ func writeGatewayEntryImports(b *bytes.Buffer, allModules []moduleInfo, modulePa
 
 	for _, m := range allModules {
 		if m.hasSchema || m.hasCrud || m.hasServiceFns {
-			writeEntryModuleImport(b, m.name, modulePath, "luxo")
+			writeEntryModuleImport(b, m.name, modulePath, "luxo", backends.serviceLayout)
 		}
 	}
 
@@ -1165,8 +1165,8 @@ func writeSingleModuleEntryImports(b *bytes.Buffer, target moduleInfo, modulePat
 	b.WriteString("\t\"os\"\n\n")
 
 	// Import only this module
-	writeEntryModuleImport(b, target.name, modulePath, "luxo")
-	writeEntryModuleImport(b, target.name, modulePath, "resolver")
+	writeEntryModuleImport(b, target.name, modulePath, "luxo", backends.serviceLayout)
+	writeEntryModuleImport(b, target.name, modulePath, "resolver", backends.serviceLayout)
 
 	b.WriteString("\n")
 	if target.hasLoaders {

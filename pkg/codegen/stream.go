@@ -405,7 +405,7 @@ func (g *GeneratorContext) writeStreamImports(b *strings.Builder, streams []stre
 	}
 	sort.Strings(modules)
 	for _, module := range modules {
-		fmt.Fprintf(b, "\t%s_luxo %q\n", module, g.events.ModulePath+"/"+module+"/luxo")
+		fmt.Fprintf(b, "\t%s_luxo %q\n", module, g.events.ModulePath+"/"+g.serviceLayout.Directory(module)+"/luxo")
 	}
 	b.WriteString(")\n\n")
 }

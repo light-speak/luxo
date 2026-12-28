@@ -742,7 +742,7 @@ func (g *GeneratorContext) writeSortedCrossModuleImports(b *strings.Builder, imp
 	}
 	sort.Strings(modNames)
 	for _, modName := range modNames {
-		fmt.Fprintf(b, "\t%s \"%s/%s/luxo\"\n", imports[modName], g.events.ModulePath, modName)
+		fmt.Fprintf(b, "\t%s \"%s/%s/luxo\"\n", imports[modName], g.events.ModulePath, g.serviceLayout.Directory(modName))
 	}
 }
 
