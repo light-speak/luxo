@@ -86,21 +86,21 @@ jobs:
                result=$(git diff --raw --no-abbrev --no-renames --no-ext-diff --ignore-submodules=none -z \
                  "$EVENT_BASE_SHA" "$TESTED_SHA" -- | bash -c "$classifier"); then
               case "$result" in
-                docs-only|benchmark-only|react-only|typescript-only|dart-only|kotlin-only|go-interop) kind="$result" ;;
+                docs-only|benchmark-only|comparison-only|react-only|typescript-only|dart-only|kotlin-only|go-interop|go-only) kind="$result" ;;
               esac
             fi
             proof_type=coverage
             case "$kind" in
               react-only|typescript-only|dart-only|kotlin-only) proof_type=sdk ;;
             esac
-            if [[ "$EVENT_NAME" == push && -n "${CI_READ_TOKEN:-}" ]] &&
+            if [[ "$EVENT_NAME" == push && "$kind" != comparison-only && -n "${CI_READ_TOKEN:-}" ]] &&
                git diff-index --cached --quiet "$EVENT_BASE_SHA" -- .github scripts/verified_merge.py scripts/classify-ci-scope.sh &&
                tree=$(git rev-parse 'HEAD^{tree}') &&
                proof=$(CI_TEST_SCOPE="$kind" python3 -I scripts/verified_merge.py "$tree") &&
                [[ "$proof" =~ ^[1-9][0-9]*\ ${proof_type}-[0-9]+-[0-9a-f]{40}$ ]]; then
               printf 'Tree %s passed the %s checks in PR run %s\n' "$tree" "$kind" "$proof"
               if [[ "$proof_type" == sdk ]]; then kind=verified-sdk; else kind=verified-merge; fi
-            elif [[ "$EVENT_NAME" == push && "$kind" == go-interop ]]; then
+            elif [[ "$EVENT_NAME" == push && ( "$kind" == go-interop || "$kind" == go-only ) ]]; then
               kind=full
             fi
           fi
@@ -111,7 +111,9 @@ jobs:
             dart-only) skip="go lint performance ts kotlin" ;;
             kotlin-only) skip="go lint performance ts dart" ;;
             docs-only|verified-merge|verified-sdk) skip="go lint performance ts dart kotlin" ;;
+            go-only) skip="ts dart kotlin" ;;
             benchmark-only) skip="go ts dart kotlin" ;;
+            comparison-only) skip="go performance ts dart kotlin" ;;
           esac
           {
             printf 'kind=%s\n' "$kind"
@@ -268,9 +270,6 @@ jobs:
       - name: Run CLI module tests
         run: go test ./cmd/luxo/... -v -timeout=5m -count=1
 
-      - name: Check generated Go interoperability fixture
-        run: go test ./tests/sdk-interop/... -count=1
-
       - name: Verify independent adapters against this core revision
         run: |
           go test -race ./pkg/lux/storage/s3/... -coverprofile=s3-coverage.out -count=1 -timeout=120s
@@ -343,7 +342,7 @@ jobs:
       - *coverage_stop_nats
 
   test:
-    needs: [pr-test-scope, go-coverage, codegen-coverage]
+    needs: [pr-test-scope, go-coverage, codegen-coverage, external-go-consumer]
     if: *run_go_tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -359,12 +358,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           CORE_RESULT: ${{ needs.go-coverage.result }}
+          CONSUMER_RESULT: ${{ needs.external-go-consumer.result }}
           CODEGEN_RESULT: ${{ needs.codegen-coverage.result }}
           CORE_ARTIFACT: ${{ needs.go-coverage.outputs.artifact }}
           CODEGEN_ARTIFACT: ${{ needs.codegen-coverage.outputs.artifact }}
         run: |
           set -euo pipefail
-          test "$CORE_RESULT" = success && test "$CODEGEN_RESULT" = success || exit 1
+          test "$CORE_RESULT" = success && test "$CODEGEN_RESULT" = success && test "$CONSUMER_RESULT" = success || exit 1
           # A retry may reuse either successful producer from an earlier attempt of this run.
           [[ "$CORE_ARTIFACT" =~ ^go-coverage-[1-9][0-9]*$ && "$CODEGEN_ARTIFACT" =~ ^codegen-coverage-[1-9][0-9]*$ ]]
           profiles=$(mktemp -d "$RUNNER_TEMP/coverage.XXXXXXXX")
@@ -480,6 +480,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
           persist-credentials: false
 
       - uses: actions/setup-go@v7
@@ -487,25 +489,34 @@ jobs:
           go-version-file: go.mod
 
       - name: Configure local module graph
+        if: &lint_core ${{ needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.kind != 'comparison-only' }}
         uses: ./.github/actions/setup-modules
 
-      - name: Check Go module layout
-        run: ./scripts/check --module-layout
-
       - name: Vet
+        if: *lint_core
         run: go vet ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/... ./tests/sdk-interop/...
 
 
       - name: Gofmt check
+        if: *lint_core
         run: sh scripts/check-go.sh format pkg/ cmd/ scripts/ internal/
 
-      - name: Gocyclo check
+      - name: Install Go complexity checker
         run: |
           go install github.com/fzipp/gocyclo/cmd/gocyclo@v0.6.0
           go version -m "$(command -v gocyclo)"
-          sh scripts/check-go.sh complexity pkg/ cmd/ scripts/ internal/
+
+      - name: Gocyclo check
+        if: *lint_core
+        run: sh scripts/check-go.sh complexity pkg/ cmd/ scripts/ internal/
+
+      - name: Check independent Go modules
+        env:
+          EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: ./scripts/check --independent --base "$EVENT_BASE_SHA"
 
       - name: Build
+        if: *lint_core
         run: go build ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/... ./tests/sdk-interop/...
 
   race:
@@ -686,6 +697,7 @@ jobs:
           go-version-file: go.mod
 
       - name: Test performance gate
+        if: ${{ !(github.event_name == 'pull_request' && needs.pr-test-scope.result == 'success' && needs.pr-test-scope.outputs.kind == 'benchmark-only') }}
         run: GOWORK=off go test ./scripts/benchgate ./scripts/benchscope ./scripts/benchplan ./scripts/benchrun ./internal/benchlayout -count=1
 
       - name: Select affected benchmark packages
@@ -1064,11 +1076,17 @@ jobs:
             .tmp/benchmark-confirmation-expected.json
 
   performance:
-    needs: [pr-test-scope, performance-scope, performance-samples]
+    needs: [pr-test-scope, project-checks, performance-scope, performance-samples]
     if: always() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.performance != 'skip')))
     runs-on: ubuntu-latest
     permissions: {}
     steps:
+      - name: Require benchmark tooling tests
+        if: ${{ github.event_name == 'pull_request' && needs.pr-test-scope.result == 'success' && needs.pr-test-scope.outputs.kind == 'benchmark-only' }}
+        env:
+          PROJECT_CHECKS_RESULT: ${{ needs.project-checks.result }}
+        run: test "${PROJECT_CHECKS_RESULT}" = success
+
       - name: Require every selected benchmark batch
         env:
           SCOPE_RESULT: ${{ needs.performance-scope.result }}
@@ -1100,10 +1118,13 @@ jobs:
       - name: Configure local module graph
         uses: ./.github/actions/setup-modules
 
-      - name: Build Luxo CLI
+      - name: Check generated Go interoperability fixture
         run: |
           mkdir -p .tmp
-          go build -o .tmp/luxo ./cmd/luxo
+          go test ./tests/sdk-interop/... -count=1
+
+      - name: Build Luxo CLI
+        run: go build -o .tmp/luxo ./cmd/luxo
 
       - name: Generate and compile an external project
         run: |
@@ -1121,11 +1142,33 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 2
           persist-credentials: false
 
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+
+      - name: Check fuzz dependencies in the tested merge
+        id: dependencies
+        if: ${{ github.event_name == 'pull_request' && needs.pr-test-scope.result == 'success' && (needs.pr-test-scope.outputs.kind == 'go-interop' || needs.pr-test-scope.outputs.kind == 'go-only') }}
+        run: |
+          set -euo pipefail
+          # Include the test binary's imports. Missing graph or history leaves
+          # the output unset, so the corresponding fuzz target still runs.
+          for target in lexer parser semantic; do
+            graph=$(go list -mod=readonly -deps -test -f '{{if and .Module .Module.Main}}{{.Dir}}{{end}}' "./pkg/$target") || continue
+            inputs=()
+            root=false
+            while IFS= read -r dir; do
+              [[ -n "$dir" ]] || continue
+              inputs+=("$dir")
+              if [[ "$dir" == "$PWD/pkg/$target" ]]; then root=true; fi
+            done <<< "$graph"
+            if [[ "$root" == true ]] && git --literal-pathspecs diff --quiet --no-ext-diff --no-renames HEAD^1 HEAD -- "${inputs[@]}"; then
+              echo "$target=unchanged" >> "$GITHUB_OUTPUT"
+            fi
+          done
 
       - name: Prepare fuzz diagnostics
         run: |
@@ -1135,16 +1178,19 @@ jobs:
           go env GOOS GOARCH >> .tmp/fuzz/toolchain.txt
 
       - name: Fuzz Lexer
+        if: ${{ steps.dependencies.outputs.lexer != 'unchanged' }}
         run: |
           set -euo pipefail
           go test ./pkg/lexer/ -run='^$' -fuzz='^FuzzLexer$' -fuzztime=2000000x -parallel=4 -timeout=180s 2>&1 | tee .tmp/fuzz/lexer.log
 
       - name: Fuzz Parser
+        if: ${{ steps.dependencies.outputs.parser != 'unchanged' }}
         run: |
           set -euo pipefail
           go test ./pkg/parser/ -run='^$' -fuzz='^FuzzParser$' -fuzztime=2000000x -parallel=4 -timeout=180s 2>&1 | tee .tmp/fuzz/parser.log
 
       - name: Fuzz Semantic
+        if: ${{ steps.dependencies.outputs.semantic != 'unchanged' }}
         run: |
           set -euo pipefail
           go test ./pkg/semantic/ -run='^$' -fuzz='^FuzzAnalyzer$' -fuzztime=2000000x -parallel=4 -timeout=180s 2>&1 | tee .tmp/fuzz/semantic.log
@@ -1169,7 +1215,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: ${{ fromJSON(needs.pr-test-scope.result == 'success' && needs.pr-test-scope.outputs.kind == 'react-only' && '["react"]' || '["client","react","vite-plugin"]') }}
+        package: ${{ fromJSON(needs.pr-test-scope.result == 'success' && (needs.pr-test-scope.outputs.kind == 'react-only' && '["react"]' || github.event_name == 'pull_request' && needs.pr-test-scope.outputs.kind == 'go-interop' && '["vite-plugin"]') || '["client","react","vite-plugin"]') }}
     steps:
       - uses: actions/checkout@v7
         with:

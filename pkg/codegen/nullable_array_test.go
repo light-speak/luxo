@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -154,6 +155,13 @@ func TestDedicatedGeneratedPostgresFixture(t *testing.T) {
 
 func writeProtocolFixture(t *testing.T, source, assertions string) string {
 	t.Helper()
+	dir := newGeneratedFixtureDir(t)
+	writeProtocolFixtureFiles(t, dir, source, assertions)
+	return dir
+}
+
+func newGeneratedFixtureDir(t *testing.T) string {
+	t.Helper()
 	root, err := filepath.Abs("../../.tmp")
 	if err != nil {
 		t.Fatal(err)
@@ -170,6 +178,11 @@ func writeProtocolFixture(t *testing.T, source, assertions string) string {
 			t.Error(err)
 		}
 	})
+	return dir
+}
+
+func writeProtocolFixtureFiles(t *testing.T, dir, source, assertions string) {
+	t.Helper()
 	files := map[string]string{"model.gen.go": source, "wire_test.go": assertions, "helpers_test.go": protocolJSONAssertions}
 	usesPostgresContainerFallback := strings.Contains(assertions, "fixturePostgresConnection(")
 	if strings.Contains(assertions, "LUXO_TEST_DATABASE_URL") || usesPostgresContainerFallback {
@@ -183,7 +196,6 @@ func writeProtocolFixture(t *testing.T, source, assertions string) string {
 			t.Fatal(err)
 		}
 	}
-	return dir
 }
 
 func TestGeneratedPostgresFixtureIsolation(t *testing.T) {
@@ -191,43 +203,44 @@ func TestGeneratedPostgresFixtureIsolation(t *testing.T) {
 	if connection == "" {
 		t.Skip("requires an isolated LUXO_TEST_DATABASE_URL")
 	}
-	root, err := filepath.Abs("../../.tmp")
-	if err != nil {
-		t.Fatal(err)
+	dir := newGeneratedFixtureDir(t)
+	writeGeneratedCompilation(t, dir, &GenerateResult{}, postgresIsolationWriter, []string{postgresIsolationInspector})
+	binary := filepath.Join(dir, "isolation.test.exe")
+	build := generatedCompilationCommand(dir, []string{"-c", "-o", binary, "."}, false)
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build isolation fixture: %v\n%s", err, output)
 	}
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	dir, err := os.MkdirTemp(root, "postgres-isolation-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if filepath.Dir(dir) != root {
-			t.Fatal("fixture directory escaped project .tmp")
+	var schemas []string
+	for _, mode := range []string{"first", "second", "panic", "exit"} {
+		record := filepath.Join(dir, mode)
+		t.Setenv("LUXO_FIXTURE_SCHEMA_RECORD", record)
+		t.Setenv("LUXO_FIXTURE_END", mode)
+		command := exec.Command(binary, "-test.run=^TestOwnSchema$", "-test.timeout=90s")
+		command.Dir = dir
+		output, err := command.CombinedOutput()
+		wantFailure := mode == "panic" || mode == "exit"
+		if (err != nil) != wantFailure || (wantFailure && !strings.Contains(string(output), "fixture "+mode)) {
+			t.Fatalf("schema writer %s: %v\n%s", mode, err, output)
 		}
-		if err := os.RemoveAll(dir); err != nil {
-			t.Error(err)
+		if mode == "exit" && command.ProcessState.ExitCode() != 3 {
+			t.Fatalf("lost test process exit status: %v", err)
 		}
-	})
-	for _, name := range []string{"first", "second"} {
-		t.Setenv("LUXO_FIXTURE_SCHEMA_RECORD", filepath.Join(dir, name))
-		runGeneratedCompilation(t, &GenerateResult{Files: map[string][]byte{"model.gen.go": []byte("package generated\n")}}, postgresIsolationWriter)
-	}
-	first, err := os.ReadFile(filepath.Join(dir, "first"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := os.ReadFile(filepath.Join(dir, "second"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(first) == string(second) {
-		t.Fatal("independent consumers reused a schema")
+		name, err := os.ReadFile(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(schemas, string(name)) {
+			t.Fatal("independent consumers reused a schema")
+		}
+		schemas = append(schemas, string(name))
 	}
 	t.Setenv("LUXO_FIXTURE_AUDIT_URL", connection)
-	t.Setenv("LUXO_FIXTURE_SCHEMAS", string(first)+","+string(second))
-	runGeneratedCompilation(t, &GenerateResult{Files: map[string][]byte{"model.gen.go": []byte("package generated\n")}}, postgresIsolationInspector)
+	t.Setenv("LUXO_FIXTURE_SCHEMAS", strings.Join(schemas, ","))
+	inspect := exec.Command(binary, "-test.v", "-test.run=^TestSchemasWereRemoved$", "-test.timeout=90s")
+	inspect.Dir = dir
+	if output, err := inspect.CombinedOutput(); err != nil || !strings.Contains(string(output), "--- PASS: TestSchemasWereRemoved") {
+		t.Fatalf("schema inspector: %v\n%s", err, output)
+	}
 }
 
 func TestGeneratedPostgresFixtureWithoutDatabase(t *testing.T) {
@@ -239,12 +252,16 @@ func TestNoDatabase(t *testing.T){if os.Getenv("LUXO_TEST_DATABASE_URL")!=""{t.F
 }
 
 const postgresIsolationWriter = `package generated
-import("os";"strings";"testing";"github.com/light-speak/luxo/pkg/lux/pg")
+import("fmt";"os";"strings";"testing";"github.com/light-speak/luxo/pkg/lux/pg")
 func TestOwnSchema(t *testing.T){
  db,err:=pg.NewDB(t.Context(),fixturePostgresConnection(t));if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
  name,err:=db.QueryScalar[string](t.Context(),"SELECT current_schema()");if err!=nil||!strings.HasPrefix(name,"luxo_fixture_"){t.Fatal("consumer did not get a private schema",name,err)}
  if _,err:=pg.Exec(t.Context(),db,"CREATE TABLE users(id bigint PRIMARY KEY)");err!=nil{t.Fatal(err)}
  if err:=os.WriteFile(os.Getenv("LUXO_FIXTURE_SCHEMA_RECORD"),[]byte(name),0600);err!=nil{t.Fatal(err)}
+ switch os.Getenv("LUXO_FIXTURE_END"){
+ case "panic": panic("fixture panic")
+ case "exit": fmt.Fprintln(os.Stderr,"fixture exit");os.Exit(3)
+ }
 }
 `
 
@@ -254,29 +271,102 @@ func TestSchemasWereRemoved(t *testing.T){
  db,err:=pg.NewDB(t.Context(),os.Getenv("LUXO_FIXTURE_AUDIT_URL"));if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
  for _,name:=range strings.Split(os.Getenv("LUXO_FIXTURE_SCHEMAS"),","){
   present,err:=db.QueryScalar[bool](t.Context(),"SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname=$1)",name)
-  if err!=nil||present{t.Fatal("consumer schema survived cleanup",name,err)}
+  if err!=nil||present{t.Error("consumer schema survived cleanup",name,err)}
  }
 }
 `
 
 // This source is compiled only by consumers that already require the PG adapter.
 const protocolPostgresFixture = `package generated
-import("context";"crypto/rand";"encoding/hex";"fmt";"net/url";"os";"testing";"time";"github.com/light-speak/luxo/pkg/lux/pg")
-func TestMain(m *testing.M){ os.Exit(runIsolatedPostgresFixture(m)) }
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/light-speak/luxo/pkg/lux/pg"
+)
+
+func TestMain(m *testing.M) { os.Exit(runIsolatedPostgresFixture(m)) }
 func runIsolatedPostgresFixture(m *testing.M) int {
- connection:=os.Getenv("LUXO_TEST_DATABASE_URL");if connection==""{return m.Run()}
- parsed,err:=url.Parse(connection);if err!=nil||(parsed.Scheme!="postgres"&&parsed.Scheme!="postgresql"){fmt.Fprintln(os.Stderr,"postgres fixture: invalid database URL");return 1}
- var random [12]byte;if _,err:=rand.Read(random[:]);err!=nil{fmt.Fprintln(os.Stderr,"postgres fixture:",err);return 1}
- name:="luxo_fixture_"+hex.EncodeToString(random[:])
- setup,cancel:=context.WithTimeout(context.Background(),20*time.Second)
- admin,err:=pg.NewDB(setup,connection);if err!=nil{cancel();fmt.Fprintln(os.Stderr,"postgres fixture:",err);return 1};defer admin.Close()
- _,err=pg.Exec(setup,admin,"CREATE SCHEMA "+name);cancel();if err!=nil{fmt.Fprintln(os.Stderr,"postgres fixture:",err);return 1}
- query:=parsed.Query();query.Set("search_path",name);parsed.RawQuery=query.Encode()
- code:=1
- if err:=os.Setenv("LUXO_TEST_DATABASE_URL",parsed.String());err!=nil{fmt.Fprintln(os.Stderr,"postgres fixture:",err)}else{code=m.Run()}
- cleanup,cancel:=context.WithTimeout(context.Background(),20*time.Second);defer cancel()
- if _,err:=pg.Exec(cleanup,admin,"DROP SCHEMA "+name+" CASCADE");err!=nil{fmt.Fprintln(os.Stderr,"postgres fixture cleanup:",err);return 1}
- return code
+	connection := os.Getenv("LUXO_TEST_DATABASE_URL")
+	if connection == "" {
+		return m.Run()
+	}
+	parsed, err := url.Parse(connection)
+	if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") {
+		fmt.Fprintln(os.Stderr, "postgres fixture: invalid database URL")
+		return 1
+	}
+	// The test process can terminate on panic or timeout. Its parent owns
+	// the schema and stays alive to remove it even if m.Run never returns.
+	const child = "-luxo-fixture-schema="
+	if len(os.Args) > 1 && strings.HasPrefix(os.Args[1], child) {
+		name := strings.TrimPrefix(os.Args[1], child)
+		if !strings.HasPrefix(name, "luxo_fixture_") || parsed.Query().Get("search_path") != name {
+			fmt.Fprintln(os.Stderr, "postgres fixture: mismatched private schema")
+			return 1
+		}
+		os.Args = append(os.Args[:1], os.Args[2:]...)
+		return m.Run()
+	}
+	binary, err := os.Executable()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "postgres fixture:", err)
+		return 1
+	}
+	var random [12]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		fmt.Fprintln(os.Stderr, "postgres fixture:", err)
+		return 1
+	}
+	name := "luxo_fixture_" + hex.EncodeToString(random[:])
+	setup, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	admin, err := pg.NewDB(setup, connection)
+	if err != nil {
+		cancel()
+		fmt.Fprintln(os.Stderr, "postgres fixture:", err)
+		return 1
+	}
+	defer admin.Close()
+	_, err = pg.Exec(setup, admin, "CREATE SCHEMA "+name)
+	cancel()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "postgres fixture:", err)
+		return 1
+	}
+	query := parsed.Query()
+	query.Set("search_path", name)
+	parsed.RawQuery = query.Encode()
+	code := runFixtureProcess(binary, child+name, parsed.String())
+	cleanup, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, err := pg.Exec(cleanup, admin, "DROP SCHEMA "+name+" CASCADE"); err != nil {
+		fmt.Fprintln(os.Stderr, "postgres fixture cleanup:", err)
+		return 1
+	}
+	return code
+}
+
+func runFixtureProcess(binary, child, connection string) int {
+	cmd := exec.Command(binary, append([]string{child}, os.Args[1:]...)...)
+	cmd.Env = append(os.Environ(), "LUXO_TEST_DATABASE_URL="+connection)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() > 0 {
+			return exit.ExitCode()
+		}
+		fmt.Fprintln(os.Stderr, "postgres fixture:", err)
+		return 1
+	}
+	return 0
 }
 `
 

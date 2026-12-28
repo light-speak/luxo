@@ -912,15 +912,17 @@ func TestBodyIdentity(t *testing.T){
 }
 
 func TestGeneratedStoredIdentityTypeMatrix(t *testing.T) {
+	batch := newGeneratedCompilationBatch(t)
 	for _, kind := range []string{"Int", "String", "Boolean", "Float", "Duration", "DateTime", "UUID", "Decimal", "Bytes", "JSON", "[Int]", "[String]", "[Boolean]", "[Float]", "[Duration]", "[DateTime]", "[UUID]", "[Decimal]", "[Bytes]", "[JSON]"} {
 		t.Run(kind, func(t *testing.T) {
 			source := "model User @withAuth(stores: [id, name]) { id: Int @id name: " + kind + " }\napi current(): " + kind + " @auth { return my.name }"
-			runGeneratedTransactionFixture(t, source, `package generated
+			batch.add(t, generateCompilationFixture(t, source, transactionFixtureIDs()), `package generated
 import "testing"
 func TestStoredTypeCompiles(t *testing.T){}
 `)
 		})
 	}
+	batch.run(t)
 }
 
 func TestGeneratedIdentityDurationFunctionArgument(t *testing.T) {
@@ -1209,10 +1211,11 @@ func TestEnumArrayIdentity(t *testing.T){
 }
 
 func TestGeneratedNullableIdentityTypesCompile(t *testing.T) {
+	batch := newGeneratedCompilationBatch(t)
 	for _, kind := range []string{"Int?", "String?", "Boolean?", "Float?", "DateTime?", "Duration?", "UUID?", "Decimal?", "Bytes?", "JSON?", "[Int]?", "Role?", "[Role]?"} {
 		t.Run(kind, func(t *testing.T) {
 			source := "enum Role { ADMIN MEMBER }\nmodel User @withAuth(stores: [id, name]) { id: Int @id name: " + kind + " }\napi current(): " + kind + " @auth { return my.name }"
-			runGeneratedTransactionFixture(t, source, `package generated
+			batch.add(t, generateCompilationFixture(t, source, transactionFixtureIDs()), `package generated
 import("bytes";"net/http/httptest";"testing";"time";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/auth";"github.com/light-speak/luxo/pkg/lux/luvia")
 func TestNullableIdentityCompiles(t *testing.T){
  cfg:=&auth.Config{Secret:"nullable-identity-matrix",Expires:time.Hour}
@@ -1238,6 +1241,7 @@ func TestNullableIdentityCompiles(t *testing.T){
 `)
 		})
 	}
+	batch.run(t)
 }
 
 func TestGeneratedNullableIdentityPresentValue(t *testing.T) {

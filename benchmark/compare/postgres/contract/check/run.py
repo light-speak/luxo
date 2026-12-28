@@ -22,9 +22,19 @@ def command(args, **kwargs):
 def run():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dataset", choices=("small", "large", "mixed"), default="small")
-    parser.add_argument("--db-image", required=True, help="local PostgreSQL image or digest")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--db-image", help="local PostgreSQL image or digest")
+    mode.add_argument("--prepare-only", type=Path, help="generate the Luxo fixture into a new directory")
     parser.add_argument("--framework", action="append", choices=(*FRAMEWORKS, *CONNECT_CODECS))
     args = parser.parse_args()
+    if args.prepare_only is not None:
+        artifact = args.prepare_only.resolve()
+        artifact.mkdir(parents=True)
+        try:
+            prepare_luxo(artifact)
+        except subprocess.CalledProcessError as error:
+            raise SystemExit(error.stderr or error.stdout or str(error))
+        return
     dataset = args.dataset
     frameworks = args.framework or FRAMEWORKS
     artifact = Path(tempfile.mkdtemp(prefix="orm-contract.", dir=ROOT / ".tmp"))

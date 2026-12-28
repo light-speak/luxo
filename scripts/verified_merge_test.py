@@ -129,6 +129,41 @@ class TestVerifiedMerge(unittest.TestCase):
                     self.assertIsNone(interop())
                     step["conclusion"] = "success"
 
+    def test_go_only_needs_all_go_checks_and_cannot_prove_interop(self):
+        def verify(scope):
+            return verified_run(self.records.__getitem__, PUSH, BASE, TREE, scope=scope)
+
+        self.jobs[:] = [job for job in self.jobs if not job["name"].startswith("sdk-")]
+        self.assertEqual(verify("go-only"), f"42 coverage-7-{MERGE}")
+        for scope in ("go-interop", "full", "unknown", "react-only"):
+            self.assertIsNone(verify(scope), scope)
+        for job in self.jobs:
+            job["conclusion"] = "skipped"
+            self.assertIsNone(verify("go-only"), job["name"])
+            job["conclusion"] = "success"
+        self.artifact["expired"] = True
+        self.assertIsNone(verify("go-only"))
+
+    def test_go_interop_requires_vite_evidence(self):
+        self.jobs[:] = [job for job in self.jobs if job["name"] not in {"sdk-ts (client)", "sdk-ts (react)"}]
+        self.assertIsNone(self.result())
+
+        def interop():
+            return verified_run(self.records.__getitem__, PUSH, BASE, TREE, scope="go-interop")
+
+        self.assertEqual(interop(), f"42 coverage-7-{MERGE}")
+        vite = next(job for job in self.jobs if job["name"] == "sdk-ts (vite-plugin)")
+        for status in ("failure", "skipped", "cancelled"):
+            vite["conclusion"] = status
+            self.assertIsNone(interop())
+        vite["conclusion"] = "success"
+        for step in vite["steps"]:
+            step["conclusion"] = "skipped"
+            self.assertIsNone(interop(), step["name"])
+            step["conclusion"] = "success"
+        self.jobs.remove(vite)
+        self.assertIsNone(interop())
+
     def test_mobile_interop_evidence_is_not_a_full_sdk_run(self):
         for job in self.jobs:
             if job["name"] != "sdk-kotlin" and not job["name"].startswith("sdk-dart ("):
@@ -143,6 +178,8 @@ class TestVerifiedMerge(unittest.TestCase):
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(main(TREE), 0)
                 for job in self.jobs:
+                    if job["name"] in {"sdk-ts (client)", "sdk-ts (react)"}:
+                        continue
                     for step in job.get("steps", []):
                         if step["conclusion"] == "success":
                             step["conclusion"] = "skipped"

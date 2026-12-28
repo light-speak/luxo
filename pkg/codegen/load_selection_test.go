@@ -50,6 +50,7 @@ func loadDemandModuleFixture(t *testing.T, declarations string) *GenerateResult 
 }
 
 func TestGeneratedRemoteLoadDemand(t *testing.T) {
+	batch := newGeneratedCompilationBatch(t)
 	for name, body := range map[string]string{
 		"chain_filter_map":    `val product = Product.load(id) ?: throw error.NotFound val rows = [product] return rows.filter { it.price > 0 }.map { it.name }`,
 		"chain_filter_alias":  `val product = Product.load(id) ?: throw error.NotFound val rows = [product] val selected = rows.filter { it.price > 0 } return selected.map { it.name }`,
@@ -102,9 +103,10 @@ func TestGeneratedRemoteLoadDemand(t *testing.T) {
 			assertions = strings.ReplaceAll(assertions, "RETURN_MODEL", strconv.FormatBool(strings.HasPrefix(resultType, "Product") || resultType == "[Product]"))
 			wanted := "wanted"
 			assertions = strings.ReplaceAll(assertions, "VALUE_REQUIRED", strconv.Quote(wanted))
-			runGeneratedCompilation(t, loadDemandFixture(t, body, resultType), assertions, loadDemandRPCAssertions)
+			batch.add(t, loadDemandFixture(t, body, resultType), assertions, loadDemandRPCAssertions)
 		})
 	}
+	batch.run(t)
 }
 
 const loadDemandAssertions = `package generated

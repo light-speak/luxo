@@ -15,6 +15,17 @@ import { analyzeVerifiedCalls } from './analyzer'
 const runFile = promisify(execFile)
 type GoConsumerScenario = 'complete' | 'enum-upgrade' | 'renewal' | 'decimals' | 'json-fields' | 'input-types'
 
+async function compileConsumer(root: string, output: string): Promise<void> {
+  try {
+    await runFile(join(root, 'packages/vite-plugin/node_modules/.bin/tsc'), ['-p', output], { timeout: 60000 })
+  } catch (error) {
+    if (!(error instanceof Error)) throw error
+    const stdout = 'stdout' in error ? error.stdout : ''
+    const stderr = 'stderr' in error ? error.stderr : ''
+    throw new Error([error.message, stdout, stderr].filter(Boolean).join('\n'), { cause: error })
+  }
+}
+
 it.each(['canonical', 'model'] as const)('generated closed sealed %s client compiles and executes with verified automatic case selection', async scenario => {
   const root = resolve(import.meta.dirname, '../../..')
   const scratch = join(root, '.tmp')
@@ -60,10 +71,7 @@ globalThis.fetch=async (_url, init) => { const index=sent++%${scenario === 'mode
     }
     await owner.close(); owner = undefined
     writeFileSync(file, transformed ?? source)
-    await runFile(join(root, 'packages/vite-plugin/node_modules/.bin/tsc'), ['-p', output], { timeout: 60000 }).catch((error: unknown) => {
-      const output = error as { stdout?: unknown; stderr?: unknown }
-      throw new Error(`${String(error)}\n${String(output.stdout)}\n${String(output.stderr)}`)
-    })
+    await compileConsumer(root, output)
     const preload = join(output, 'go-http.mjs')
     if (driver) writeFileSync(preload, `import {writeFileSync,appendFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
@@ -127,10 +135,7 @@ globalThis.fetch=async (_url,init)=>{
   :request.$api==='readCursor'?{items:[{value:{value:43}}],nextCursor:'next',hasMore:true}:request.value;
  return new Response(JSON.stringify({data}));
 };`)
-    await runFile(join(root, 'packages/vite-plugin/node_modules/.bin/tsc'), ['-p', output], { timeout: 60000 }).catch((error: unknown) => {
-      const output = error as { stdout?: unknown; stderr?: unknown }
-      throw new Error(`${String(error)}\n${String(output.stdout)}\n${String(output.stderr)}`)
-    })
+    await compileConsumer(root, output)
     const result = await runFile(process.execPath, ['--import', preload, join(output, 'out/consumer.js')], { timeout: 30000, env: generatedCoverageEnvironment() })
     expect(result.stdout).toContain('closed generics json passed')
     if (driver) expect(result.stdout).toContain('closed generics binary passed')
@@ -290,7 +295,7 @@ async function verifyGoConsumer(moduleType: string, gateway: boolean, staticRequ
 async function runGoConsumer(root: string, output: string, endpoint: string, moduleType: string, scenario: GoConsumerScenario = 'complete'): Promise<void> {
   if (scenario === 'renewal' || scenario === 'decimals' || scenario === 'json-fields' || scenario === 'input-types') {
     prepareConsumer(root, output, endpoint, moduleType, endpoint, scenario)
-    await runFile(join(root, 'packages/vite-plugin/node_modules/.bin/tsc'), ['-p', output], { timeout: 60000 })
+    await compileConsumer(root, output)
     const result = await runFile(process.execPath, [join(output, 'out/consumer.js')], { timeout: 30000 })
     if (scenario === 'renewal') {
       for (const mode of ['json', 'binary']) expect(result.stdout).toContain(`generated ws renewal ${mode} passed`)
@@ -303,7 +308,7 @@ async function runGoConsumer(root: string, output: string, endpoint: string, mod
   }
   await withDisconnectProxy(endpoint, async (proxy, disconnect) => {
     prepareConsumer(root, output, endpoint, moduleType, proxy, scenario)
-    await runFile(join(root, 'packages/vite-plugin/node_modules/.bin/tsc'), ['-p', output], { timeout: 60000 })
+    await compileConsumer(root, output)
     const pending = runFile(process.execPath, [join(output, 'out/consumer.js')], { timeout: 30000 })
     const lines = createInterface({ input: pending.child.stdout! })
     let disconnected = 0

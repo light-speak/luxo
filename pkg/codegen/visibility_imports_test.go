@@ -56,6 +56,7 @@ func TestVisibleExpressionPlansNamesWithoutASyntheticBlock(t *testing.T) {
 }
 
 func TestGeneratedVisibleUtilityImports(t *testing.T) {
+	batch := newGeneratedCompilationBatch(t)
 	for _, sample := range []struct {
 		name, condition string
 		visible, fail   bool
@@ -85,9 +86,11 @@ func TestGeneratedVisibleUtilityImports(t *testing.T) {
 		t.Run(sample.name, func(t *testing.T) {
 			source := "model Probe @noTime { id: Int @id secret: String? @visible { " + sample.condition + " } }"
 			assertions := strings.NewReplacer("EXPECT_VISIBLE", strconv.FormatBool(sample.visible), "EXPECT_ERROR", strconv.FormatBool(sample.fail)).Replace(visibleImportAssertions)
-			runGeneratedFixture(t, source, assertions, StableIDs{ModelFields: map[string]map[string]int{"Probe": {"id": 1, "secret": 2}}})
+			ids := StableIDs{ModelFields: map[string]map[string]int{"Probe": {"id": 1, "secret": 2}}}
+			batch.add(t, generateCompilationFixture(t, source, ids), assertions)
 		})
 	}
+	batch.run(t)
 }
 
 const visibleImportAssertions = `package generated

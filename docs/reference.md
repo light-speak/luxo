@@ -1011,7 +1011,7 @@ Delivery is best effort. The gateway skips acknowledged batches when retrying an
 
 ### Release and Stability Policy
 
-The Swift interoperability job checks out commit `e0b82f7027df16ff7820bc48ba645ae7125476ee` and verifies that its `VERSION` matches the core. The conformance lane checks direct and gateway calls, WebSocket token renewal, and rolling enum upgrades over JSON and Binary. Release validation also requires the remote checkout and complete release gates. Record the tested revisions and compatibility matrix for each candidate update.
+The Swift interoperability job checks out commit `06c549997b7805d03b95afc169e77fb50e6d6abe` and verifies that its `VERSION` matches the core. The conformance lane checks direct and gateway calls, WebSocket token renewal, and rolling enum upgrades over JSON and Binary. Release validation also requires the remote checkout and complete release gates. Record the tested revisions and compatibility matrix for each candidate update.
 
 For a PR that changes only React sources, the [Tests workflow](../.github/workflows/test.yml) runs scope detection and the React job. The latter builds its client dependency, runs tests, builds the package and checks types. Changes confined to the TypeScript client or Vite plugin run all three TypeScript packages. Dart and Kotlin source changes run their respective suites. Shared changes or an unverified diff keep the full automatic checks. After a merge, main reuses a successful PR run only if its tested tree, base and head match the merged change. Missing evidence falls back to normal test selection.
 
@@ -1219,19 +1219,31 @@ From the core checkout, run `./scripts/check` with Python 3.9+, the project Go t
 | Command | When to use it |
 | --- | --- |
 | `./scripts/check --plan` | Inspect package reasons and commands before running them. |
+| `./scripts/check --quick` | Run new and edited top-level Go tests and TypeScript test files during development. Add `--plan` to see the selection. |
 | `./scripts/check --run '^TestTransactionResultTypes$'` | Iterate on a matching Go test in affected packages. An empty or entirely skipped selection fails. |
 | `./scripts/check --base "$(git merge-base origin/main HEAD)"` | Include changes already committed on the branch. |
+| `./scripts/check --independent --plan` | Preview the standalone CLI, adapter and Go comparison checks. Drop `--plan` to run them. |
 | `./scripts/check --all` | Run full Go checks plus affected SDK checks. |
+
+Use `--quick` while editing a regression test. Go selection compares declarations with HEAD or `--base`, respects the active build tags and accepts `--staged` for the index. Each selected name must be unique within the package and have a passing test or subtest. For tests in the standalone Go consumer or comparison modules, use `./scripts/check` to prepare their generated inputs. For Go edits confined to production code, test helpers or fixtures, choose an existing test with `--run`.
+
+TypeScript selection runs the changed `.test.ts` and `.test.tsx` files in `packages/client`, `packages/react` and `packages/vite-plugin` using local dependencies. Each selected file must have a passing test. TypeScript quick checks use the working tree and reject `--staged` when the index includes TypeScript test changes. Run `./scripts/check` before submitting to cover dependencies, static checks and integration tests.
 
 A change to a Go test selects its package. Production changes also select reverse dependencies, test imports and known consumers of generated code. Unrecognized paths expand to full Go checks. The checker keeps build tags and parallelism and ignores inherited Go test filters and source overlays.
 
 Go stops at nested `go.mod` files. When adding a module, register its local and CI checks. Run `./scripts/check --module-layout` to verify the staged list. For changes to the CLI or a Go adapter, the default check and commit hook also resolve that module's dependencies outside `go.work` using temporary copies of its manifests. This catches missing requirements without editing your files.
 
-Changes to Go comparison code or its echo fixture run the affected modules in a temporary workspace without launching a benchmark campaign. Edits under `tests/kotlin-consumer/` run offline Gradle generation and compilation with the checked-in Schema served on a temporary loopback port.
+Comparison checks stage the affected Go modules, run vet and tests, and leave performance measurements to a separate run. An edit to the shared staging script checks every comparison module. Changes confined to the PostgreSQL comparison model, templates or preparation script only regenerate and compile the fixture, without starting a database. Changing a list codec model or template regenerates the Luxo and Protobuf sources, then runs the round-trip and narrow projection tests. A model edit also checks the compiler contract. The same check covers changes to its generator, shared fixture preparation code and comparison module metadata. CI passes `--base` to check the whole push or pull request. If the base is unavailable in a shallow checkout, `--independent` checks the CLI and every declared adapter and Go comparison module.
+
+Edits under `tests/kotlin-consumer/` run offline Gradle generation and compilation with the checked-in Schema served on a temporary loopback port.
 
 For an exact name such as `^TestTransactionResultTypes$`, the checker narrows vet and test to affected packages whose active test files contain that name. A wider pattern keeps all affected packages. A focused run needs a passing test with no skipped parent. Use the plain command to check the entire change before submitting.
 
 Direct SDK edits run their local checks. If a Go change affects client interoperability or the editor indirectly, the plan lists those checks. Use `--all` to run them locally with the installed toolchains. CI and release checks cover other platforms, performance and packaged consumers.
+
+CI skips the SDK jobs for Go changes confined to ordinary tests, the CLI and the language server (`cmd/luxo/`, `cmd/luxo-lsp/` and `pkg/lsp/`). This `go-only` scope allows companion Go fixtures under `scripts/benchrun/`. Go coverage, race tests, generated and external Go consumers, lint and performance checks still run.
+
+Edits to the [TypeScript](../packages/vite-plugin/src/fixtures/go-consumer.ts.txt) or [Dart](../packages/dart/test/fixtures/go_consumer.dart.txt) consumer template alone run that SDK’s CI checks. Locally, `./scripts/check` runs the interop suite that reads each changed template. Adding or deleting a template, editing a shared wire fixture or mixing SDKs keeps the wider checks.
 
 For eligible Go pull requests, `go-interop` keeps the Go and TypeScript checks and runs generated Dart and Kotlin clients against real services. The two Dart versions exercise VM, JavaScript and Wasm. Kotlin covers direct and gateway requests with both enum revisions. Changes to HTTP, WebSocket, shared codecs, RPC, dependencies, fixtures, workflows or release versions require broader checks.
 
