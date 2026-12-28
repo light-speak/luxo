@@ -16,6 +16,10 @@ func TestCIScopeRequiresOrdinaryFilesWithKnownConsumers(t *testing.T) {
 	modified := func(path string) string { return record("100644 100644", "M", path) }
 	const dartFixture = "packages/dart/test/fixtures/go_consumer.dart.txt"
 	const viteFixture = "packages/vite-plugin/src/fixtures/go-consumer.ts.txt"
+	dartSource := modified("packages/dart/test/transport_test.dart")
+	kotlinSource := modified("packages/kotlin/src/test/kotlin/com/luxo/client/SelectionPluginTest.kt")
+	mobileSources := dartSource + kotlinSource
+	localChecker := record("100755 100755", "M", "scripts/check")
 	benchmarkFiles := modified("scripts/benchplan/inventory.go") + modified("scripts/performance_test.go")
 	transportBenchmarkFiles := modified("internal/benchlayout/layout_test.go") +
 		modified("internal/benchlayout/profile.go") +
@@ -103,6 +107,15 @@ func TestCIScopeRequiresOrdinaryFilesWithKnownConsumers(t *testing.T) {
 			modified("packages/kotlin/gradle-plugin/src/test/kotlin/com/luxo/gradle/BuildEnvironmentTest.kt") +
 			modified("scripts/quality_test.go") + modified("scripts/check_test.py") + modified("scripts/changed_sdk_test.py"), "checks-mobile"},
 		{"reverse mobile union", modified("packages/kotlin/src/test/Test.kt") + modified("scripts/changed_sdk.py"), "checks-mobile"},
+		{"mobile sources without guides", mobileSources, "checks-mobile"},
+		{"mobile source union in reverse order", kotlinSource + dartSource, "checks-mobile"},
+		{"mobile sources with a later checker edit", mobileSources + localChecker, "checks-mobile"},
+		{"mobile sources with an earlier checker edit", localChecker + mobileSources, "checks-mobile"},
+		{"mobile with another SDK family", mobileSources + modified("packages/client/src/client.ts"), "full"},
+		{"mobile with shared platform input", mobileSources + modified(".node-version"), "full"},
+		{"mobile with shared protocol corpus", mobileSources + modified("pkg/lux/codec/testdata/protocol-v1.json"), "full"},
+		{"mobile with wrapper input", mobileSources + modified("packages/kotlin/gradle/wrapper/gradle-wrapper.properties"), "full"},
+		{"mobile with unknown input", mobileSources + modified("packages/dart/test/fixtures/other.dart.txt"), "full"},
 		{"checker mode changed", record("100755 100644", "M", "scripts/check"), "full"},
 		{"unexpected executable", record("100755 100755", "M", "scripts/check_test.py"), "full"},
 		{"unexpected regular file", modified("scripts/check"), "full"},

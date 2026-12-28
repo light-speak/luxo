@@ -135,8 +135,18 @@ while IFS= read -r -d '' header; do
   else
     full_scope
   fi
-  [[ -z "$scope" || "$scope" == "$file_scope" ]] || full_scope
-  scope="$file_scope"
+  case "$scope:$file_scope" in
+    dart-only:kotlin-only|kotlin-only:dart-only)
+      # The checks-mobile scope runs both complete mobile SDK jobs.
+      checks=true
+      check_dart=true
+      check_kotlin=true
+      ;;
+    *)
+      [[ -z "$scope" || "$scope" == "$file_scope" ]] || full_scope
+      scope="$file_scope"
+      ;;
+  esac
 done
 
 [[ -z "$header" ]] || full_scope
