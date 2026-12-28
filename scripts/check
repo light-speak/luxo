@@ -877,7 +877,10 @@ def sdk_suite(args, scratch, names, affected):
             print("VS Code: use --all to test the downstream editor locally.")
     for note in sdk_notes(names):
         print(note)
-    commands = sdk_checks(names, go_interop=args.all and interop, go_editor=args.all and editor)
+    # Mixed Dart and Go changes keep the interop test inside the selected VM
+    # suite even when the other downstream SDKs are left to the PR checks.
+    commands = sdk_checks(names, go_interop=args.all and interop, go_editor=args.all and editor,
+                          full_dart_vm=interop)
     if any(directory in (VITE, DART, KOTLIN, ".") for directory, _ in commands):
         workspace(scratch)
     if any(name.endswith(("pnpm-lock.yaml", "pubspec.lock", "package-lock.json")) for name in names):
@@ -886,6 +889,10 @@ def sdk_suite(args, scratch, names, affected):
         directory in (CLIENT, REACT, VITE) or "node" in cmd for directory, cmd in commands
     ):
         schedule(args, ".", ["sh", "scripts/check-node.sh"])
+    if args.staged and any(directory == DART for directory, _ in commands):
+        # checkout-index excludes .dart_tool. Resolve against the staged
+        # pubspec without linking back to the developer's working directory.
+        schedule(args, DART, ["dart", "pub", "get", "--offline"])
     for directory, cmd in commands:
         if directory == VSCODE:
             lsp = str(scratch / ("luxo-lsp.exe" if os.name == "nt" else "luxo-lsp"))

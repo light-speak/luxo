@@ -1100,6 +1100,8 @@ JavaScript 开发与 SDK 联测的 Node 精确版本由 [`.node-version`](../.no
 
 Dart CI 在[工作流](../.github/workflows/test.yml)中分别锁定最低支持版本 3.13.0 和当前选定的稳定版本 3.13.4，共用同一套 analyze、VM、JavaScript/Wasm 与生成消费者检查。启动时核对实际编译器版本，版本漂移、预览渠道或工具执行失败都阻断，不把浮动 `stable` 当作可复现的验收基线。升级这个精确版本不提高 SDK 的最低要求，也不自动放行编译器变化带来的性能成本。
 
+Dart Web 每个编译目标只编译一次[测试入口](../packages/dart/test/web_suite.dart)。只改其中的用例时，本地运行对应的 VM 测试和 Node 套件。修改 Dart README 会选中示例测试。修改 Dart 共享代码、测试辅助文件或包依赖时，各运行一次完整 VM 套件和 Node 套件。用 `--staged` 核对 Dart 时，临时快照用已有缓存执行 `dart pub get --offline`，缺包则停止。
+
 Go 生成器与生成项目一起升级：数据库查询入口采用 `DB.QueryRows[T]`、`DB.QueryRow[T]`、`DB.QueryScalar[T]` 泛型方法，并保留已有包级调用兼容性，共用唯一实现。现有 `Query[T]`、创建/更新基类和 DataLoader 已复用泛型算法；模型 scanner、字段选择与编解码仍按 Schema 专门生成。`NativeResolver` 保留具体签名，不能改成声明独立类型参数的接口方法。
 
 #### 本地按改动检查

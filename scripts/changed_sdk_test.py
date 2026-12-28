@@ -1,9 +1,10 @@
 import json
+import re
 from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from changed_sdk import dart_test_command, sdk_checks, sdk_notes
+from changed_sdk import DART_WEB_TESTS, check_dart_web_metadata, dart_test_command, sdk_checks, sdk_notes
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,10 +59,11 @@ class ChangedSDKTest(unittest.TestCase):
 
     def test_shared_node_configuration_includes_all_node_consumers(self):
         expected = pnpm_checks(CLIENT) + pnpm_checks(VITE) + pnpm_checks(REACT)
-        expected += [(VSCODE, ["npm", "test"])]
+        web = [(DART, [*DART_TEST, "-p", "node", "-c", "dart2js", "-j", "1", "test/web_suite.dart"])]
         for path in (".node-version", "pnpm-workspace.yaml", ".npmrc"):
             with self.subTest(path=path):
-                self.assertEqual(sdk_checks([path]), expected)
+                dart = web if path == ".node-version" else []
+                self.assertEqual(sdk_checks([path]), expected + dart + [(VSCODE, ["npm", "test"])])
 
     def test_go_consumer_templates_only_select_their_real_consumers(self):
         ts = f"{VITE}/src/fixtures/go-consumer.ts.txt"
@@ -86,7 +88,8 @@ class ChangedSDKTest(unittest.TestCase):
                 (DART, [*DART_TEST, "-p", "vm", "-j", jobs, "test"]),
             ]
             with patch("changed_sdk.sys.platform", platform), patch("changed_sdk.os.cpu_count", return_value=cpus):
-                for path in ("pubspec.yaml", "lib/src/http2_socket.dart", "test/http2_integration_test.dart"):
+                for path in ("lib/http2.dart", "lib/src/http2_socket.dart", "lib/src/builder/dart_program.dart",
+                             "test/http2_integration_test.dart"):
                     with self.subTest(platform=platform, cpus=cpus, path=path):
                         self.assertEqual(sdk_checks([f"{DART}/{path}"]), expected)
 
@@ -97,17 +100,99 @@ class ChangedSDKTest(unittest.TestCase):
         inputs = ["tests/sdk-interop/main.go"]
         checks = sdk_checks(inputs)
         self.assertIn((VITE, ["pnpm", "test", "src/go-consumer.test.ts"]), checks)
-        self.assertIn((DART, [*DART_TEST, "-p", "vm", "-j", "1", "test/go_interop_test.dart"]), checks)
+        self.assertEqual([args for directory, args in checks if directory == DART],
+                         [[*DART_TEST, "-p", "vm", "-j", "1", "test/go_interop_test.dart"]])
         self.assertEqual(sum(directory == "." and command[:3] == ["go", "run", "./tests/sdk-interop"]
                              for directory, command in checks), 4)
         self.assertFalse(any(directory == REACT for directory, _ in checks))
         both = sdk_checks(inputs + [f"{VITE}/src/codegen.ts", f"{DART}/lib/client.dart"])
-        self.assertEqual(sum(directory == DART and "-p" in cmd for directory, cmd in both), 1)
+        self.assertEqual(sum(directory == DART and "vm" in cmd for directory, cmd in both), 1)
+        self.assertEqual(sum(directory == DART and "node" in cmd for directory, cmd in both), 1)
         self.assertEqual(sum(directory == VITE and "test" in cmd for directory, cmd in both), 1)
+
+    def test_dart_web_registers_each_original_suite_once(self):
+        source = (ROOT / DART / "test/web_suite.dart").read_text()
+        imports = re.findall(r"^import '(\w+_test\.dart)' as (\w+);$", source, re.M)
+        groups = re.findall(r"^  group\('(\w+)', (\w+)\.main\);$", source, re.M)
+        self.assertCountEqual([f"test/{name}" for name, _ in imports], DART_WEB_TESTS)
+        self.assertCountEqual(groups, [(name.removesuffix("_test.dart"), alias)
+                                       for name, alias in imports])
+        for test in DART_WEB_TESTS:
+            self.assertTrue((ROOT / DART / test).is_file(), test)
+            self.assertEqual(sdk_checks([f"{DART}/{test}"])[-1][1][-1], "test/web_suite.dart")
+
+    def test_dart_web_metadata_preserves_child_suite_contract(self):
+        package = ROOT / DART
+        check_dart_web_metadata(package)
+        original = Path.read_text
+        for entry, header in (
+            ("codec_test.dart", "@TestOn('vm')\nlibrary;"),
+            ("codec_test.dart", "// A comment\n@pkg.Skip('slow')\nimport 'package:test/test.dart' as pkg;"),
+            ("codec_test.dart", "/* A comment */\n@Tags(['slow'])\nlibrary;\n/* Imports */\n"
+                               "import 'package:test/test.dart';"),
+            ("socket_web_test.dart", "@TestOn('browser || node')\n@Retry(2)\nlibrary;"),
+            ("socket_web_test.dart", "import 'package:test/test.dart';"),
+        ):
+            with self.subTest(entry=entry, header=header):
+                def read(path, **kwargs):
+                    return header if path.name == entry else original(path, **kwargs)
+
+                with patch.object(Path, "read_text", autospec=True, side_effect=read):
+                    with self.assertRaisesRegex(ValueError, re.escape(entry)):
+                        check_dart_web_metadata(package)
+
+    def test_dart_web_shared_inputs_select_one_run_per_platform(self):
+        web = "test/web_suite.dart"
+        for name in ("pubspec.yaml", "pubspec.lock", "dart_test.yaml", "lib/src/identifier.dart",
+                     "lib/src/stream_resume.dart", "test/support/http_refresh_cases.dart"):
+            with self.subTest(name=name):
+                inputs = [f"{DART}/{name}", f"{DART}/test/codec_test.dart"]
+                for paths in (inputs[:1], inputs):
+                    jobs = [args for directory, args in sdk_checks(paths) if directory == DART]
+                    self.assertEqual(jobs[0][:2], ["dart", "analyze"])
+                    self.assertEqual([args[7:] for args in jobs if "vm" in args], [["test"]])
+                    self.assertEqual([args[9:] for args in jobs if "node" in args], [[web]])
+
+    def test_dart_web_tests_only_replay_their_vm_entry_points(self):
+        web = "test/web_suite.dart"
+        docs = "test/readme_test.dart"
+        socket = "test/socket_web_test.dart"
+        codec = "test/codec_test.dart"
+        number = "test/int64_test.dart"
+        pairs = [
+            ([web], []),
+            ([socket], []),
+            ([number, socket], [number]),
+            ([codec, number, web, codec], [codec, number]),
+            (["README.md"], [docs]),
+            (["README.md", codec], [codec, docs]),
+            (["README.md", web], [docs]),
+        ]
+        for names, expected in pairs:
+            with self.subTest(names=names):
+                jobs = [args for directory, args in sdk_checks([f"{DART}/{name}" for name in names])
+                        if directory == DART]
+                self.assertEqual(jobs[0][:2], ["dart", "analyze"])
+                self.assertEqual([a[7:] for a in jobs if "vm" in a], [expected] if expected else [])
+                self.assertEqual([a[9:] for a in jobs if "node" in a],
+                                 [[web]] if names != ["README.md"] else [])
+
+    def test_dart_web_mixed_changes_keep_the_vm_suite(self):
+        web = f"{DART}/test/web_suite.dart"
+        for extra in ([f"{DART}/lib/src/codec.dart"], [f"{DART}/test/helper.dart"],
+                      [f"{DART}/test/readme_test.dart"], ["tests/sdk-interop/main.go"],
+                      [".node-version"], ["pnpm-lock.yaml"],
+                      [f"{VITE}/src/fixtures/closed-generics.json"],
+                      ["pkg/lux/codec/testdata/protocol-v1.json"], []):
+            with self.subTest(extra=extra):
+                for args in ([web] + extra, extra + [web]):
+                    steps = [a for d, a in sdk_checks(args, go_interop=not extra) if d == DART]
+                    self.assertEqual([a[7:] for a in steps if "vm" in a], [["test"]])
+                    self.assertEqual(steps[-1][9:], ["test/web_suite.dart"])
 
     def test_dart_web_selects_headless_node_and_no_browser(self):
         for path in (
-            "lib/src/socket.dart", "lib/src/int64_web.dart", "test/socket_web_test.dart",
+            "lib/src/socket.dart", "lib/src/int64_web.dart",
             "lib/luxo_client.dart", "lib/src/transport.dart", "lib/src/int64.dart",
             "lib/src/int64_validation.dart", "lib/src/unicode.dart", "lib/src/uint64.dart",
             "lib/src/json_parameters.dart", "test/int64_json_test.dart",
@@ -122,13 +207,8 @@ class ChangedSDKTest(unittest.TestCase):
                 self.assertEqual([directory for directory, _ in checks], [DART, DART, DART])
                 argv = checks[2][1]
                 self.assertEqual(argv[3:9], ["-p", "node", "-c", "dart2js", "-j", "1"])
-                self.assertIn("test/socket_web_test.dart", argv)
-                self.assertIn("test/int64_test.dart", argv)
-                self.assertIn("test/uint64_test.dart", argv)
-                self.assertIn("test/json_parameters_test.dart", argv)
-                self.assertIn("test/http_protocol_test.dart", argv)
-                for test in argv[9:]:
-                    self.assertTrue((ROOT / DART / test).is_file(), test)
+                self.assertEqual(argv[9:], ["test/web_suite.dart"])
+                self.assertTrue((ROOT / DART / argv[9]).is_file())
                 notes = " ".join(sdk_notes([f"{DART}/{path}"]))
                 self.assertIn("Wasm", notes)
                 self.assertIn("CI", notes)

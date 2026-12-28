@@ -775,7 +775,8 @@ func TestDartCIPinsBothSupportedToolchains(t *testing.T) {
 		if step.Run == "dart test --concurrency=2" {
 			vm++
 		}
-		if strings.Contains(step.Run, "dart test -p node -c dart2js -c dart2wasm") {
+		if strings.TrimSpace(step.Run) == "python3 -B ../../scripts/changed_sdk.py --check-dart-web-metadata\n"+
+			"dart test -p node -c dart2js -c dart2wasm -j 1 test/web_suite.dart" {
 			web++
 		}
 		if step.ContinueOnError {
