@@ -238,20 +238,23 @@ func TestCodegenCoverageRunsInParallelWithTheGoSuite(t *testing.T) {
 	}
 	coverage := performanceStep(t, "go-coverage", "Run tests with coverage")
 	cli := performanceStep(t, "go-coverage", "Run CLI module tests")
+	part := performanceStep(t, "go-coverage", "Run code generator tests with coverage")
 	generator := performanceStep(t, "codegen-coverage", "Run code generator tests with coverage")
 	fixture := newQualityFixture(t)
+	fixture.tool(t, "bash", "", false)
 	fixture.tool(t, "go", `
 case "$*" in
   "list ./pkg/codegen") printf '%s\n' example/pkg/codegen ;;
   "list ./pkg/... ./cmd/... ./scripts/... ./internal/...") printf '%s\n' example/pkg/codegen example/pkg/parser example/cmd/tool example/scripts example/internal/helper ;;
 esac`, false)
-	output, log, err := fixture.run(t, coverage+"\n"+cli+"\n"+generator)
+	output, log, err := fixture.run(t, coverage+"\n"+cli+"\n"+part+"\n"+generator)
 	if err != nil {
 		t.Fatalf("coverage steps failed: %v\n%s", err, output)
 	}
 	for _, want := range []string{
 		"go test -v -coverprofile=coverage.out -timeout=180s -count=1 example/pkg/parser example/cmd/tool example/scripts example/internal/helper\n",
-		"go test ./pkg/codegen -v -coverprofile=codegen-coverage.out -timeout=75m -count=1\n",
+		"bash scripts/test-codegen-shard.sh 0 4 --manifest codegen-manifest.json -v -coverprofile=codegen-coverage.out -timeout=75m\n",
+		"bash scripts/test-codegen-shard.sh 0 4 --complement --manifest codegen-manifest.json -v -coverprofile=codegen-coverage.out -timeout=75m\n",
 		"go test ./cmd/luxo/... -v -timeout=5m -count=1\n",
 	} {
 		if !strings.Contains(log, want) {
@@ -272,7 +275,9 @@ func TestCICoverageRestoresOnlySuccessfulProducerArtifacts(t *testing.T) {
 		for _, step := range job.Steps {
 			if strings.HasPrefix(step.Uses, "actions/upload-artifact@") {
 				found = step.If == "" && !step.ContinueOnError && step.With["name"] == artifactName &&
-					step.With["if-no-files-found"] == "error" && step.With["retention-days"] == "3"
+					step.With["if-no-files-found"] == "error" && step.With["retention-days"] == "3" &&
+					strings.Contains(step.With["path"], "codegen-manifest.json") &&
+					strings.Contains(step.With["path"], "codegen-coverage.out")
 			}
 		}
 		if !found {
@@ -304,10 +309,21 @@ func TestCICoverageRestoresOnlySuccessfulProducerArtifacts(t *testing.T) {
 		{"missing adapter profile", "export FIXTURE=missing"},
 		{"empty codegen profile", "export FIXTURE=empty"},
 		{"wrong coverage mode", "export FIXTURE=mode"},
+		{"missing manifest", "export FIXTURE=absent"},
+		{"different test lists", "export FIXTURE=inventory"},
+		{"different selection", "export FIXTURE=omitted"},
+		{"overlapping shards", "export FIXTURE=duplicate"},
+		{"different source blocks", "export FIXTURE=blocks"},
+		{"incomplete profile", "export FIXTURE=truncated"},
+		{"invalid hit", "export FIXTURE=hit"},
+		{"malformed block", "export FIXTURE=malformed"},
+		{"duplicate block", "export FIXTURE=ambiguous"},
+		{"non-file profile", "export FIXTURE=symlink"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newQualityFixture(t)
 			fixture.tool(t, "gh", fakeCoverageArtifactDownload, false)
+			fixture.write(t, "scripts/merge_codegen_coverage.py", readQualityFile(t, "merge_codegen_coverage.py"))
 			output, log, err := fixture.run(t, `
 export PATH="$PATH:/usr/bin:/bin" RUNNER_TEMP="$PWD" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=2
 export CORE_RESULT=success CODEGEN_RESULT=success CONSUMER_RESULT=success CORE_ARTIFACT=go-coverage-1 CODEGEN_ARTIFACT=codegen-coverage-2
@@ -317,7 +333,7 @@ export CORE_RESULT=success CODEGEN_RESULT=success CONSUMER_RESULT=success CORE_A
 			}
 			if err == nil {
 				profile := readQualityFile(t, filepath.Join(string(fixture), "coverage.out"))
-				if profile != "mode: set\nparser.go:1.1,2.1 1 1\ncodegen.go:1.1,2.1 1 1\n" {
+				if profile != "mode: set\nparser.go:1.1,2.1 1 1\ncodegen.go:1.1,2.1 1 1\ncodegen.go:3.1,4.1 2 1\ncodegen.go:5.1,5.2 1 0\n" {
 					t.Errorf("combined profile lost coverage or duplicated its header:\n%s", profile)
 				}
 			}
@@ -334,15 +350,38 @@ case "$5" in
     for file in .tmp/decimal-386-coverage.out s3-coverage.out redis-coverage.out nats-coverage.out pg-coverage.out; do
       printf 'mode: set\nfixture.go:1.1,2.1 1 1\n' > "$7/$file"
     done
-    if [ "$FIXTURE" = missing ]; then rm "$7/pg-coverage.out"; fi ;;
+    if [ "$FIXTURE" = missing ]; then rm "$7/pg-coverage.out"; fi
+    selected='"TestA"'
+    hits='1 0' ;;
   codegen-coverage-2)
-    case "$FIXTURE" in
-      empty) printf 'mode: set\n' ;;
-      mode) printf 'mode: count\ncodegen.go:1.1,2.1 1 1\n' ;;
-      *) printf 'mode: set\ncodegen.go:1.1,2.1 1 1\n' ;;
-    esac > "$7/codegen-coverage.out" ;;
+    selected='"TestB","TestC"'
+    hits='0 1' ;;
   *) exit 9 ;;
-esac`
+esac
+tests='"TestA","TestB","TestC"'
+mode=set
+pos=1.1
+if [ "$5" = codegen-coverage-2 ]; then
+  case "$FIXTURE" in
+    inventory) tests='"TestA","TestB","TestC","TestD"'; selected='"TestB","TestC","TestD"' ;;
+    omitted) selected='"TestB"' ;;
+    duplicate) selected='"TestA","TestB","TestC"' ;;
+    blocks) pos=1.2 ;;
+    mode) mode=count ;;
+    hit) hits='0 2' ;;
+  esac
+fi
+[ "$FIXTURE" = malformed ] && pos=bad
+if [ "$FIXTURE" != absent ]; then
+  printf '{"inventory":[%s],"selected":[%s]}\n' "$tests" "$selected" > "$7/codegen-manifest.json"
+fi
+file="$7/codegen-coverage.out"
+printf 'mode: %s\n' "$mode" > "$file"
+if [ "$FIXTURE" = empty ]; then exit 0; fi
+if [ "$FIXTURE" = truncated ] && [ "$5" = codegen-coverage-2 ]; then exit 0; fi
+printf 'codegen.go:%s,2.1 1 %s\ncodegen.go:3.1,4.1 2 %s\ncodegen.go:5.1,5.2 1 0\n' "$pos" $hits >> "$file"
+if [ "$FIXTURE" = ambiguous ]; then printf 'codegen.go:5.1,5.2 1 0\n' >> "$file"; fi
+if [ "$FIXTURE" = symlink ]; then mv "$file" "$file.bak"; ln -s "$file.bak" "$file"; fi`
 
 func TestCompilerRaceCIIncludesGeneratedChildren(t *testing.T) {
 	job := readQualityWorkflow(t).Jobs["race"]

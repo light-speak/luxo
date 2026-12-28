@@ -512,6 +512,31 @@ func TestIgnore(t *testing.T) {
         self.assertIn("--- PASS: TestOther", output)
         self.assertIn("No matching Go tests completed", output)
 
+    def test_grouped_exact_test_names_check_only_matching_packages(self):
+        self.write("pkg/a/a.go", "package a\n\nconst X = 2\n")
+        self.write("pkg/a/focus_test.go", 'package a\n\nimport "testing"\n\nfunc TestFoo(t *testing.T) {}\n')
+        self.write("cmd/luxo/focus_test.go", 'package main_test\n\nimport "testing"\n\n'
+                   'func TestFoo(t *testing.T) {}\n\nfunc TestBar(t *testing.T) {}\n')
+        self.write("pkg/b/focus_test.go", '//go:build focus_fixture\n\npackage b\n\nimport "testing"\n\n'
+                   'func TestBar(t *testing.T) {}\n')
+        self.write("pkg/b/broken_test.go", "package b\n\nvar _ = undefined\n")
+        self.git("add", "pkg/b")
+        base = self.git("write-tree")
+        run = ("--base", base, "--run")
+        for pattern in ("^Test(Foo|Bar)$", "^(TestFoo|TestBar)$", "^TestFoo$|^TestBar$"):
+            with self.subTest(pattern=pattern):
+                plan = self.check(*run, pattern, "--plan")
+                self.assertIn("go vet ./cmd/luxo ./pkg/a\n", plan)
+                self.assertNotIn("./pkg/b", plan)
+                output = self.check(*run, pattern)
+                self.assertEqual(output.count("--- PASS: TestFoo"), 2, output)
+                self.assertEqual(output.count("--- PASS: TestBar"), 1, output)
+        for pattern in ("^TestFoo$|TestBar$", "^Test(Foo|B.r)$", "^Test(Foo|)$"):
+            with self.subTest(pattern=pattern):
+                self.assertIn("./pkg/b", self.check(*run, pattern, "--plan"))
+        self.env["GOFLAGS"] = "-p=1 -tags=focus_fixture"
+        self.assertIn("undefined", self.check(*run, "^Test(Foo|Bar)$", fail=True))
+
     def test_selected_go_tests_reuse_the_explicit_vet_check(self):
         self.write("pkg/a/a.go", "package a\n\nconst X = 2\n")
         plan = self.check("--plan")

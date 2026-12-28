@@ -296,18 +296,24 @@ jobs:
           go test -race ./pkg/lux/nats/... -coverprofile=nats-coverage.out -count=1 -timeout=120s
           go test -race ./pkg/lux/pg/... -coverprofile=pg-coverage.out -count=1 -timeout=15m
 
+      # Share the coverage work across the two existing PostgreSQL and NATS runners.
+      - name: Run code generator tests with coverage
+        run: bash scripts/test-codegen-shard.sh 0 4 --manifest codegen-manifest.json -v -coverprofile=codegen-coverage.out -timeout=75m
+
       - name: Save Go coverage inputs
         uses: actions/upload-artifact@v7.0.2
         with:
           name: *go_coverage_artifact
           retention-days: 3
-          path: &final_coverage_profiles |
+          path: |
             coverage.out
             .tmp/decimal-386-coverage.out
             s3-coverage.out
             redis-coverage.out
             nats-coverage.out
             pg-coverage.out
+            codegen-manifest.json
+            codegen-coverage.out
           include-hidden-files: true
           if-no-files-found: error
 
@@ -354,14 +360,16 @@ jobs:
       - *coverage_setup_modules
 
       - name: Run code generator tests with coverage
-        run: go test ./pkg/codegen -v -coverprofile=codegen-coverage.out -timeout=75m -count=1
+        run: bash scripts/test-codegen-shard.sh 0 4 --complement --manifest codegen-manifest.json -v -coverprofile=codegen-coverage.out -timeout=75m
 
       - name: Save code generator coverage input
         uses: actions/upload-artifact@v7.0.2
         with:
           name: *codegen_coverage_artifact
           retention-days: 3
-          path: codegen-coverage.out
+          path: |
+            codegen-manifest.json
+            codegen-coverage.out
           if-no-files-found: error
 
       - *coverage_stop_nats
@@ -409,10 +417,7 @@ jobs:
             validate_profile "$profiles/core/$profile"
             cp "$profiles/core/$profile" "$profile"
           done
-          codegen_profile="$profiles/codegen/codegen-coverage.out"
-          validate_profile "$codegen_profile"
-          test "$(head -n 1 coverage.out)" = "$(head -n 1 "$codegen_profile")"
-          tail -n +2 "$codegen_profile" >> coverage.out
+          python3 -I scripts/merge_codegen_coverage.py "$profiles/core" "$profiles/codegen"
 
       - uses: actions/setup-go@v7
         with:
@@ -457,7 +462,13 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: coverage-${{ github.event.number }}-${{ github.sha }}
-          path: *final_coverage_profiles
+          path: |
+            coverage.out
+            .tmp/decimal-386-coverage.out
+            s3-coverage.out
+            redis-coverage.out
+            nats-coverage.out
+            pg-coverage.out
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 3
