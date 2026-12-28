@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest'
+import { afterAll, expect, it } from 'vitest'
 import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, readdirSync, copyFileSync } from 'node:fs'
@@ -14,6 +14,29 @@ import { analyzeVerifiedCalls } from './analyzer'
 
 const runFile = promisify(execFile)
 type GoConsumerScenario = 'complete' | 'enum-upgrade' | 'renewal' | 'decimals' | 'json-fields' | 'input-types'
+type GoFixtureRevision = 'current' | 'future'
+
+const goFixtureScratch = join(resolve(import.meta.dirname, '../../..'), '.tmp')
+const goFixtureBuilds = { current: 0, future: 0 }
+const goFixtureBinaries = new Map<GoFixtureRevision, Promise<string>>()
+let goFixtureDirectory: string | undefined
+
+afterAll(async () => {
+  await Promise.allSettled(goFixtureBinaries.values())
+  try {
+    expect(goFixtureBuilds.current, 'current Go fixture builds').toBeLessThanOrEqual(1)
+    expect(goFixtureBuilds.future, 'future Go fixture builds').toBeLessThanOrEqual(1)
+  } finally {
+    goFixtureBuilds.current = 0
+    goFixtureBuilds.future = 0
+    goFixtureBinaries.clear()
+    if (goFixtureDirectory) {
+      if (!goFixtureDirectory.startsWith(`${goFixtureScratch}${sep}ts-go-fixtures-`)) throw new Error('Unsafe fixture cleanup')
+      rmSync(goFixtureDirectory, { recursive: true, force: true })
+      goFixtureDirectory = undefined
+    }
+  }
+}, 120000)
 
 async function compileConsumer(root: string, output: string): Promise<void> {
   try {
@@ -153,7 +176,7 @@ it.each(['commonjs', 'module'])('generated %s rejects invalid dynamic Binary inp
   mkdirSync(scratch, { recursive: true })
   const directory = mkdtempSync(join(scratch, 'ts-input-types-'))
   try {
-    const binary = await buildGoFixture(root, directory)
+    const binary = await goFixtureBinary(root)
     for (const gateway of [false, true]) {
       await withGoDeployment(binary, gateway, async endpoint => {
         const schema = await readGoSchema(endpoint)
@@ -176,7 +199,7 @@ it.each(['commonjs', 'module'])('generated %s requests preserve structured JSON 
   mkdirSync(scratch, { recursive: true })
   const directory = mkdtempSync(join(scratch, 'ts-json-field-'))
   try {
-    const binary = await buildGoFixture(root, directory)
+    const binary = await goFixtureBinary(root)
     for (const gateway of [false, true]) {
       await withGoDeployment(binary, gateway, async endpoint => {
         const schema = await readGoSchema(endpoint)
@@ -223,8 +246,8 @@ it.each(['commonjs', 'module'])('old %s SDK preserves new server enum members in
   mkdirSync(scratch, { recursive: true })
   const directory = mkdtempSync(join(scratch, 'ts-enum-upgrade-'))
   try {
-    const oldBinary = await buildGoFixture(root, join(directory, 'old'))
-    const nextBinary = await buildGoFixture(root, join(directory, 'next'), true)
+    const oldBinary = await goFixtureBinary(root)
+    const nextBinary = await goFixtureBinary(root, 'future')
     for (const gateway of [false, true]) {
       const output = join(directory, gateway ? 'gateway-consumer' : 'direct-consumer')
       let oldSchema: LuxoSchema | undefined
@@ -256,9 +279,22 @@ it.each(['commonjs', 'module'])('old %s SDK preserves new server enum members in
   }
 }, 180000)
 
-async function buildGoFixture(root: string, directory: string, futureEnum = false): Promise<string> {
+function goFixtureBinary(root: string, revision: GoFixtureRevision = 'current'): Promise<string> {
+  const cached = goFixtureBinaries.get(revision)
+  if (cached) return cached
+  if (!goFixtureDirectory) {
+    mkdirSync(goFixtureScratch, { recursive: true })
+    goFixtureDirectory = mkdtempSync(join(goFixtureScratch, 'ts-go-fixtures-'))
+  }
+  const binary = buildGoFixture(root, join(goFixtureDirectory, revision), revision)
+  goFixtureBinaries.set(revision, binary)
+  return binary
+}
+
+async function buildGoFixture(root: string, directory: string, revision: GoFixtureRevision): Promise<string> {
+  goFixtureBuilds[revision]++
   mkdirSync(directory, { recursive: true })
-  await runFile('go', ['run', './tests/sdk-interop', '-out', directory, ...(futureEnum ? ['-future-enum'] : [])], { cwd: root, timeout: 120000 })
+  await runFile('go', ['run', './tests/sdk-interop', '-out', directory, ...(revision === 'future' ? ['-future-enum'] : [])], { cwd: root, timeout: 120000 })
   const binary = join(directory, 'server')
   await runFile('go', ['build', '-o', binary, directory], { cwd: root, timeout: 120000 })
   return binary
@@ -278,7 +314,7 @@ async function verifyGoConsumer(moduleType: string, gateway: boolean, staticRequ
   mkdirSync(scratch, { recursive: true })
   const directory = mkdtempSync(join(scratch, 'ts-go-interop-'))
   try {
-    const binary = await buildGoFixture(root, directory)
+    const binary = await goFixtureBinary(root)
     await withGoDeployment(binary, gateway, async endpoint => {
       const output = join(directory, 'consumer')
       const schema = await readGoSchema(endpoint)
