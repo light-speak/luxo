@@ -1815,10 +1815,8 @@ func (g *GeneratorContext) writeRegistryRoute(b *strings.Builder, name string, i
 }
 
 func (g *GeneratorContext) writeRegisteredParam(b *strings.Builder, param *ast.ParamDecl, id int, enums map[string]bool) {
-	wireType, typeName := registeredParamType(param.Type.Name, enums)
-	if g.sealedDeclaration(param.Type.Name) != nil {
-		wireType, typeName = "Sealed", param.Type.Name
-	}
+	kind := g.schemaFieldKind(param.Type.Name, enums)
+	wireType, typeName := kind.String(), schemaParamTypeName(kind, param.Type.Name)
 	const nameField, typeField, typeNameField, idField = "\t\t{Name: ", ", Type: ", ", TypeName: ", ", FieldID: "
 	if len(param.Name)+len(wireType)+len(typeName) > registryIdentifierStackLimit {
 		fmt.Fprintf(b, nameField+"%q"+typeField+"%q", param.Name, wireType)
@@ -1846,18 +1844,6 @@ func (g *GeneratorContext) writeRegisteredParam(b *strings.Builder, param *ast.P
 		b.WriteString(", Nullable: true")
 	}
 	b.WriteString("},\n")
-}
-
-func registeredParamType(typeName string, enums map[string]bool) (string, string) {
-	if enums[typeName] {
-		return "Enum", typeName
-	}
-	switch typeName {
-	case "Int", "Float", "String", "Boolean", "DateTime", "Duration", "Bytes", "UUID", "Decimal", "JSON", "Enum", "Model":
-		return typeName, ""
-	default:
-		return "Model", typeName
-	}
 }
 
 // idGoType returns the Go type of the id field.

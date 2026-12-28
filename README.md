@@ -177,7 +177,7 @@ api watchLiveScore(matchId: Int): ScoreEvent @stream @native
 
 The Beta.3 Go tags are `v1.0.0-beta.3`, `cmd/luxo/v1.0.0-beta.3`, `pkg/lux/pg/v1.0.0-beta.3`, `pkg/lux/nats/v1.0.0-beta.3`, `pkg/lux/cache/redis/v1.0.0-beta.3`, and `pkg/lux/storage/s3/v1.0.0-beta.3`.
 
-This checkout tests Swift interoperability at [`e0b82f7027df16ff7820bc48ba645ae7125476ee`](https://github.com/light-speak/luxo-swift/commit/e0b82f7027df16ff7820bc48ba645ae7125476ee). Use the matching SDK and server. For lock v3, LRPC v5 and existing data, follow the [Beta.3 upgrade guide](docs/releases/1.0.0-beta.3.md#upgrade-from-beta2).
+This checkout tests Swift interoperability at [`06c549997b7805d03b95afc169e77fb50e6d6abe`](https://github.com/light-speak/luxo-swift/commit/06c549997b7805d03b95afc169e77fb50e6d6abe). Use the matching SDK and server. For lock v3, LRPC v5 and existing data, follow the [Beta.3 upgrade guide](docs/releases/1.0.0-beta.3.md#upgrade-from-beta2).
 
 </details>
 

@@ -247,6 +247,17 @@ async function verifyBusinessFloats(client: LuxoClient): Promise<void> {
 }
 
 async function verifyNamedEnums(client: LuxoClient, websocket: boolean): Promise<void> {
+  const namedInput: import('./types.js').EnumInput = { payload: '東京 café', ignored: 'unselected' }
+  const namedRow: import('./types.js').Enum<true> = await client.echoWireRecord({
+    value: namedInput, $select: 'payload',
+  })
+  equal(namedRow.payload, namedInput.payload)
+  equal(namedRow.ignored, undefined)
+  const namedRows: import('./types.js').Enum<true>[] = await client.echoWireRecords({
+    values: [namedInput, { ...namedInput, payload: '' }, namedInput], $select: 'payload',
+  })
+  equalArray(namedRows.map(row => row.payload), ['東京 café', '', '東京 café'])
+  for (const row of namedRows) equal(row.ignored, undefined)
   for (const value of ['OPEN', 'CLOSED'] as const) equal(await client.echoFixtureState({ value }), value)
   for (const values of [[], ['OPEN'], ['CLOSED', 'OPEN']] satisfies FixtureState[][]) {
     equal(encodeLuxoJSON(await client.echoFixtureStates({ values })), encodeLuxoJSON(values))
