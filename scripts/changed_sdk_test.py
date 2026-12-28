@@ -161,6 +161,14 @@ class ChangedSDKTest(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         dart_test_command(config, [])
 
+    def test_interop_tools_do_not_mask_real_sources_or_explicit_full_checks(self):
+        tools = ["tests/sdk-interop/README.md", "tests/sdk-interop/acceptance.sh"]
+        self.assertEqual(sdk_checks(tools), [])
+        for path in ("tests/sdk-interop/main.go", "tests/sdk-interop/schema.luxo",
+                     "tests/sdk-interop/kotlin/build.gradle.kts", f"{DART}/test/fixtures/go_consumer.dart.txt"):
+            self.assertEqual(sdk_checks([path, *tools]), sdk_checks([path]))
+        self.assertEqual(sdk_checks(tools, go_interop=True), sdk_checks([], go_interop=True))
+
     def test_kotlin_uses_installed_gradle_and_offline_checks(self):
         checks = sdk_checks([f"{KOTLIN}/gradle/libs.versions.toml"])
         self.assertEqual(checks, sdk_checks(["VERSION"]))
@@ -183,7 +191,7 @@ class ChangedSDKTest(unittest.TestCase):
                 self.assertEqual(sdk_checks([root + "/" + path]), [
                     (root, ["python3", "-B", "../../scripts/changed_sdk.py", "--kotlin-consumer",
                             "gradle", "--offline", "--no-daemon", "--warning-mode", "fail",
-                            "--project-cache-dir", ".tmp/gradle-cache", "luxoGenerate", "compileKotlin"]),
+                            "luxoGenerate", "compileKotlin"]),
                 ])
         self.assertEqual(sdk_checks([root + "-other/build.gradle.kts"]), [])
 

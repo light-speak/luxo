@@ -462,6 +462,32 @@ func TestSDKInteropCIIncludesBothTopologies(t *testing.T) {
 	}
 }
 
+func TestSDKAcceptanceDriverListsSupportedSuites(t *testing.T) {
+	const driver = "../tests/sdk-interop/acceptance.sh"
+	if out, err := exec.CommandContext(t.Context(), "bash", "-n", driver).CombinedOutput(); err != nil {
+		t.Fatalf("parse SDK acceptance driver: %v\n%s", err, out)
+	}
+	out, err := exec.CommandContext(t.Context(), "bash", driver, "--list").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "all ts dart kotlin swift" {
+		t.Fatalf("list SDK acceptance suites: %v\n%s", err, out)
+	}
+}
+
+func TestKotlinCompositeBuildsKeepSeparateProjectHistories(t *testing.T) {
+	// The consumer and included SDK both own :compileKotlin. Sharing a
+	// project cache makes each build invalidate the other task's history.
+	for _, step := range readQualityWorkflow(t).Jobs["sdk-kotlin"].Steps {
+		if strings.Contains(step.Run, "--project-cache-dir") {
+			t.Errorf("%s overrides the composite's per-project cache", step.Name)
+		}
+	}
+	for _, path := range []string{"../tests/sdk-interop/acceptance.sh", "../tests/sdk-interop/README.md"} {
+		if strings.Contains(readQualityFile(t, path), "--project-cache-dir") {
+			t.Errorf("%s overrides the composite's per-project cache", path)
+		}
+	}
+}
+
 func TestKotlinCIUsesVerifiedTemurinArchive(t *testing.T) {
 	job := readQualityWorkflow(t).Jobs["sdk-kotlin"]
 	const filename = "temurin-26.tar.gz"

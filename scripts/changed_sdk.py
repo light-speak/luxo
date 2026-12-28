@@ -14,6 +14,8 @@ DART = "packages/dart"
 KOTLIN = "packages/kotlin"
 VSCODE = "editors/vscode"
 INTEROP = "tests/sdk-interop"
+# These files drive acceptance but are not inputs to generated services.
+INTEROP_TOOLS = {INTEROP + "/README.md", INTEROP + "/acceptance.sh"}
 KOTLIN_INTEROP = INTEROP + "/kotlin"
 KOTLIN_CONSUMER = "tests/kotlin-consumer"
 SDK_DIRS = tuple(directory + "/" for directory in (CLIENT, DART, KOTLIN, REACT, VITE, VSCODE))
@@ -53,7 +55,7 @@ def dart_web_changed(paths):
 
 
 def sdk_checks(changed: list[str], *, go_interop=False, go_editor=False) -> list[tuple[str, list[str]]]:
-    paths = set(changed) - SDK_RELEASE_FILES
+    paths = set(changed) - SDK_RELEASE_FILES - INTEROP_TOOLS
 
     def under(directory: str) -> bool:
         return any(path.startswith(directory + "/") for path in paths)
@@ -114,7 +116,7 @@ def sdk_checks(changed: list[str], *, go_interop=False, go_editor=False) -> list
         checks.append((KOTLIN_CONSUMER, [
             "python3", "-B", "../../scripts/changed_sdk.py", "--kotlin-consumer",
             "gradle", "--offline", "--no-daemon", "--warning-mode", "fail",
-            "--project-cache-dir", ".tmp/gradle-cache", "luxoGenerate", "compileKotlin",
+            "luxoGenerate", "compileKotlin",
         ]))
     if kotlin_interop:
         gradle = ["gradle", "--offline", "-p", KOTLIN_INTEROP, "build", "--no-daemon", "--warning-mode", "fail"]

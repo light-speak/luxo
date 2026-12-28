@@ -571,7 +571,7 @@ def comparison_input(name):
 
 
 def classify(names, full):
-    from changed_sdk import KOTLIN_CONSUMER, KOTLIN_INTEROP, NODE_CONFIG, SDK_DIRS, SDK_RELEASE_FILES
+    from changed_sdk import INTEROP_TOOLS, KOTLIN_CONSUMER, KOTLIN_INTEROP, NODE_CONFIG, SDK_DIRS, SDK_RELEASE_FILES
     go, docs, scripts = [], [], []
     modules = set()
     notices = SDK_RELEASE_FILES | {"LICENSE", "NOTICE"} | {m + "/NOTICE" for m in MODULES[1:]}
@@ -601,7 +601,7 @@ def classify(names, full):
         elif name.startswith(SDK_DIRS) or name in NODE_CONFIG:
             if name.endswith(("/README.md", "/package.json", "/pubspec.yaml", "/gradle.properties", "/build.gradle.kts")):
                 docs.append(name)
-        elif name in LOCAL_TOOLS:
+        elif name in LOCAL_TOOLS or name in INTEROP_TOOLS:
             scripts.append(name)
         else:
             print(f"  {name!r} — outside the local dependency graph")

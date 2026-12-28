@@ -21,7 +21,8 @@ backend="^(pkg|cmd|internal)/$source_name\\.go$"
 race_file='[A-Za-z0-9][A-Za-z0-9_.-]*\.go$'
 race_cli="^(cmd/luxo(/internal/changes)?|cmd/luxo-lsp|pkg/lsp)/$race_file"
 race_compiler="^pkg/(ast|semantic|parser|lexer|codegen|token|formatter)/$race_file"
-shared_transport='^pkg/(lockfile|lux/(api|codec|errors|h2transport|luvia|rpc|schema|selection))/'
+lock_contract='^(internal/wire/contract(_test)?|pkg/lockfile/(compatibility|contract_test|lockfile|read(_test)?|update(_test)?|validation(_test)?))\.go$'
+shared_transport='^pkg/lux/(api|codec|errors|h2transport|luvia|rpc|schema|selection)/'
 wire_generator='^pkg/codegen/(read|write|handler|param_|stream|gateway_|.*(binary|codec|rpc|schema|wire))'
 go_source=false
 go_only=true
@@ -73,13 +74,20 @@ while IFS= read -r -d '' header; do
     file_scope=dart-only
   elif [[ "$changed_path" =~ $kotlin ]]; then
     file_scope=kotlin-only
+  elif [[ "$status" == M && "$changed_path" =~ $lock_contract ]]; then
+    # These lock catalog files affect generated services. Keep SDK
+    # interoperability and both Go race suites even for test-only changes.
+    go_source=true
+    go_only=false
+    race_scope=all
+    continue
   elif [[ "$changed_path" =~ $backend ]]; then
     # HTTP and WebSocket share frame IDs and error envelopes with SDKs.
     if [[ "$changed_path" =~ $shared_transport || "$changed_path" =~ $wire_generator ]]; then
       full_scope
     fi
     case "$changed_path" in
-      internal/benchlayout/*|internal/wire/*|*/testdata/*) full_scope ;;
+      internal/benchlayout/*|internal/wire/*|pkg/lockfile/*|*/testdata/*) full_scope ;;
     esac
     go_source=true
     # SDK fixtures use tests/sdk-interop and generated services. They do
@@ -108,7 +116,6 @@ if [[ -n "$scope" ]]; then
   [[ "$go_source" == false && "$docs" == false && "$benchmarks" == false ]] || full_scope
 elif [[ "$go_source" == true ]]; then
   [[ "$interop_allowed" == true ]] || full_scope
-  # Keep wire, embedded data and mixed SDK changes on the wider paths.
   if [[ "$go_only" == true && "$docs" == false ]]; then
     scope=go-only
   else

@@ -588,11 +588,13 @@ For TypeScript, build `packages/client` with `pnpm build`, then run from
 pnpm exec vitest run src/go-consumer.test.ts
 ```
 
-For Kotlin, run from the core repository root with Go and JDK 26 installed:
+Run these Kotlin checks from the core repository root with Go and JDK 26.
+Keep Gradle’s default per-project caches. The included SDK and the consumer
+each have a `:compileKotlin` task and need separate execution histories.
 
 ```sh
-go run ./tests/sdk-interop -run -- ./packages/kotlin/gradlew -p tests/sdk-interop/kotlin build --project-cache-dir .tmp/gradle-cache --no-daemon --warning-mode fail
-go run ./tests/sdk-interop -run -gateway -- ./packages/kotlin/gradlew -p tests/sdk-interop/kotlin build --project-cache-dir .tmp/gradle-cache --no-daemon --warning-mode fail
+go run ./tests/sdk-interop -run -- ./packages/kotlin/gradlew -p tests/sdk-interop/kotlin build --no-daemon --warning-mode fail
+go run ./tests/sdk-interop -run -gateway -- ./packages/kotlin/gradlew -p tests/sdk-interop/kotlin build --no-daemon --warning-mode fail
 ```
 
 For Swift on macOS, run from the core root. The SDK defaults to the sibling
