@@ -439,6 +439,378 @@ class CheckTest(unittest.TestCase):
         self.assertIn("benchmark/compare] GOWORK=off go test -mod=readonly", plan)
         self.assertNotIn("lint.sh", plan)
 
+    def test_comparison_staging_changes_check_every_comparison_module(self):
+        _, comparisons = self.independent_fixture()
+        script = "benchmark/compare/stage_release.py"
+        self.write(script, "pass\n")
+        self.git("add", script)
+        base = self.git("write-tree")
+        self.write(script, "if %%% bad Python\n")
+        for mode in ((), ("--independent",)):
+            with self.subTest(mode=mode):
+                plan = self.check(*mode, "--base", base, "--plan")
+                self.assertIn("stage_release.py --worktree", plan)
+                for module in comparisons:
+                    directory = module.replace("/compare/postgres/", "/")
+                    self.assertIn(f"/{directory}] GOWORK=off go test -mod=readonly", plan)
+                self.assertNotIn("lint.sh", plan)
+        self.assertIn("SyntaxError", self.check("--independent", "--base", base, fail=True))
+        self.git("mv", script, "benchmark/compare/renamed.py")
+        self.assertIn("stage_release.py", self.check("--independent", "--base", base, fail=True))
+
+    def test_postgres_comparison_inputs_only_prepare_and_compile_the_fixture(self):
+        self.independent_fixture()
+        inputs = ("benchmark/compare/fixture/posts.luxo", "benchmark/compare/fixture/posts_main.go.txt",
+                  "benchmark/compare/fixture/posts_test.go.txt", "benchmark/compare/postgres/contract/check/run.py")
+        for path in inputs:
+            self.write(path, "original\n")
+        self.git("add", "benchmark/compare")
+        base = self.git("write-tree")
+        for path in inputs:
+            with self.subTest(path=path):
+                for contents in ("modified\n", None):
+                    if contents is None:
+                        (self.root / path).unlink()
+                    else:
+                        self.write(path, contents)
+                    for mode in ((), ("--independent",)):
+                        plan = self.check(*mode, "--base", base, "--plan")
+                        self.assertIn("stage_release.py --worktree", plan)
+                        self.assertIn("/benchmark/contract/check/run.py --prepare-only", plan)
+                        self.assertIn("go test -mod=readonly -c -o .tmp/posts-fixture/contract.test ./.tmp/posts-fixture/generated", plan)
+                        self.assertNotIn("go run -mod=readonly ./cmd/generate", plan)
+                        self.assertNotIn("go test -mod=readonly -vet=off ./...", plan)
+                        self.assertNotIn("lint.sh", plan)
+                    self.write(path, "original\n")
+
+    def test_gqlgen_schema_checks_its_independent_module(self):
+        directory = "benchmark/compare/postgres/gqlgen-pg"
+        schema = f"{directory}/schema.graphqls"
+        self.write(f"{directory}/go.mod", "module example.org/gqlgen\n\ngo 1.23\n")
+        self.write(f"{directory}/schema.go", 'package gqlgen\n\nimport _ "embed"\n\n'
+                   '//go:embed schema.graphqls\nvar schema string\n')
+        self.write(f"{directory}/schema_test.go", 'package gqlgen\n\nimport "testing"\n\n'
+                   'func TestSchema(t *testing.T) { if schema != "updated\\n" { t.Fatal(schema) } }\n')
+        script = Path("benchmark/compare/stage_release.py")
+        shutil.copy(SCRIPTS.parent / script, self.root / script)
+        self.write(schema, "original\n")
+        self.git("add", "benchmark/compare")
+        base = self.git("write-tree")
+        self.git("update-ref", "HEAD", self.git("commit-tree", base, "-p", "HEAD", "-m", "schema fixture"))
+        self.write(schema, "updated\n")
+        plan = self.check("--base", base, "--plan")
+        self.assertIn("/benchmark/gqlgen-pg] GOWORK=off go test -mod=readonly", plan)
+        self.assertNotIn("lint.sh", plan)
+        self.check("--base", base)
+        self.git("add", schema)
+        (self.root / schema).unlink()
+        self.check("--staged")
+        self.assertIn("no matching files found", self.check("--independent", "--base", base, fail=True))
+
+    def test_independent_check_detects_missing_s3_dependency_outside_workspace(self):
+        prefix = "github.com/light-speak/luxo/pkg/lux/"
+        self.write("pkg/lux/nats/go.mod", f"module {prefix}nats\n\ngo 1.23\n")
+        self.write("pkg/lux/nats/event/event.go", "package event\n")
+        self.write("pkg/lux/storage/s3/go.mod", f"module {prefix}storage/s3\n\ngo 1.23\n")
+        self.write("pkg/lux/storage/s3/s3.go", "package s3\n")
+        self.git("add", "pkg/lux")
+        base = self.git("write-tree")
+        self.write("pkg/lux/storage/s3/s3_test.go", f'package s3\n\nimport _ "{prefix}nats/event"\n')
+        subprocess.run(["go", "work", "init", ".", "./pkg/lux/nats", "./pkg/lux/storage/s3"],
+                       cwd=self.root, env=self.env, check=True)
+        self.env["GOWORK"] = str(self.root / "go.work")
+        subprocess.run(["go", "vet", "./pkg/lux/storage/s3/..."], cwd=self.root, env=self.env, check=True)
+        output = self.check("--independent", "--base", base, fail=True)
+        self.assertIn("[pkg/lux/storage/s3] GOWORK=off go list -test -deps", output)
+        self.assertIn(prefix + "nats", output)
+        self.assertIn("replaced but not required", output)
+        self.assertNotIn("[pkg/lux/nats]", output)
+        self.assertNotIn("go vet", output)
+
+    def test_independent_check_uses_the_whole_push_difference(self):
+        directory = "benchmark/compare/postgres/gqlgen-pg"
+        schema = f"{directory}/schema.graphqls"
+        self.write(f"{directory}/go.mod", "module example.org/gqlgen\n\ngo 1.23\n")
+        self.write(schema, "original\n")
+        self.git("add", directory)
+        self.git("update-ref", "HEAD", self.git("commit-tree", self.git("write-tree"), "-p", "HEAD", "-m", "initial schema"))
+        push_base = self.git("rev-parse", "HEAD")
+        for path, contents in ((schema, "changed\n"), ("README.md", "updated\n")):
+            self.write(path, contents)
+            self.git("add", path)
+            self.git("update-ref", "HEAD", self.git("commit-tree", self.git("write-tree"), "-p", "HEAD", "-m", "push change"))
+        output = self.check("--independent", "--base", push_base, "--plan")
+        self.assertIn("/benchmark/gqlgen-pg] GOWORK=off go test -mod=readonly", output)
+        self.assertNotIn("lint.sh", output)
+        self.assertNotIn("./scripts", output)
+        unrelated = self.check("--independent", "--base", "HEAD^", "--plan")
+        self.assertNotIn("go test", unrelated)
+        self.assertNotIn("go list", unrelated)
+
+    def independent_fixture(self):
+        adapters = ("cmd/luxo", "pkg/lux/pg", "pkg/lux/nats", "pkg/lux/cache/redis", "pkg/lux/storage/s3")
+        comparisons = ("benchmark/compare", "benchmark/compare/microservices/kitex", "benchmark/compare/microservices/kratos",
+                       "benchmark/compare/postgres/contract", "benchmark/compare/postgres/ent-gin",
+                       "benchmark/compare/postgres/gin-gorm", "benchmark/compare/postgres/gqlgen-pg")
+        for module in adapters[1:] + comparisons:
+            self.write(f"{module}/go.mod", f"module example.org/{module}\n\ngo 1.23\n")
+        self.write("tests/go-consumer/go.mod", "module example.org/consumer\n\ngo 1.23\n")
+        self.write("benchmark/compare/driver.go", "package load\n")
+        self.write("benchmark/compare/postgres/contract/row.go",
+                   "// Code generated by fixture. DO NOT EDIT.\npackage contract\n")
+        self.git("add", ".")
+        return adapters, comparisons
+
+    def test_independent_check_covers_declared_modules_when_base_is_unavailable(self):
+        adapters, comparisons = self.independent_fixture()
+        for base_args in (("--base", ""), ("--base", "0" * 40), ("--base", "f" * 40)):
+            with self.subTest(base=base_args):
+                output = self.check("--independent", *base_args, "--plan")
+                for module in adapters:
+                    self.assertIn(f"[{module}] GOWORK=off go list -test -deps", output)
+                for module in comparisons:
+                    directory = module.replace("/compare/postgres/", "/")
+                    self.assertIn(f"/{directory}] GOWORK=off go test -mod=readonly", output)
+                self.assertNotIn("changed paths", output)
+                self.assertNotIn("lint.sh", output)
+                self.assertNotIn("go-consumer", output)
+                self.assertIn("check-go.sh format ./benchmark/compare/driver.go ./benchmark/compare/postgres/contract/row.go", output)
+                self.assertIn("check-go.sh complexity ./benchmark/compare/driver.go\n", output)
+
+    def test_unavailable_base_rejects_missing_declared_manifest(self):
+        self.independent_fixture()
+        for module in ("benchmark/compare/microservices/kitex", "pkg/lux/cache/redis"):
+            with self.subTest(module=module):
+                manifest = f"{module}/go.mod"
+                self.git("rm", "-q", "-f", manifest)
+                output = self.check("--independent", "--base", "0" * 40, "--plan", fail=True)
+                self.assertIn(manifest, output)
+                self.write(manifest, f"module example.org/{module}\n\ngo 1.23\n")
+                self.git("add", manifest)
+
+    def test_independent_without_base_uses_local_diff(self):
+        self.assertIn("No changes to check.", self.check("--independent", "--plan"))
+        self.assertIn("No changes to check.", self.check("--independent", "--base", self.base, "--plan"))
+        self.write("README.md", "updated\n")
+        output = self.check("--independent", "--plan")
+        self.assertNotIn("go list", output)
+        self.assertNotIn("go test", output)
+        self.write("cmd/luxo/candidate.go", "package main\n")
+        output = self.check("--independent", "--plan")
+        self.assertIn("[cmd/luxo] GOWORK=off go list -test -deps", output)
+        self.assertNotIn("go test", output)
+
+    def test_independent_falls_back_when_push_base_is_shallow(self):
+        self.independent_fixture()
+        self.write("cmd/luxo/main.go", "package main\n")
+        self.git("add", "cmd/luxo/main.go")
+        head = self.git("commit-tree", self.git("write-tree"), "-p", "HEAD", "-m", "new CLI")
+        previous = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "HEAD", head)
+        shallow = self.root / ".tmp/clone"
+        subprocess.run(["git", "clone", "-q", "--depth=1", self.root.as_uri(), shallow],
+                       cwd=self.root, env=self.env, check=True)
+        result = subprocess.run(["./scripts/check", "--independent", "--base", previous, "--plan"],
+                                cwd=shallow, env=self.env, check=True, capture_output=True, text=True)
+        self.assertIn("Independent module baseline unavailable", result.stdout)
+        self.assertIn("[cmd/luxo] GOWORK=off go list -test -deps", result.stdout)
+        self.assertIn("/benchmark/compare] GOWORK=off go test -mod=readonly", result.stdout)
+        self.assertNotIn("go test -vet=off", result.stdout)
+        self.assertIn("check-go.sh complexity ./benchmark/compare/driver.go", result.stdout)
+
+    def comparison_core_roots(self):
+        roots = ("pkg/codegen", "pkg/lexer", "pkg/lockfile", "pkg/parser", "pkg/lux/api",
+                 "pkg/lux/h2transport", "pkg/lux/pg", "pkg/lux/queue", "pkg/lux/rpc")
+        for root in roots:
+            self.write(f"{root}/source.go", f"package {Path(root).name}\n")
+        return roots
+
+    def test_independent_comparison_tracks_core_and_pg_production_imports(self):
+        compare = "benchmark/compare"
+        pg = "pkg/lux/pg"
+        self.write(f"{compare}/go.mod", "module example.org/compare\n\ngo 1.23\n")
+        self.write(f"{pg}/go.mod", "module example.org/check/pkg/lux/pg\n\ngo 1.23\n")
+        redis = "pkg/lux/cache/redis"
+        self.write(f"{redis}/go.mod", "module example.org/check/pkg/lux/cache/redis\n\ngo 1.23\n")
+        self.write(f"{redis}/source.go", "package redis\n")
+        self.comparison_core_roots()
+        self.write("internal/compareleaf/source.go", "package compareleaf\n")
+        self.write("pkg/codegen/source.go", 'package codegen\n\nimport _ "example.org/check/internal/compareleaf"\n')
+        self.write(f"{compare}/microservices/kitex/go.mod", "module example.org/kitex\n\ngo 1.23\n")
+        self.git("add", compare, pg, "pkg", "internal")
+        base = self.git("write-tree")
+        selected = "/benchmark/compare] GOWORK=off go vet -mod=readonly"
+        for change, expected in (
+            ("internal/compareleaf/source.go", True),
+            ("pkg/codegen/new_file.go", True),
+            (f"{pg}/source.go", True),
+            ("pkg/codegen/source_test.go", False),
+            ("pkg/c/c.go", False),
+            ("cmd/luxo/candidate.go", False),
+            (f"{redis}/source.go", False),
+            ("pkg/codegen/testdata/source.go", False),
+        ):
+            with self.subTest(change=change):
+                original = (self.root / change).read_text() if (self.root / change).is_file() else None
+                self.write(change, (original or "package fixture\n") + "\n")
+                output = self.check("--independent", "--base", base, "--plan")
+                self.assertEqual(selected in output, expected, output)
+                self.assertNotIn("kitex]", output)
+                if original is None:
+                    (self.root / change).unlink()
+                else:
+                    self.write(change, original)
+
+    def test_independent_comparison_checks_removed_sources_and_unavailable_graph(self):
+        compare = "benchmark/compare"
+        self.write(f"{compare}/go.mod", "module example.org/compare\n\ngo 1.23\n")
+        self.comparison_core_roots()
+        self.write("pkg/codegen/removed.go", "package codegen\n")
+        self.git("add", compare, "pkg")
+        base = self.git("write-tree")
+        (self.root / "pkg/codegen/removed.go").unlink()
+        static = self.check("--static", "--base", base, "--plan")
+        self.assertNotIn("stage_release.py", static)
+        self.assertNotIn("./cmd/generate", static)
+        self.assertIn("benchmark/compare] GOWORK=off go vet", self.check("--independent", "--base", base, "--plan"))
+        self.write("pkg/codegen/removed.go", "package codegen\n")
+        self.write("pkg/lux/rpc/source.go", 'package rpc\n\nimport _ "example.org/missing/package"\n')
+        output = self.check("--independent", "--base", base, "--plan")
+        self.assertIn("Comparison Go dependency graph unavailable", output)
+        self.assertIn("benchmark/compare] GOWORK=off go vet", output)
+
+    def test_independent_comparison_verifies_the_generated_dependency_graph(self):
+        compare = "benchmark/compare"
+        roots = self.comparison_core_roots()
+        self.write(f"{compare}/go.mod", "module example.org/compare\n\ngo 1.23\n\n"
+                   "require example.org/check v0.0.0\nreplace example.org/check => ../../luxo\n")
+        self.write(f"{compare}/cmd/generate/main.go", "package main\n\nfunc main() {}\n")
+        self.write(f"{compare}/fixture/echo.luxo", "fixture\n")
+        staging = Path(compare) / "stage_release.py"
+        shutil.copy(SCRIPTS.parent / staging, self.root / staging)
+        consumer = f"{compare}/consumer.go"
+        def consumer_source(packages):
+            imports = "".join(f'\t_ "example.org/check/{root}"\n' for root in sorted(packages))
+            return "package compare\n\nimport (\n" + imports + ")\n"
+
+        self.write(consumer, consumer_source(roots))
+        self.git("add", compare, "pkg")
+        base = self.git("write-tree")
+        self.write(consumer, consumer_source((*roots, "pkg/c")))
+        self.assertIn("Different core package dependencies in the generated comparison: pkg/c",
+                      self.check("--independent", "--base", base, fail=True))
+        self.write(consumer, "// Comparison fixture.\n" + consumer_source(roots))
+        self.assertIn("benchmark/compare] GOWORK=off go test", self.check("--independent", "--base", base))
+
+    def test_comparison_checks_changed_dependencies_and_ignores_unrelated_ones(self):
+        directory = "benchmark/compare"
+        for suffix in ("", "/microservices/kitex", "/microservices/kratos",
+                       "/postgres/contract", "/postgres/gqlgen-pg", "/postgres/gin-gorm", "/postgres/ent-gin"):
+            self.write(f"{directory}{suffix}/go.mod", "module fixture.test\n\ngo 1.23\n")
+        for suffix, affected, unaffected in (
+            ("fixture/list/rows.luxo", ("compare",), ("gqlgen-pg", "kitex")),
+            ("internal/load/request.go", ("compare", "kitex", "kratos"), ("gqlgen-pg",)),
+            ("internal/load/request_test.go", ("compare",), ("kitex", "kratos")),
+            ("postgres/contract/selection.go", ("compare", "contract", "gqlgen-pg", "ent-gin", "gin-gorm"), ("kitex",)),
+            ("postgres/contract/selection_test.go", ("contract",), ("compare", "gqlgen-pg")),
+            ("postgres/contract/check/network.go", ("contract", "gqlgen-pg", "ent-gin", "gin-gorm"), ("compare", "kitex")),
+            ("postgres/gqlgen-pg/schema.graphqls", ("gqlgen-pg",), ("compare", "contract")),
+        ):
+            with self.subTest(suffix=suffix):
+                self.git("add", directory)
+                base = self.git("write-tree")
+                self.write(f"{directory}/{suffix}", "updated\n")
+                for mode in ((), ("--independent",)):
+                    plan = self.check(*mode, "--base", base, "--plan")
+                    for module in affected:
+                        self.assertEqual(plan.count(f"/{module}] GOWORK=off go test -mod=readonly"), 1, plan)
+                    for module in unaffected:
+                        self.assertNotIn(f"/{module}] GOWORK=off go test -mod=readonly", plan)
+                    self.assertNotIn("lint.sh", plan)
+
+    def test_independent_checks_both_sides_of_a_comparison_rename(self):
+        source = "benchmark/compare/postgres/gqlgen-pg/schema.graphqls"
+        destination = "benchmark/compare/fixture/echo.luxo"
+        self.write("benchmark/compare/go.mod", "module fixture.test/bench\n\ngo 1.23\n")
+        self.write("benchmark/compare/postgres/gqlgen-pg/go.mod", "module fixture.test/graphql\n\ngo 1.23\n")
+        self.write(source, "schema")
+        (self.root / destination).parent.mkdir(parents=True)
+        self.git("add", "benchmark/compare")
+        base = self.git("write-tree")
+        self.git("mv", source, destination)
+        output = self.check("--independent", "--base", base, "--plan")
+        for module in ("compare", "gqlgen-pg"):
+            self.assertEqual(output.count(f"/{module}] GOWORK=off go test -mod=readonly"), 1, output)
+        (self.root / "benchmark/compare/postgres/gqlgen-pg/go.mod").unlink()
+        self.assertIn("cannot locate the changed benchmark module",
+                      self.check("--independent", "--base", base, "--plan", fail=True))
+
+    def test_independent_detects_undeclared_comparison_dependency(self):
+        compare = "benchmark/compare"
+        kitex = f"{compare}/microservices/kitex"
+        self.write(f"{compare}/go.mod", "module example.org/compare\n\ngo 1.23\n")
+        self.write(f"{kitex}/go.mod", "module example.org/compare/microservices/kitex\n\ngo 1.23\n\n"
+                   "require example.org/compare v0.0.0\nreplace example.org/compare => ../..\n")
+        self.write(f"{compare}/internal/load/source.go", "package load\n")
+        self.write(f"{compare}/internal/extra/source.go", "package extra\n")
+        staging = Path(compare) / "stage_release.py"
+        shutil.copy(SCRIPTS.parent / staging, self.root / staging)
+        consumer = f"{kitex}/consumer.go"
+        self.write(consumer, "package kitex\n")
+        self.git("add", compare)
+        base = self.git("write-tree")
+        self.write(consumer, 'package kitex\n\nimport _ "example.org/compare/internal/load"\n')
+        self.assertIn("/kitex] GOWORK=off go test -mod=readonly", self.check("--independent", "--base", base))
+        self.write(consumer, 'package kitex\n\nimport _ "example.org/compare/internal/extra"\n')
+        self.assertIn("Undeclared comparison Go dependencies for " + kitex + ": " + compare + "/internal/extra",
+                      self.check("--independent", "--base", base, fail=True))
+
+    def test_independent_formats_and_compiles_generated_comparison_source(self):
+        directory = "benchmark/compare/postgres/gqlgen-pg"
+        self.write(f"{directory}/go.mod", "module fixture.test/graphql\n\ngo 1.23\n")
+        self.git("add", directory)
+        base = self.git("write-tree")
+        self.write(f"{directory}/generated.go", "// Code generated by gqlgen, DO NOT EDIT.\n\npackage gqlgen\n")
+        self.write(f"{directory}/helper.go", "package gqlgen\n")
+        output = self.check("--independent", "--base", base, "--plan")
+        self.assertIn(f"check-go.sh format ./{directory}/generated.go ./{directory}/helper.go", output)
+        self.assertIn(f"check-go.sh complexity ./{directory}/helper.go", output)
+        self.assertIn("/gqlgen-pg] GOWORK=off go vet -mod=readonly", output)
+        self.assertIn("/gqlgen-pg] GOWORK=off go test -mod=readonly", output)
+
+    def test_independent_checks_redis_when_its_embedded_script_changes(self):
+        directory = "pkg/lux/cache/redis"
+        embedded = f"{directory}/rate_limit.lua"
+        self.write(f"{directory}/go.mod", "module fixture.test/redis\n\ngo 1.23\n")
+        self.write(f"{directory}/rate_limit.go", 'package redis\n\nimport _ "embed"\n\n'
+                   '//go:embed rate_limit.lua\nvar script string\n')
+        self.write(embedded, "return 1\n")
+        self.write("pkg/codegen/stub.go", "package codegen\n")
+        self.write("tests/sdk-interop/stub.go", "package interop\n")
+        self.git("add", directory, "pkg/codegen", "tests/sdk-interop")
+        base = self.git("write-tree")
+        self.write(embedded, "return 2\n")
+        output = self.check("--base", base, "--plan")
+        self.assertIn(f"./{directory}", output)
+        self.assertNotIn("lint.sh", output)
+        self.assertIn(f"[{directory}] GOWORK=off go list -test -deps",
+                      self.check("--independent", "--base", base, "--plan"))
+        (self.root / embedded).unlink()
+        self.assertIn("no matching files found", self.check("--independent", "--base", base, fail=True))
+
+    def test_independent_checks_cli_when_the_pg_manifest_changes(self):
+        pg = "pkg/lux/pg"
+        self.write(f"{pg}/go.mod", "module fixture.test/pg\n\ngo 1.23\n")
+        self.git("add", pg)
+        base = self.git("write-tree")
+        self.write(f"{pg}/go.mod", "module fixture.test/pg\n\ngo 1.24\n")
+        output = self.check("--independent", "--base", base, "--plan")
+        self.assertIn(f"[{pg}] GOWORK=off go list -test -deps", output)
+        self.assertIn("[cmd/luxo] GOWORK=off go list -test -deps", output)
+        (self.root / f"{pg}/go.mod").unlink()
+        self.assertIn(f"missing Go module manifest: {pg}/go.mod",
+                      self.check("--independent", "--base", base, "--plan", fail=True))
+
     def test_microservice_only_change_does_not_build_unrelated_fixtures(self):
         self.write("benchmark/compare/microservices/kitex/go.mod", "module test.org/kitex\n")
         plan = self.check("--plan")

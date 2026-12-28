@@ -483,7 +483,7 @@ func TestCIExecutesSharedInteropFixtureSuiteOnce(t *testing.T) {
 	for _, stepName := range []string{"Vet", "Build"} {
 		found := false
 		for _, step := range workflow.Jobs["lint"].Steps {
-			if step.Name == stepName && step.If == "" && !step.ContinueOnError &&
+			if step.Name == stepName && step.If == coreLintGuard && !step.ContinueOnError &&
 				strings.HasSuffix(step.Run, " ./tests/sdk-interop/...") {
 				found = true
 			}
@@ -498,7 +498,7 @@ func TestCIIndependentModulesHaveOneVetStep(t *testing.T) {
 	workflow := readQualityWorkflow(t)
 	var checked []string
 	for _, step := range workflow.Jobs["lint"].Steps {
-		if step.Name == "Vet" && step.If == "" && !step.ContinueOnError {
+		if step.Name == "Vet" && step.If == coreLintGuard && !step.ContinueOnError {
 			checked = strings.Fields(step.Run)
 		}
 	}
@@ -832,11 +832,11 @@ func TestLocalChangeChecks(t *testing.T) {
 
 func TestCIGoCommandsIncludeInternalPackages(t *testing.T) {
 	workflow := readQualityWorkflow(t)
-	for _, test := range []struct{ job, step, command string }{
-		{"go-coverage", "Run tests with coverage", "go list ./pkg/... ./cmd/... ./scripts/... ./internal/..."},
-		{"lint", "Check Go module layout", "./scripts/check --module-layout"},
-		{"lint", "Vet", "go vet ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/..."},
-		{"lint", "Build", "go build ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/..."},
+	for _, test := range []struct{ job, step, command, condition string }{
+		{"go-coverage", "Run tests with coverage", "go list ./pkg/... ./cmd/... ./scripts/... ./internal/...", ""},
+		{"lint", "Check independent Go modules", "./scripts/check --independent", ""},
+		{"lint", "Vet", "go vet ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/...", coreLintGuard},
+		{"lint", "Build", "go build ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/...", coreLintGuard},
 	} {
 		t.Run(test.step, func(t *testing.T) {
 			found := 0
@@ -845,7 +845,7 @@ func TestCIGoCommandsIncludeInternalPackages(t *testing.T) {
 					continue
 				}
 				found++
-				if !strings.Contains(step.Run, test.command) || step.If != "" || step.ContinueOnError {
+				if !strings.Contains(step.Run, test.command) || step.If != test.condition || step.ContinueOnError {
 					t.Errorf("CI must enforce internal package checks: %s", step.Run)
 				}
 			}

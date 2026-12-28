@@ -86,14 +86,14 @@ jobs:
                result=$(git diff --raw --no-abbrev --no-renames --no-ext-diff --ignore-submodules=none -z \
                  "$EVENT_BASE_SHA" "$TESTED_SHA" -- | bash -c "$classifier"); then
               case "$result" in
-                docs-only|benchmark-only|react-only|typescript-only|dart-only|kotlin-only|go-interop) kind="$result" ;;
+                docs-only|benchmark-only|comparison-only|react-only|typescript-only|dart-only|kotlin-only|go-interop) kind="$result" ;;
               esac
             fi
             proof_type=coverage
             case "$kind" in
               react-only|typescript-only|dart-only|kotlin-only) proof_type=sdk ;;
             esac
-            if [[ "$EVENT_NAME" == push && -n "${CI_READ_TOKEN:-}" ]] &&
+            if [[ "$EVENT_NAME" == push && "$kind" != comparison-only && -n "${CI_READ_TOKEN:-}" ]] &&
                git diff-index --cached --quiet "$EVENT_BASE_SHA" -- .github scripts/verified_merge.py scripts/classify-ci-scope.sh &&
                tree=$(git rev-parse 'HEAD^{tree}') &&
                proof=$(CI_TEST_SCOPE="$kind" python3 -I scripts/verified_merge.py "$tree") &&
@@ -112,6 +112,7 @@ jobs:
             kotlin-only) skip="go lint performance ts dart" ;;
             docs-only|verified-merge|verified-sdk) skip="go lint performance ts dart kotlin" ;;
             benchmark-only) skip="go ts dart kotlin" ;;
+            comparison-only) skip="go performance ts dart kotlin" ;;
           esac
           {
             printf 'kind=%s\n' "$kind"
@@ -480,6 +481,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
           persist-credentials: false
 
       - uses: actions/setup-go@v7
@@ -487,25 +490,34 @@ jobs:
           go-version-file: go.mod
 
       - name: Configure local module graph
+        if: &lint_core ${{ needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.kind != 'comparison-only' }}
         uses: ./.github/actions/setup-modules
 
-      - name: Check Go module layout
-        run: ./scripts/check --module-layout
-
       - name: Vet
+        if: *lint_core
         run: go vet ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/... ./tests/sdk-interop/...
 
 
       - name: Gofmt check
+        if: *lint_core
         run: sh scripts/check-go.sh format pkg/ cmd/ scripts/ internal/
 
-      - name: Gocyclo check
+      - name: Install Go complexity checker
         run: |
           go install github.com/fzipp/gocyclo/cmd/gocyclo@v0.6.0
           go version -m "$(command -v gocyclo)"
-          sh scripts/check-go.sh complexity pkg/ cmd/ scripts/ internal/
+
+      - name: Gocyclo check
+        if: *lint_core
+        run: sh scripts/check-go.sh complexity pkg/ cmd/ scripts/ internal/
+
+      - name: Check independent Go modules
+        env:
+          EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: ./scripts/check --independent --base "$EVENT_BASE_SHA"
 
       - name: Build
+        if: *lint_core
         run: go build ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/... ./tests/sdk-interop/...
 
   race:

@@ -1107,13 +1107,16 @@ Go 生成器与生成项目一起升级：数据库查询入口采用 `DB.QueryR
 | `./scripts/check --plan` | 先看选了哪些包、原因和准备执行的命令 |
 | `./scripts/check --run '^TestTransactionResultTypes$'` | 调试受影响包中的指定 Go 用例。没有匹配或全部跳过会失败 |
 | `./scripts/check --base "$(git merge-base origin/main HEAD)"` | 检查整个分支，包含已提交的改动 |
+| `./scripts/check --independent --plan` | 预览 CLI、适配器和 Go 横评模块的独立检查。去掉 `--plan` 即可执行 |
 | `./scripts/check --all` | 完整检查 Go 并验证受影响的 SDK |
 
 只改 Go 测试时选本包。改生产代码会追踪反向依赖、测试导入以及已知的生成代码使用方。无法确定范围时扩大到完整 Go 检查。检查器保留构建标签和并行设置，忽略继承的 Go 用例过滤和源码替换参数。
 
 Go 遍历包时会跳过嵌套的 `go.mod`。新增模块时要登记本地和 CI 检查，运行 `./scripts/check --module-layout` 核对暂存区的模块清单。改动 CLI 或 Go 适配器时，默认检查和提交钩子还会用依赖文件的临时副本，在 `go.work` 之外解析该模块的依赖，发现漏写的声明，不改原文件。
 
-改动横评的 Go 代码或回显样例时，只在临时工作区检查受影响的模块，不启动性能横评。改动 `tests/kotlin-consumer/` 时，通过临时回环端口提供仓库中的 Schema，用离线 Gradle 生成并编译这个消费者。
+受影响的 Go 横评模块在临时工作区运行 vet 和测试。性能横评单独执行。修改共用的准备脚本会检查所有横评模块。只修改 PostgreSQL 横评模型、模板或对应的准备脚本时，仅重新生成和编译样例，无需启动数据库。CI 用 `--base` 检查整次推送或 PR 的改动。浅克隆缺少基准提交时，`--independent` 检查 CLI 及所有已登记的适配器和 Go 横评模块。
+
+改动 `tests/kotlin-consumer/` 时，通过临时回环端口提供仓库中的 Schema，用离线 Gradle 生成并编译这个消费者。
 
 精确指定 `^TestTransactionResultTypes$` 这样的名称时，只在受影响且当前生效的测试文件含该名称的包里执行 vet 和测试。更宽的匹配模式保留全部受影响包。至少有一个实际用例通过，且所属测试组没有跳过，才算通过。提交前用不带参数的命令检查整批改动。
 

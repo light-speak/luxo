@@ -1221,13 +1221,16 @@ From the core checkout, run `./scripts/check` with Python 3.9+, the project Go t
 | `./scripts/check --plan` | Inspect package reasons and commands before running them. |
 | `./scripts/check --run '^TestTransactionResultTypes$'` | Iterate on a matching Go test in affected packages. An empty or entirely skipped selection fails. |
 | `./scripts/check --base "$(git merge-base origin/main HEAD)"` | Include changes already committed on the branch. |
+| `./scripts/check --independent --plan` | Preview the standalone CLI, adapter and Go comparison checks. Drop `--plan` to run them. |
 | `./scripts/check --all` | Run full Go checks plus affected SDK checks. |
 
 A change to a Go test selects its package. Production changes also select reverse dependencies, test imports and known consumers of generated code. Unrecognized paths expand to full Go checks. The checker keeps build tags and parallelism and ignores inherited Go test filters and source overlays.
 
 Go stops at nested `go.mod` files. When adding a module, register its local and CI checks. Run `./scripts/check --module-layout` to verify the staged list. For changes to the CLI or a Go adapter, the default check and commit hook also resolve that module's dependencies outside `go.work` using temporary copies of its manifests. This catches missing requirements without editing your files.
 
-Changes to Go comparison code or its echo fixture run the affected modules in a temporary workspace without launching a benchmark campaign. Edits under `tests/kotlin-consumer/` run offline Gradle generation and compilation with the checked-in Schema served on a temporary loopback port.
+Comparison checks stage the affected Go modules, run vet and tests, and leave performance measurements to a separate run. An edit to the shared staging script checks every comparison module. Changes confined to the PostgreSQL comparison model, templates or preparation script only regenerate and compile the fixture, without starting a database. CI passes `--base` to check the whole push or pull request. If the base is unavailable in a shallow checkout, `--independent` checks the CLI and every declared adapter and Go comparison module.
+
+Edits under `tests/kotlin-consumer/` run offline Gradle generation and compilation with the checked-in Schema served on a temporary loopback port.
 
 For an exact name such as `^TestTransactionResultTypes$`, the checker narrows vet and test to affected packages whose active test files contain that name. A wider pattern keeps all affected packages. A focused run needs a passing test with no skipped parent. Use the plain command to check the entire change before submitting.
 

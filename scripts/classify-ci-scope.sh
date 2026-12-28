@@ -12,6 +12,8 @@ tool_source='^scripts/bench(gate|plan|run|scope)/[A-Za-z0-9_-]+\.go$'
 layout_source='^internal/benchlayout/(layout|layout_test|profile)\.go$'
 doc_source='^(README(_CN)?\.md|docs/(reference(\.zh)?|benchmarks)\.md|docs/benchmarks/[A-Za-z0-9_-]+\.md|benchmark/compare/README\.md)$'
 source_name='([A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*'
+comparison_go="^benchmark/compare/(cmd|internal|microservices/(benchdriver|kitex|kratos|native)|postgres/(contract|ent-gin|gin-gorm|gqlgen-pg))/$source_name\\.go$"
+comparison_asset='^benchmark/compare/(stage_release\.py|fixture/(echo\.luxo|list/rows\.luxo|posts\.luxo|posts_(main|test)\.go\.txt)|postgres/(contract/check/run\.py|gqlgen-pg/schema\.graphqls))$'
 typescript="^packages/(client|react|vite-plugin)/src/$source_name\\.tsx?$"
 dart="^packages/dart/(bin|lib|test)/$source_name\\.dart$"
 kotlin="^packages/kotlin/(gradle-plugin/)?src/$source_name\\.kt$"
@@ -47,6 +49,11 @@ while IFS= read -r -d '' header; do
       *) interop_allowed=false ;;
     esac
     continue
+  elif [[ "$changed_path" =~ $comparison_go || "$changed_path" =~ $comparison_asset ]]; then
+    case "$changed_path" in
+      benchmark/compare/internal/generated/*) full_scope ;;
+    esac
+    file_scope=comparison-only
   elif [[ "$changed_path" =~ $typescript ]]; then
     # React tests consume the client and generator. Neither imports React.
     if [[ "$changed_path" == packages/react/* && "$scope" != typescript-only ]]; then
