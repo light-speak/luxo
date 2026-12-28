@@ -93,6 +93,8 @@ func TestCIScopeRequiresOrdinaryFilesWithKnownConsumers(t *testing.T) {
 		{"Go and release", modified("pkg/lux/example.go") + modified("VERSION"), "full"},
 		{"Go and Kotlin fixture", modified("pkg/lux/example.go") + modified("tests/sdk-interop/kotlin/build.gradle.kts"), "full"},
 		{"Go and interop", modified("pkg/lux/example.go") + modified("tests/sdk-interop/main.go"), "full"},
+		{"interop subpackage", modified("tests/sdk-interop/ws-codable/main.go"), "full"},
+		{"SDK with interop subpackage", modified("packages/react/src/use-query.ts") + modified("tests/sdk-interop/ws-codable/main_test.go"), "full"},
 		{"Go and workflow", modified("pkg/lux/example.go") + modified(".github/workflows/test.yml"), "full"},
 		{"Go and ambiguous path", modified("pkg/lux/example.go") + modified("pkg/src/../change.go"), "full"},
 		{"Go and truncated record", modified("pkg/lux/example.go") + "missing", "full"},

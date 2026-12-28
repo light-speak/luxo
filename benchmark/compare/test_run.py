@@ -25,6 +25,18 @@ class SourceRevisionTest(unittest.TestCase):
             self.assertEqual(stage_release.harness_source(compare, work, "a"*40), compare)
             checkout.assert_not_called()
 
+    def test_worktree_staging_uses_live_source_and_the_release_layout(self):
+        source = Path(__file__).resolve().parents[2]
+        with TemporaryDirectory() as tmp:
+            destination = Path(tmp) / "checks"
+            compare = stage_release.stage_worktree(source / "benchmark/compare", destination)
+            self.assertEqual((destination / "luxo").resolve(), source)
+            self.assertTrue((compare / "cmd/generate/main.go").is_file())
+            self.assertTrue((compare.parent / "contract/go.mod").is_file())
+            self.assertTrue((compare / "microservices/kitex/go.mod").is_file())
+            with self.assertRaises(FileExistsError):
+                stage_release.stage_worktree(source / "benchmark/compare", destination)
+
 
 class NativeRPCWorkloadTest(unittest.TestCase):
     def test_native_pairs_use_stock_clients_and_no_tls(self):

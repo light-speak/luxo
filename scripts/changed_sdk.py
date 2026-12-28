@@ -48,7 +48,7 @@ def dart_web_changed(paths):
     )
 
 
-def sdk_checks(changed: list[str]) -> list[tuple[str, list[str]]]:
+def sdk_checks(changed: list[str], *, go_interop=False, go_editor=False) -> list[tuple[str, list[str]]]:
     paths = set(changed) - SDK_RELEASE_FILES
 
     def under(directory: str) -> bool:
@@ -56,9 +56,9 @@ def sdk_checks(changed: list[str]) -> list[tuple[str, list[str]]]:
 
     node_config = bool(paths & NODE_CONFIG)
     protocol = bool(paths & PROTOCOL_CORPUS)
-    interop = any(path.startswith(INTEROP + "/") and not path.startswith(KOTLIN_INTEROP + "/")
-                  for path in paths)
-    kotlin_interop = under(KOTLIN_INTEROP) or any(path.rpartition("/")[0] == INTEROP for path in paths)
+    interop = go_interop or any(path.startswith(INTEROP + "/") and not path.startswith(KOTLIN_INTEROP + "/")
+                                for path in paths)
+    kotlin_interop = go_interop or under(KOTLIN_INTEROP) or any(path.rpartition("/")[0] == INTEROP for path in paths)
     client_source = node_config or under(CLIENT)
     vite_source = under(VITE)
     client = client_source or protocol
@@ -77,9 +77,12 @@ def sdk_checks(changed: list[str]) -> list[tuple[str, list[str]]]:
         checks.append((VITE, ["pnpm", "test", "src/go-consumer.test.ts"]))
 
     if protocol or under(DART):
+        # Suites compile fixtures and also test deadlines on real sockets.
+        # Leave CPU capacity for those subprocesses and keep Windows serial.
+        jobs = "2" if sys.platform in {"linux", "darwin"} and (os.cpu_count() or 1) >= 4 else "1"
         checks.extend([
             (DART, ["dart", "analyze", "--fatal-infos", "--packages=.dart_tool/package_config.json"]),
-            (DART, [*DART_TEST, "-p", "vm", "-j", "1", "test"]),
+            (DART, [*DART_TEST, "-p", "vm", "-j", jobs, "test"]),
         ])
         if dart_web_changed(paths):
             checks.append((DART, [
@@ -103,7 +106,7 @@ def sdk_checks(changed: list[str]) -> list[tuple[str, list[str]]]:
         gradle = ["gradle", "--offline", "-p", KOTLIN_INTEROP, "build", "--no-daemon", "--warning-mode", "fail"]
         for flags in ([], ["-gateway"], ["-enum-upgrade"], ["-enum-upgrade", "-gateway"]):
             checks.append((".", ["go", "run", "./" + INTEROP, "-run", *flags, "--", *gradle]))
-    if node_config or any(under(path) for path in (VSCODE, "pkg/lsp", "cmd/luxo-lsp")):
+    if node_config or go_editor or any(under(path) for path in (VSCODE, "pkg/lsp", "cmd/luxo-lsp")):
         checks.append((VSCODE, ["npm", "test"]))
     return checks
 

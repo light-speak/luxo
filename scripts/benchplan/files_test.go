@@ -242,6 +242,56 @@ func TestRunScalesShardsWithSampleVolume(t *testing.T) {
 	if total != 4800 {
 		t.Fatalf("planned %d leaf measurements, want 4800", total)
 	}
+	destination = filepath.Join(root, "pr")
+	output.Reset()
+	if err := run([]string{"--pr", packages, root, destination}, &output); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(output.Bytes(), &matrix); err != nil {
+		t.Fatal(err)
+	}
+	if len(matrix.Include) != 15 {
+		t.Fatalf("PR planned %d shards for 4800 leaf measurements, want 15", len(matrix.Include))
+	}
+}
+
+func TestPRShardLimit(t *testing.T) {
+	for _, tt := range []struct{ total, want int }{
+		{0, 1}, {32, 1}, {33, 2}, {256, 8}, {2500, 8}, {2561, 9},
+		{4953, 16}, {5300, 16}, {7681, 17}, {200000, maxShardCount},
+	} {
+		groups := []benchGroup{{Base: tt.total / 2, Head: tt.total - tt.total/2}}
+		if got := workflowShardLimit(groups, true); got != tt.want {
+			t.Errorf("%d measurements: got %d PR shards, want %d", tt.total, got, tt.want)
+		}
+	}
+}
+
+func TestPRKeepsSameProfilesTogether(t *testing.T) {
+	root, packages := inventoryFixture(t)
+	for index, pkg := range []string{"a", "b"} {
+		var inventory strings.Builder
+		for op, n := range []int{6 - index, 4} {
+			for leaf := range n {
+				fmt.Fprintf(&inventory, "Benchmark%d/leaf%d-2 1 12 ns/op 0 B/op 0 allocs/op\n", op, leaf)
+			}
+		}
+		inventory.WriteString("PASS\n")
+		for _, side := range []string{"base", "head"} {
+			writeFixture(t, filepath.Join(root, side, "pkg-"+pkg+".log"), inventory.String())
+		}
+	}
+	out := filepath.Join(root, "pr")
+	if err := run([]string{"--pr", packages, root, out}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	for id, pkg := range []string{"a", "b"} {
+		name := filepath.Join(out, fmt.Sprintf("shard-%02d.tsv", id+1))
+		got, err := os.ReadFile(name)
+		if err != nil || string(got) != "pkg/"+pkg+"\tdefault\t^(Benchmark0|Benchmark1)$\n" {
+			t.Fatalf("batch %s: %s (%v)", name, got, err)
+		}
+	}
 }
 
 func TestCommandExitStatus(t *testing.T) {

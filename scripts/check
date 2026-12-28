@@ -16,6 +16,17 @@ sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = (".", "cmd/luxo", "pkg/lux/pg", "pkg/lux/nats", "pkg/lux/cache/redis", "pkg/lux/storage/s3")
+# These modules have their own fixture or comparison checks outside the core workspace.
+INDEPENDENT_MODULES = {
+    "tests/go-consumer",
+    "benchmark/compare",
+    "benchmark/compare/microservices/kitex",
+    "benchmark/compare/microservices/kratos",
+    "benchmark/compare/postgres/contract",
+    "benchmark/compare/postgres/ent-gin",
+    "benchmark/compare/postgres/gin-gorm",
+    "benchmark/compare/postgres/gqlgen-pg",
+}
 GO_DIRS = ("pkg", "cmd", "internal", "scripts", "tests/sdk-interop")
 EDITOR_EXAMPLE = "editors/vscode/examples/demo.luxo"
 EDITOR_CACHE = "editors/vscode/examples/luxo.cache.json"
@@ -36,6 +47,7 @@ LOCAL_TOOLS = {".github/workflows/test.yml", ".github/workflows/vscode.yml"} | {
     "verified_merge.py", "verified_merge_test.py", "classify-ci-scope.sh",
     "test-codegen-shard.sh", "verify-swift-native.sh",
 )}
+EXACT_TEST = re.compile(r"\^(Test(?:[A-Z0-9_][A-Za-z0-9_]*)?)\$")
 
 
 def git(*args):
@@ -46,17 +58,22 @@ def paths(*args):
     return {os.fsdecode(name) for name in git(*args, "-z").split(b"\0") if name}
 
 
-def changes(args, scratch):
+def check_module_layout(changed, staged):
+    manifests = paths("ls-files", "--cached", ":(glob)**/go.mod")
+    if not staged:
+        manifests.update(path for path in changed if path == "go.mod" or path.endswith("/go.mod"))
+        manifests = {path for path in manifests if Path(path).is_file()}
+    known = INDEPENDENT_MODULES.union(MODULES)
+    unknown = {Path(path).parent.as_posix() for path in manifests} - known
+    if unknown:
+        raise ValueError("Declare local and CI checks for Go modules: " + ", ".join(map(repr, sorted(unknown))))
+
+
+def changes(args):
     diff = ("diff", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", "--name-only")
-    others = paths("ls-files", "--others", "--exclude-standard")
     if args.staged:
-        changed = paths(*diff, "--cached")
-        if changed and (others or paths(*diff)):
-            # A partial commit can have different code, imports and checks on disk.
-            source = scratch / "index"
-            git("checkout-index", "--all", f"--prefix={source}/")
-            os.chdir(source)
-        return changed
+        return paths(*diff, "--cached")
+    others = paths("ls-files", "--others", "--exclude-standard")
     if args.base:
         base = git("rev-parse", "--verify", "--end-of-options", args.base + "^{tree}").decode().strip()
     elif subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD"], stdout=subprocess.DEVNULL).returncode:
@@ -64,6 +81,25 @@ def changes(args, scratch):
     else:
         base = "HEAD"
     return others | paths(*diff, base)
+
+
+def isolate_go_flags():
+    # Keep build settings (tags, parallelism) but own source and test selection.
+    flags = os.environ.get("GOFLAGS")
+    if not flags:
+        if not shutil.which("go"):
+            return
+        flags = subprocess.check_output(["go", "env", "GOFLAGS"], text=True,
+                                        env=dict(os.environ, GOTOOLCHAIN="local"))
+    controls = {"bench", "c", "count", "exec", "fuzz", "list", "modfile", "n",
+                "o", "overlay", "run", "short", "skip", "vet"}
+    kept = []
+    for field in shlex.split(flags, posix=False):
+        name = field.strip("'\"").lstrip("-").partition("=")[0]
+        if name not in controls and not name.startswith("test."):
+            kept.append(field)
+    # An empty environment value would restore the user's go env -w defaults.
+    os.environ["GOFLAGS"] = " ".join(kept) or " "
 
 
 def workspace(scratch):
@@ -90,10 +126,10 @@ def workspace(scratch):
 
 def package_graph(patterns):
     fields = ("ImportPath,Dir,Imports,TestImports,XTestImports,IgnoredGoFiles,"
-              "EmbedFiles,TestEmbedPatterns,XTestEmbedPatterns")
+              "EmbedFiles,TestEmbedPatterns,XTestEmbedPatterns,TestGoFiles,XTestGoFiles")
     raw = subprocess.check_output(["go", "list", "-mod=readonly", "-json=" + fields, *patterns]).decode()
     decoder = json.JSONDecoder()
-    dirs, imports, ignored = {}, {}, set()
+    dirs, imports, test_files, ignored = {}, {}, {}, set()
     fixtures, production = {}, set()
     offset = 0
     while offset < len(raw):
@@ -104,6 +140,7 @@ def package_graph(patterns):
         directory = Path(pkg["Dir"]).relative_to(Path.cwd()).as_posix()
         dirs[pkg["ImportPath"]] = directory
         imports[directory] = (pkg.get("Imports", []), pkg.get("TestImports", []) + pkg.get("XTestImports", []))
+        test_files[directory] = pkg.get("TestGoFiles", []) + pkg.get("XTestGoFiles", [])
         ignored.update(directory + "/" + file for file in pkg.get("IgnoredGoFiles", []))
         # go list without -test reports test patterns. Only literal file names
         # can prove ownership here. Globs and deleted directories fall back.
@@ -111,8 +148,8 @@ def package_graph(patterns):
             if name.startswith("testdata/") and name.endswith(".go"):
                 fixtures.setdefault((Path(directory) / name).as_posix(), set()).add(directory)
         production.update((Path(directory) / file).as_posix() for file in pkg.get("EmbedFiles", []))
-    return {d: tuple([dirs[i] for i in group if i in dirs] for group in edges)
-            for d, edges in imports.items()}, ignored, {k: v for k, v in fixtures.items() if k not in production}
+    graph = {d: tuple([dirs[i] for i in group if i in dirs] for group in edges) for d, edges in imports.items()}
+    return graph, ignored, {k: v for k, v in fixtures.items() if k not in production}, test_files
 
 
 def schedule(args, directory, command, **extra):
@@ -122,22 +159,54 @@ def schedule(args, directory, command, **extra):
         subprocess.run(command, cwd=directory, check=True, env={**os.environ, **extra})
 
 
+def completed_leaf(results):
+    # A skipped group can contain passing children. Conversely, a group with
+    # only skipped children reports a successful parent.
+    passed, parents = set(), set()
+    for key, action in results.items():
+        pkg, name = key
+        while "/" in name:
+            name = name.rsplit("/", 1)[0]
+            parents.add((pkg, name))
+            if results.get((pkg, name)) == "skip":
+                action = "skip"
+        if action == "pass" and results.get((pkg, name)) == "pass":
+            passed.add(key)
+    return bool(passed - parents)
+
+
+def focused_packages(pattern, selected, test_files):
+    exact = EXACT_TEST.fullmatch(pattern)
+    if not exact:
+        return selected
+    # Every declaration contains the name as a word. Go decides whether the
+    # candidate actually declares and runs the test.
+    name = re.compile(rb"\b" + exact[1].encode("ascii") + rb"\b")
+    return {directory: reason for directory, reason in selected.items()
+            if any(name.search((Path(directory) / file).read_bytes()) for file in test_files.get(directory, []))}
+
+
 def focused_tests(args, packages):
-    cmd = ["go", "test", "-json", "-count=1", "-timeout=75m", "-run", args.run, *packages]
+    cmd = ["go", "test", "-vet=off", "-json", "-count=1", "-timeout=75m", "-run", args.run, *packages]
     print("  Focused tests only:", shlex.join(cmd), flush=True)
     if args.plan:
         return
-    passed = False
+    exact = EXACT_TEST.fullmatch(args.run)
+    requested = exact[1] if exact else None
+    results = {}
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True) as process:
         for line in process.stdout:
             event = json.loads(line)
-            if event.get("Test") and "/" not in event["Test"] and event.get("Action") == "pass":
-                passed = True
+            name = event.get("Test")
+            if name and event["Action"] in {"pass", "skip"} and (
+                requested is None or name.partition("/")[0] == requested
+            ):
+                results[event["Package"], name] = event["Action"]
             if event.get("Output"):
                 print(event["Output"], end="")
         if process.wait():
             raise subprocess.CalledProcessError(process.returncode, cmd)
-    if not passed:
+    if not completed_leaf(results):
         raise ValueError("No matching Go tests completed")
 
 
@@ -168,27 +237,30 @@ def full_go_checks(args, graph, files):
     if extra:
         schedule(args, ".", ["go", "vet", *extra])
         if not args.static:
-            schedule(args, ".", ["go", "test", "-count=1", *extra])
+            schedule(args, ".", ["go", "test", "-vet=off", "-count=1", *extra])
 
 
 def go_checks(args, scratch, changed, full):
     from changed_go import GENERATED_RUNNERS, select_packages
-    graph, ignored, fixtures = package_graph(workspace(scratch))
+    graph, ignored, fixtures, test_files = package_graph(workspace(scratch))
     files = ["./" + f for f in changed if Path(f).is_file()]
     selected = None
-    if not full:
-        if ignored.intersection(changed):
-            print("Platform-specific sources require CI on the target platform.")
-        else:
-            selected = select_packages(changed, graph, fixtures)
-            if selected is not None and uses_benchmark_fixture(changed):
-                selected.setdefault("scripts/benchrun", "checks the source of a benchmark fixture")
-    if selected is None:
+    if ignored.intersection(changed):
+        print("Platform-specific sources require CI on the target platform.")
+    else:
+        selected = select_packages(changed, graph, fixtures)
+        if selected is not None and uses_benchmark_fixture(changed):
+            selected.setdefault("scripts/benchrun", "checks the source of a benchmark fixture")
+    if full or selected is None:
         if args.run:
             raise ValueError("cannot narrow an unknown Go scope with --run")
         print("Full Go checks requested or impact cannot be isolated.")
         full_go_checks(args, graph, files)
-        return None
+        return selected
+    if args.run:
+        selected = focused_packages(args.run, selected, test_files)
+        if not selected:
+            raise ValueError("No matching Go tests completed")
     for directory, reason in selected.items():
         print(f"  {directory} — {reason}")
     packages = ["./" + directory for directory in selected]
@@ -205,7 +277,7 @@ def go_checks(args, scratch, changed, full):
             group = ["./" + d for d in selected if (d in consumers) == fresh]
             if group:
                 flags = ["-count=1"] if fresh else []
-                schedule(args, ".", ["go", "test", "-cover", "-timeout=75m", *flags, *group])
+                schedule(args, ".", ["go", "test", "-vet=off", "-cover", "-timeout=75m", *flags, *group])
     return selected
 
 
@@ -247,10 +319,19 @@ def independent_checks(args, modules, scratch, names):
     prefixes = tuple(module + "/" for module in modules)
     static_files(args, ["./" + f for f in sorted(names)
                         if f.startswith(prefixes) and f.endswith(".go") and Path(f).is_file()])
-    for directory in sorted(modules - {"tests/go-consumer"}):
-        schedule(args, directory, ["go", "vet", "-mod=readonly", "./..."], GOWORK="off")
-        if not args.static:
-            schedule(args, directory, ["go", "test", "-mod=readonly", "./..."], GOWORK="off")
+    comparison_modules = modules - {"tests/go-consumer"}
+    if comparison_modules:
+        stage = scratch / "comparison"
+        compare = stage / "benchmark/compare"
+        schedule(args, ".", [sys.executable, "-B", "benchmark/compare/stage_release.py", "--worktree", str(stage)])
+        if "benchmark/compare" in comparison_modules:
+            schedule(args, compare, ["go", "run", "-mod=readonly", "./cmd/generate"], GOWORK="off")
+        for directory in sorted(comparison_modules):
+            module = Path(directory).relative_to("benchmark/compare")
+            staged = compare.parent / module.name if module.parts[:1] == ("postgres",) else compare / module
+            schedule(args, staged, ["go", "vet", "-mod=readonly", "./..."], GOWORK="off")
+            if not args.static:
+                schedule(args, staged, ["go", "test", "-mod=readonly", "-vet=off", "./..."], GOWORK="off")
     if "tests/go-consumer" not in modules or args.static:
         return
     workspace(scratch)
@@ -266,11 +347,18 @@ def independent_checks(args, modules, scratch, names):
         schedule(args, tmp, ["go", "test", "./...", "-count=1"], GOWORK="off")
 
 
-def sdk_suite(args, scratch, names):
-    from changed_sdk import CLIENT, DART, KOTLIN, REACT, VITE, VSCODE, sdk_checks, sdk_notes
+def sdk_suite(args, scratch, names, affected):
+    from changed_sdk import CLIENT, DART, INTEROP, KOTLIN, REACT, VITE, VSCODE, sdk_checks, sdk_notes
+    interop = affected is None or INTEROP in affected
+    editor = affected is None or "pkg/lsp" in affected or "cmd/luxo-lsp" in affected
+    if not args.all:
+        if interop and not any(name.startswith(INTEROP + "/") for name in names):
+            print("SDK interoperability: covered by PR checks. Use --all to run locally.")
+        if editor and not any(name.startswith(("pkg/lsp/", "cmd/luxo-lsp/")) for name in names):
+            print("VS Code: use --all to test the downstream editor locally.")
     for note in sdk_notes(names):
         print(note)
-    commands = sdk_checks(names)
+    commands = sdk_checks(names, go_interop=args.all and interop, go_editor=args.all and editor)
     if any(directory in (VITE, DART, KOTLIN, ".") for directory, _ in commands):
         workspace(scratch)
     if any(name.endswith(("pnpm-lock.yaml", "pubspec.lock", "package-lock.json")) for name in names):
@@ -300,32 +388,39 @@ def example_checks(args, scratch, names, checked):
 
 
 def check(args, scratch):
-    names = changes(args, scratch)
+    names = changes(args)
+    check_module_layout(names, args.staged)
+    if args.staged and (names or args.all):
+        # Even a clean diff can hide ignored Go sources or generated files.
+        source = scratch / "index"
+        git("checkout-index", "--all", "--ignore-skip-worktree-bits", f"--prefix={source}/")
+        os.chdir(source)
     if not names and not args.all:
         if args.run:
             raise ValueError("--run requires changed Go files")
         print("No changes to check.")
         return
     print(f"{len(names)} changed paths" + (" (static checks only)" if args.static else ""))
+    isolate_go_flags()
     # Load selectors from the snapshot after checking out a partial index.
     sys.path[0] = str(Path.cwd() / "scripts")
     go, docs, scripts, modules, full = classify(names, args.all)
     if args.run and not go:
         raise ValueError("--run requires changed Go files")
-    checked = go_checks(args, scratch, go, full) if full or go else {}
+    affected = go_checks(args, scratch, go, full) if full or go else {}
     if args.run:
         return
     independent_checks(args, modules, scratch, names)
     if args.static:
         return
-    if checked is not None and "scripts" not in checked and (scripts or docs):
+    if not full and affected is not None and "scripts" not in affected and (scripts or docs):
         cmd = ["go", "test", "./scripts", "-count=1"]
         if not scripts:
             cmd += ["-run", DOC_TESTS]
         schedule(args, ".", cmd, GOWORK="off")
-    if checked is not None:
-        example_checks(args, scratch, names, checked)
-    sdk_suite(args, scratch, sorted(names))
+    if not full and affected is not None:
+        example_checks(args, scratch, names, affected)
+    sdk_suite(args, scratch, sorted(names), affected)
 
 
 def main():
@@ -333,14 +428,20 @@ def main():
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--base", help="compare the worktree with this Git revision instead of HEAD")
     source.add_argument("--staged", action="store_true", help="use only the index")
+    source.add_argument("--module-layout", action="store_true", help="check declared Go modules in the index")
     parser.add_argument("--static", action="store_true", help="only run Go static checks")
     parser.add_argument("--all", action="store_true", help="run full Go checks and affected SDK checks")
     parser.add_argument("--plan", action="store_true", help="print checks without executing them")
     parser.add_argument("--run", help="top-level Go test regexp for iteration only")
     args = parser.parse_args()
+    if args.module_layout and (args.run is not None or args.static or args.all):
+        parser.error("--module-layout cannot be combined with --run, --static or --all")
     if args.run is not None and (not args.run or "/" in args.run or args.static or args.all):
         parser.error("--run needs a top-level test pattern and cannot be combined with --static or --all")
     os.chdir(ROOT)
+    if args.module_layout:
+        check_module_layout((), staged=True)
+        return
     os.environ["GOWORK"] = "off"
     scratch = ROOT / ".tmp"
     if scratch.is_symlink():

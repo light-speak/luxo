@@ -25,13 +25,16 @@ def required_checks_passed(jobs, scope):
     kotlin_steps = {"Test generated Kotlin client against Go",
                     "Test Kotlin gateway responses, errors and stream terminals",
                     "Test old Kotlin SDK against new enum services"}
-    dart_steps = {"Test Go interoperability"}
+    dart_steps = {"Test SDK", "Test JavaScript and Wasm precision and WebSocket adapter"}
     if scope != "go-interop":
         kotlin_steps.update({"Test Kotlin SDK and Gradle plugin", "Test external Kotlin consumer"})
-        dart_steps = {"Test SDK", "Test JavaScript and Wasm precision and WebSocket adapter"}
     for job in jobs:
         if job["name"] in dart or job["name"] == "sdk-kotlin":
             steps = {s["name"] for s in job.get("steps", []) if s["conclusion"] == "success"}
+            # When PR classification fell back to full, Test SDK already ran
+            # go_interop_test.dart. Only the narrower scope can use either proof.
+            if job["name"] in dart and scope == "go-interop" and "Test Go interoperability" in steps:
+                continue
             if not (dart_steps if job["name"] in dart else kotlin_steps) <= steps:
                 return False
     return True

@@ -64,13 +64,16 @@ class ChangedSDKTest(unittest.TestCase):
                 self.assertEqual(sdk_checks([path]), expected)
 
     def test_dart_runs_the_full_local_vm_suite(self):
-        expected = [
-            (DART, ["dart", "analyze", "--fatal-infos", "--packages=.dart_tool/package_config.json"]),
-            (DART, ["python3", "-B", "../../scripts/changed_sdk.py", "-p", "vm", "-j", "1", "test"]),
-        ]
-        for path in ("pubspec.yaml", "lib/src/http2_socket.dart", "test/http2_integration_test.dart"):
-            with self.subTest(path=path):
-                self.assertEqual(sdk_checks([f"{DART}/{path}"]), expected)
+        for platform, cpus, jobs in (("darwin", 8, "2"), ("linux", 4, "2"), ("linux", 2, "1"),
+                                     ("win32", 8, "1"), ("darwin", None, "1")):
+            expected = [
+                (DART, ["dart", "analyze", "--fatal-infos", "--packages=.dart_tool/package_config.json"]),
+                (DART, [*DART_TEST, "-p", "vm", "-j", jobs, "test"]),
+            ]
+            with patch("changed_sdk.sys.platform", platform), patch("changed_sdk.os.cpu_count", return_value=cpus):
+                for path in ("pubspec.yaml", "lib/src/http2_socket.dart", "test/http2_integration_test.dart"):
+                    with self.subTest(platform=platform, cpus=cpus, path=path):
+                        self.assertEqual(sdk_checks([f"{DART}/{path}"]), expected)
 
     def test_cross_language_inputs_select_their_consumers(self):
         for fixture in ("sealed-generation-shapes", "sealed-model", "closed-generics"):

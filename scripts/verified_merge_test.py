@@ -55,6 +55,18 @@ class TestVerifiedMerge(unittest.TestCase):
                 self.assertIsNone(self.result())
                 job["conclusion"] = "success"
 
+    def test_full_run_also_proves_mobile_interop(self):
+        def interop():
+            return verified_run(self.records.__getitem__, PUSH, BASE, TREE, scope="go-interop")
+
+        self.assertEqual(interop(), f"42 coverage-7-{MERGE}")
+        for job in self.jobs:
+            if job["name"].startswith("sdk-dart ("):
+                for step in job["steps"]:
+                    step["conclusion"] = "skipped"
+                    self.assertIsNone(interop())
+                    step["conclusion"] = "success"
+
     def test_mobile_interop_evidence_is_not_a_full_sdk_run(self):
         for job in self.jobs:
             if "steps" not in job:

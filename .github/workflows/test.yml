@@ -265,7 +265,7 @@ jobs:
         run: go test ./cmd/luxo/... -v -timeout=5m -count=1
 
       - name: Check generated Go interoperability fixture
-        run: go test ./tests/sdk-interop -count=1
+        run: go test ./tests/sdk-interop/... -count=1
 
       - name: Verify independent adapters against this core revision
         run: |
@@ -485,8 +485,11 @@ jobs:
       - name: Configure local module graph
         uses: ./.github/actions/setup-modules
 
+      - name: Check Go module layout
+        run: ./scripts/check --module-layout
+
       - name: Vet
-        run: go vet ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/...
+        run: go vet ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/... ./tests/sdk-interop/...
 
 
       - name: Gofmt check
@@ -499,7 +502,7 @@ jobs:
           sh scripts/check-go.sh complexity pkg/ cmd/ scripts/ internal/
 
       - name: Build
-        run: go build ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/...
+        run: go build ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/... ./tests/sdk-interop/...
 
   race:
     needs: pr-test-scope
@@ -791,7 +794,11 @@ jobs:
               fi
             done
           done < .tmp/benchmark-packages.txt
-          matrix=$(GOWORK=off go run ./scripts/benchplan .tmp/benchmark-packages.txt .tmp/benchmark-inventory .tmp/benchmark-plan)
+          plan_args=(.tmp/benchmark-packages.txt .tmp/benchmark-inventory .tmp/benchmark-plan)
+          if [[ "${GITHUB_EVENT_NAME:-pull_request}" == pull_request ]]; then
+            plan_args=(--pr "${plan_args[@]}")
+          fi
+          matrix=$(GOWORK=off go run ./scripts/benchplan "${plan_args[@]}")
           echo "matrix=${matrix}" >> "${GITHUB_OUTPUT}"
           echo "artifact=benchmark-plan-${RUN_ATTEMPT}" >> "${GITHUB_OUTPUT}"
 
@@ -1272,7 +1279,7 @@ jobs:
       - name: Test SDK
         if: &sdk_suite ${{ needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.kind != 'go-interop' }}
         working-directory: packages/dart
-        run: dart test --concurrency=1
+        run: dart test --concurrency=2
 
       - name: Test Go interoperability
         if: ${{ needs.pr-test-scope.result == 'success' && needs.pr-test-scope.outputs.kind == 'go-interop' }}

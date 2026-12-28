@@ -1,5 +1,6 @@
 """Exercise the developer entry point against a real Git index and Go graph."""
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -130,6 +131,15 @@ class CheckTest(unittest.TestCase):
         self.write("scripts/changed_sdk.py", "uncommitted syntax error\n")
         self.assertIn("./pkg/b", self.check(hook=True))
 
+    def test_exact_index_excludes_ignored_sources(self):
+        self.write(".git/info/exclude", "pkg/a/local.go\n")
+        self.write("pkg/a/local.go", "package a\n\nconst local = 4\n")
+        self.write("pkg/a/a.go", "package a\n\nconst X = local\n")
+        self.git("add", "pkg/a/a.go")
+        self.check("--static")
+        self.assertIn("undefined: local", self.check(hook=True, fail=True))
+        self.assertTrue((self.root / "pkg/a/local.go").exists())
+
     def test_new_package_is_checked_outside_the_usual_directories(self):
         self.write("tools/example/main.go", "package main\n\nfunc main() { undefined() }\n")
         self.assertIn("./tools/example", self.check("--plan"))
@@ -148,12 +158,55 @@ class CheckTest(unittest.TestCase):
         self.assertNotIn("pnpm", self.check("--run", "^TestGood$", "--plan"))
         self.assertIn("TestGood", self.check("--run", "^TestGood$"))
         self.assertIn("No matching", self.check("--run", "^TestMissing$", fail=True))
+        self.write("pkg/a/comment_test.go", "package a\n\n// TestMention appears only in a comment.\n")
+        mention = self.check("--run", "^TestMention$", fail=True)
+        self.assertIn("go vet ./pkg/a", mention)
+        self.assertIn("No matching", mention)
         self.write("pkg/a/a_test.go", 'package a\n\nimport "testing"\n\nfunc TestParent(t *testing.T) {\n\tt.Run("child", func(t *testing.T) {})\n\tt.SkipNow()\n}\n')
         self.assertIn("No matching", self.check("--run", "^TestParent$", fail=True))
         self.check("--run", "Test", "--static", fail=True)
         self.check("--run", "TestGood/Absent", fail=True)
         self.write("affects.all", "")
         self.check("--run", "Test", fail=True)
+
+    def test_exact_test_name_checks_only_matching_internal_and_external_packages(self):
+        self.write("pkg/a/a.go", "package a\n\nconst X = 2\n")
+        self.write("pkg/a/focus_test.go", 'package a\n\nimport "testing"\n\n'
+                   'func /* 声明 */ TestFocus(t *testing.T) { t.Log("internal test") }\n')
+        self.write("cmd/luxo/focus_test.go", 'package main_test\n\nimport "testing"\n\n'
+                   'func TestFocus(t *testing.T) { t.Log("external test") }\n')
+        self.write("pkg/b/other_test.go", 'package b\n\n'
+                   'const example = `func TestFocused(t *testing.T) {}`\n\nvar _ = undefined\n')
+        plan = self.check("--run", "^TestFocus$", "--plan")
+        go_commands = [line for line in plan.splitlines() if "go vet " in line or "go test " in line]
+        self.assertIn("  [.] go vet ./cmd/luxo ./pkg/a", go_commands)
+        self.assertIn("-vet=off", plan)
+        self.assertNotIn("./pkg/b", "\n".join(go_commands))
+        output = self.check("--run", "^TestFocus$")
+        self.assertEqual(output.count("--- PASS: TestFocus"), 2, output)
+        self.assertIn("undefined", self.check("--run", "^Test(Focus)$", fail=True))
+        self.assertIn("undefined", self.check(fail=True))
+
+    def test_focused_run_checks_the_requested_name_after_testmain(self):
+        test = ('package a\n\nimport "testing"\n\n'
+                'func TestRequested(t *testing.T) { t.Fatal("requested assertion failed") }\n')
+        self.write("pkg/a/requested_test.go", test)
+        self.assertIn("requested assertion failed", self.check("--run", "^TestRequested$", fail=True))
+        self.write("pkg/a/main_test.go", 'package a\n\nimport (\n\t"flag"\n\t"os"\n\t"testing"\n)\n\n'
+                   'func TestMain(m *testing.M) {\n'
+                   '\tflag.Parse()\n'
+                   '\tif err := flag.Set("test.run", "^TestOther$"); err != nil {\n\t\tpanic(err)\n\t}\n'
+                   '\tos.Exit(m.Run())\n}\n\n'
+                   'func TestOther(t *testing.T) {}\n')
+        output = self.check("--run", "^TestRequested$", fail=True)
+        self.assertIn("--- PASS: TestOther", output)
+        self.assertIn("No matching Go tests completed", output)
+
+    def test_selected_go_tests_reuse_the_explicit_vet_check(self):
+        self.write("pkg/a/a.go", "package a\n\nconst X = 2\n")
+        plan = self.check("--plan")
+        self.assertIn("go vet ./cmd/luxo ./pkg/a ./pkg/b", plan)
+        self.assertIn("go test -vet=off -cover", plan)
 
     def test_branch_base_and_symlinks(self):
         self.write("pkg/a/a_test.go", "package a\n")
@@ -163,6 +216,40 @@ class CheckTest(unittest.TestCase):
         self.assertIn("./pkg/a", self.check("--base", "HEAD~1", "--plan"))
         (self.root / "alias.go").symlink_to("pkg/a/a.go")
         self.check("--plan", fail=True)
+
+    def test_focused_run_needs_a_passing_leaf(self):
+        source = ('package a\n\nimport "testing"\n\nfunc TestGroup(t *testing.T) {\n'
+                  '\tt.Run("remote", func(t *testing.T) {\n'
+                  '\t\tt.Run("service", func(t *testing.T) { t.Skip() })\n'
+                  '\t})\n}\n')
+        self.write("pkg/a/group_test.go", source)
+        self.assertIn("No matching", self.check("--run", "^TestGroup$", fail=True))
+        self.write("pkg/a/group_test.go", source.replace("t.Skip()", "t.Log(42)"))
+        self.assertIn("TestGroup/remote/service", self.check("--run", "^TestGroup$"))
+        skipped = source.replace("t.Skip()", "t.Log(42)").replace("\n\t})", "\n\t\tt.Skip()\n\t})")
+        self.write("pkg/a/group_test.go", skipped)
+        self.assertIn("No matching", self.check("--run", "^TestGroup$", fail=True))
+
+    def test_go_flags_cannot_hide_a_failing_case(self):
+        self.write("pkg/a/local_test.go", '//go:build local && fixture\n\npackage a\n\nimport "testing"\n\n'
+                   'func TestLocal(t *testing.T) {\n\tif testing.Short() {\n\t\tt.Skip()\n\t}\n\tt.Fatal("must run")\n}\n')
+        for flag in ("-run=NoMatch", "'--test.skip=TestLocal'", "-list=.", "-c", "-count=0", "-short"):
+            with self.subTest(flag=flag):
+                self.env["GOFLAGS"] = "-p=1 '-tags=local fixture' " + flag
+                self.assertIn("must run", self.check(fail=True))
+                self.assertFalse((self.root / "a.test").exists())
+
+    def test_persisted_go_filters_and_alternate_sources_are_ignored(self):
+        self.write("pkg/a/local_test.go", 'package a\n\nimport "testing"\n\nfunc TestA(t *testing.T) { t.Fatal("source on disk") }\n')
+        self.write(".tmp/replacement.go", "package a\n")
+        mapping = {str(self.root / "pkg/a/local_test.go"): str(self.root / ".tmp/replacement.go")}
+        self.write(".tmp/overlay.json", json.dumps({"Replace": mapping}))
+        self.env.pop("GOFLAGS", None)
+        self.env["GOENV"] = str(self.root / ".tmp/go.env")
+        for flag in ("-run=NoMatch", "-overlay=" + str(self.root / ".tmp/overlay.json")):
+            with self.subTest(flag=flag):
+                self.write(".tmp/go.env", "GOFLAGS=" + flag + "\n")
+                self.assertIn("source on disk", self.check(fail=True))
 
     def test_unavailable_checker_and_skipped_test_fail(self):
         self.write("pkg/a/a_test.go", 'package a\n\nimport "testing"\n\nfunc TestSkip(t *testing.T) { t.Skip() }\n')
@@ -261,11 +348,44 @@ class CheckTest(unittest.TestCase):
         self.write("tests/go-consumer/origin/user.luxo", "")
         self.write("benchmark/compare/go.mod", "module test.org/benchmark\n")
         self.write("benchmark/compare/tool/tool.go", "package tool\n")
+        self.write("benchmark/compare/postgres/contract/go.mod", "module test.org/contract\n")
+        self.write("benchmark/compare/microservices/kitex/go.mod", "module test.org/kitex\n")
         plan = self.check("--plan")
         self.assertIn("./cmd/luxo", plan)
         self.assertIn("luxo gen", plan)
-        self.assertIn("[benchmark/compare] GOWORK=off go test -mod=readonly ./...", plan)
+        self.assertIn("benchmark/compare/stage_release.py --worktree", plan)
+        self.assertIn("GOWORK=off go run -mod=readonly ./cmd/generate", plan)
+        for directory in ("benchmark/compare", "benchmark/contract", "benchmark/compare/microservices/kitex"):
+            self.assertIn(f"/{directory}] GOWORK=off go vet -mod=readonly ./...", plan)
+            self.assertIn(f"/{directory}] GOWORK=off go test -mod=readonly -vet=off ./...", plan)
         self.assertNotIn("lint.sh", plan)
+
+    def test_microservice_only_change_does_not_build_unrelated_fixtures(self):
+        self.write("benchmark/compare/microservices/kitex/go.mod", "module test.org/kitex\n")
+        plan = self.check("--plan")
+        self.assertIn("/compare/microservices/kitex] GOWORK=off go vet -mod=readonly ./...", plan)
+        self.assertIn("/compare/microservices/kitex] GOWORK=off go test -mod=readonly", plan)
+        self.assertNotIn("go run", plan)
+
+    def test_unknown_nested_modules_fail_before_selecting_checks(self):
+        module = "pkg/a/nested/go.mod"
+        diagnostic = "Declare local and CI checks for Go modules: 'pkg/a/nested'"
+        self.write(".tmp/cache/go.mod", "module ignored.example/cache\n")
+        self.assertIn("No changes", self.check("--plan"))
+        self.write(module, "module test.org/nested\n")
+        self.assertIn(diagnostic, self.check("--plan", fail=True))
+        self.check("--module-layout")
+        self.git("add", module)
+        self.assertIn(diagnostic, self.check("--module-layout", fail=True))
+        (self.root / module).unlink()
+        self.assertNotIn(diagnostic, self.check("--plan"))
+        self.assertIn(diagnostic, self.check("--staged", "--static", "--plan", fail=True))
+
+    def test_module_layout_rejects_options_to_run_checks(self):
+        self.check("--module-layout")
+        for options in (("--run", "^TestMissing$"), ("--all",), ("--static",)):
+            with self.subTest(options=options):
+                self.assertIn("cannot be combined", self.check("--module-layout", *options, fail=True))
 
     def test_hook_rejects_invalid_go_in_an_independent_consumer(self):
         self.write("tests/go-consumer/service/user/resolver/resolver.go", "package resolver\nfunc broken(")
@@ -323,6 +443,27 @@ class CheckTest(unittest.TestCase):
         plan = self.check("--plan")
         self.assertIn("./pkg/codegen", plan)
         self.assertIn("-count=1", plan)
+
+    def test_transitive_sdk_checks_are_explicit_and_not_repeated(self):
+        for directory in ("pkg/lsp", "tests/sdk-interop"):
+            self.write(directory + "/fixture.go", 'package fixture\n\nimport _ "example.org/check/pkg/a"\n')
+        self.git("add", ".")
+        baseline = self.git("write-tree")
+        self.write("pkg/a/a.go", "package a\n\nconst X = 7\n")
+        plan = self.check("--plan", "--base", baseline)
+        self.assertIn("SDK interoperability", plan)
+        self.assertIn("VS Code", plan)
+        self.assertNotIn("gradle", plan)
+        self.assertNotIn("npm test", plan)
+        expanded = self.check("--plan", "--base", baseline, "--all")
+        for actual in ("src/go-consumer.test.ts", "test/go_interop_test.dart", "[editors/vscode]"):
+            self.assertEqual(expanded.count(actual), 1, expanded)
+        self.assertEqual(expanded.count("go run ./tests/sdk-interop -run"), 4)
+        self.write("pkg/a/a.go", "package a\n\nconst X = 1\n")
+        self.write("cmd/luxo/main.go", "package main\n\nfunc main() {}\n")
+        other = self.check("--plan", "--base", baseline, "--all")
+        for unrelated in ("gradle", "go_interop_test.dart", "npm test"):
+            self.assertNotIn(unrelated, other)
 
     def test_benchmark_runner_reads_pinned_test_files_outside_the_import_graph(self):
         self.write("scripts/benchrun/linked.go", 'package benchrun\n\nconst fixture = "a_test.go"\n')
