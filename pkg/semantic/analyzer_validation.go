@@ -544,12 +544,16 @@ func (a *Analyzer) addFieldError(pos token.Position, objType *ResolvedType, fiel
 }
 
 func (a *Analyzer) findClosest(name string) string {
-	match := closestSpelling{target: name, distance: 3}
+	match := closestSpelling{target: name, distance: spellingLimit}
 	for typeName := range a.types {
-		match.consider(typeName)
+		if match.consider(typeName) {
+			return match.name
+		}
 	}
 	for _, sym := range a.scope.symbols {
-		match.consider(sym.Name)
+		if match.consider(sym.Name) {
+			return match.name
+		}
 	}
 	return match.name
 }
@@ -563,12 +567,16 @@ func fieldNames(t *ResolvedType) []string {
 }
 
 func findClosestString(target string, candidates []string) string {
-	match := closestSpelling{target: target, distance: 3}
+	match := closestSpelling{target: target, distance: spellingLimit}
 	for _, candidate := range candidates {
-		match.consider(candidate)
+		if match.consider(candidate) {
+			return match.name
+		}
 	}
 	return match.name
 }
+
+const spellingLimit = 3
 
 type closestSpelling struct {
 	target   string
@@ -576,16 +584,25 @@ type closestSpelling struct {
 	distance int
 }
 
-func (match *closestSpelling) consider(candidate string) {
-	// Length difference is a lower bound; ties cannot replace the first match.
-	lengthDelta := len(candidate) - len(match.target)
-	if lengthDelta >= match.distance || lengthDelta <= -match.distance {
-		return
+// consider reports whether the exact spelling has been found.
+func (match *closestSpelling) consider(candidate string) bool {
+	// Length alone rules out distant names before computing the edit distance.
+	delta := len(candidate) - len(match.target)
+	return max(delta, -delta) < match.distance && match.compare(candidate)
+}
+
+func (match *closestSpelling) compare(candidate string) bool {
+	// Only an exact match can beat a one-edit candidate.
+	if match.distance == 1 && candidate != match.target {
+		return false
 	}
-	if distance := spellingDistanceBelow(match.target, candidate, match.distance); distance < match.distance {
-		match.distance = distance
-		match.name = candidate
+	distance := spellingDistanceBelow(match.target, candidate, match.distance)
+	if distance >= match.distance {
+		return false
 	}
+	match.distance = distance
+	match.name = candidate
+	return distance == 0
 }
 
 // hasSearchDirective checks if the expression's underlying field has @search directive.
@@ -745,9 +762,12 @@ func spellingDistanceBelow(left, right string, limit int) int {
 		return limit
 	}
 	best := spellingDistanceBelow(left[1:], right[1:], limit-1)
-	if best > 0 {
-		best = spellingDistanceBelow(left[1:], right, best)
+	// An insertion or deletion on equal-length suffixes needs a second
+	// edit to restore their lengths. It cannot beat a cost of two.
+	if best == 0 || best == 1 && delta == 0 {
+		return 1 + best
 	}
+	best = spellingDistanceBelow(left[1:], right, best)
 	if best > 0 {
 		best = spellingDistanceBelow(left, right[1:], best)
 	}

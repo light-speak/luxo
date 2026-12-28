@@ -55,6 +55,7 @@ func TestSealedMutationValueSlots(t *testing.T){
 `
 
 func TestGeneratedScalarDestructuringKeepsBindings(t *testing.T) {
+	batch := newGeneratedCompilationBatch(t)
 	for _, sample := range []struct {
 		name, definition string
 	}{
@@ -70,14 +71,15 @@ func TestGeneratedScalarDestructuringKeepsBindings(t *testing.T) {
 		{"standalone await all discarded", "await { val (_, _) = observe(source, seen) }\nreturn 7"},
 	} {
 		t.Run(sample.name, func(t *testing.T) {
-			runGeneratedFixture(t, scalarDestructuringSource+
-				"fn inspect(source: Outcome, seen: Channel<Int>): Int {\n"+sample.definition+"\n}\n", scalarDestructuringAssertions,
-				StableIDs{ModelFields: map[string]map[string]int{
-					"AuditBox": {"value": 1}, "Outcome": {"Value": 1, "Pending": 2}, "Outcome.Value": {"box": 1},
-					"Other": {"Value": 1}, "Other.Value": {"number": 1},
-				}})
+			source := scalarDestructuringSource + "fn inspect(source: Outcome, seen: Channel<Int>): Int {\n" + sample.definition + "\n}\n"
+			ids := StableIDs{ModelFields: map[string]map[string]int{
+				"AuditBox": {"value": 1}, "Outcome": {"Value": 1, "Pending": 2}, "Outcome.Value": {"box": 1},
+				"Other": {"Value": 1}, "Other.Value": {"number": 1},
+			}}
+			batch.add(t, generateCompilationFixture(t, source, ids), scalarDestructuringAssertions)
 		})
 	}
+	batch.run(t)
 }
 
 const scalarDestructuringSource = `
