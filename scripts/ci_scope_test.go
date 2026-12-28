@@ -259,11 +259,31 @@ func TestCISelectsOnlyIndependentChecks(t *testing.T) {
 	for _, part := range []string{
 		"EVENT_NAME: ${{ github.event_name }}",
 		"EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}",
-		`package: ${{ fromJSON(needs.pr-test-scope.result == 'success' && needs.pr-test-scope.outputs.kind == 'react-only' && '["react"]' || '["client","react","vite-plugin"]') }}`,
+		`package: ${{ fromJSON(needs.pr-test-scope.result == 'success' && (needs.pr-test-scope.outputs.kind == 'react-only' && '["react"]' || github.event_name == 'pull_request' && needs.pr-test-scope.outputs.kind == 'go-interop' && '["vite-plugin"]') || '["client","react","vite-plugin"]') }}`,
 	} {
 		if !strings.Contains(body, part) {
 			t.Errorf("missing workflow binding %q", part)
 		}
+	}
+}
+
+func TestCIGoInteropViteBuildsClientAndRunsTheFullPackageSuite(t *testing.T) {
+	job := readQualityWorkflow(t).Jobs["sdk-ts"]
+	want := map[string]struct{ condition, directory, run string }{
+		"Build client dependency for SDK consumers": {"matrix.package != 'client'", "packages/client", "pnpm install --frozen-lockfile\npnpm build"},
+		"Test and build package":                    {"", "packages/${{ matrix.package }}", "pnpm test\npnpm build"},
+	}
+	for _, step := range job.Steps {
+		if expected, ok := want[step.Name]; ok {
+			if step.ContinueOnError || step.If != expected.condition || step.WorkingDirectory != expected.directory ||
+				strings.TrimSpace(step.Run) != expected.run {
+				t.Errorf("unexpected Vite prerequisite or test step: %+v", step)
+			}
+			delete(want, step.Name)
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing Vite prerequisites or tests: %v", want)
 	}
 }
 

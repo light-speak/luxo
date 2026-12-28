@@ -1113,6 +1113,76 @@ func TestCoverageCIFailsClosed(t *testing.T) {
 	}
 }
 
+func TestCIFuzzScopeUsesOnlyProvenUnchangedPackages(t *testing.T) {
+	job := readQualityWorkflow(t).Jobs["fuzz"]
+	const when = "${{ github.event_name == 'pull_request' && needs.pr-test-scope.result == 'success' && needs.pr-test-scope.outputs.kind == 'go-interop' }}"
+	var resolver string
+	count := 0
+	for _, step := range job.Steps {
+		if strings.HasPrefix(step.Uses, "actions/checkout@") && step.With["fetch-depth"] != "2" {
+			t.Fatal("fuzz scope requires the merge's first parent")
+		}
+		if step.ID == "dependencies" {
+			if step.If != when || step.ContinueOnError {
+				t.Fatal("only a verified backend PR can narrow fuzzing")
+			}
+			resolver = step.Run
+		}
+		if target, found := strings.CutPrefix(step.Name, "Fuzz "); found {
+			count++
+			want := "${{ steps.dependencies.outputs." + strings.ToLower(target) + " != 'unchanged' }}"
+			if resolver == "" || step.If != want || step.ContinueOnError {
+				t.Fatalf("missing or invalid fuzz dependency guard for %s", target)
+			}
+		}
+	}
+	if count != 3 {
+		t.Fatalf("expected three fuzz targets, got %d", count)
+	}
+	for _, tc := range []struct{ changed, want string }{
+		{"pkg/codegen", "lexer parser semantic"},
+		{"pkg/lexer", ""},
+		{"pkg/parser", "lexer"},
+		{"pkg/semantic", "lexer parser"},
+		{"internal/shared", "lexer parser"},
+		{"broken-list", ""},
+		{"missing-root", ""},
+		{"unknown-diff", ""},
+	} {
+		t.Run(tc.changed, func(t *testing.T) {
+			got, output, log, err := runFuzzScope(t, resolver, tc.changed)
+			if err != nil || strings.Join(strings.Fields(got), " ") != tc.want {
+				t.Fatalf("unchanged: got %q, want %q, error %v\n%s\n%s", got, tc.want, err, output, log)
+			}
+		})
+	}
+}
+
+func runFuzzScope(t *testing.T, resolver, changed string) (string, string, string, error) {
+	t.Helper()
+	f := newQualityFixture(t)
+	f.tool(t, "go", `
+case "$*" in "list -mod=readonly -deps -test "*) ;; *) exit 42 ;; esac
+[ "$CHANGED" != broken-list ] || exit 1
+[ "$CHANGED" != missing-root ] || { echo "$PWD/irrelevant"; exit 0; }
+echo "$PWD/pkg/lexer"
+case "$*" in
+  *./pkg/semantic) echo "$PWD/pkg/parser"; echo "$PWD/pkg/semantic"; echo "$PWD/internal/shared" ;;
+  *./pkg/parser) echo "$PWD/pkg/parser" ;;
+esac`, false)
+	f.tool(t, "git", `
+[ "$CHANGED" != unknown-diff ] || exit 128
+case "$*" in *"diff "*"HEAD^1 HEAD -- "*) ;; *) exit 2 ;; esac
+for path in "$@"; do
+  [ "$path" != "$PWD/$CHANGED" ] || exit 1
+done
+exit 0`, false)
+	setup := "export GITHUB_OUTPUT=out CHANGED=" + changed + "\n: >out\n"
+	output, log, err := f.run(t, setup+resolver)
+	got := strings.ReplaceAll(readQualityFile(t, string(f)+"/out"), "=unchanged", "")
+	return got, output, log, err
+}
+
 func TestFuzzCIPreservesCommandFailures(t *testing.T) {
 	checked := 0
 	for _, step := range readQualityWorkflow(t).Jobs["fuzz"].Steps {

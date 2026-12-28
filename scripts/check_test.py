@@ -41,6 +41,7 @@ class CheckTest(unittest.TestCase):
         self.write("scripts/example.go", "package scripts\n")
         for name in ("check", "pre-commit", "check-go.sh", "changed_go.py", "changed_sdk.py"):
             shutil.copy(SCRIPTS / name, self.root / "scripts")
+        shutil.copytree(SCRIPTS / "testfocus", self.root / "scripts/testfocus")
         self.git("add", ".")
         self.base = self.git("write-tree")
         self.env.update(GIT_AUTHOR_NAME="fixture", GIT_COMMITTER_NAME="fixture",
@@ -196,6 +197,166 @@ class CheckTest(unittest.TestCase):
         self.git("rm", impl)
         self.assertIn(f"GOOS={goos}", self.check("--staged", "--plan"))
         self.assertIn("undefined: platformValue", self.check(hook=True, fail=True))
+
+    def test_quick_runs_only_edited_go_tests_in_each_package(self):
+        old = '''package a
+
+import "testing"
+
+func TestUnrelated(t *testing.T) { t.Fatal("unrelated test ran") }
+func TestChanged(t *testing.T) {
+	t.Fatal("old test ran")
+}
+'''
+        self.write("pkg/a/a_test.go", old)
+        self.git("add", "pkg/a/a_test.go")
+        self.git("update-ref", "HEAD", self.git("commit-tree", self.git("write-tree"), "-p", "HEAD", "-m", "tests"))
+        base = self.git("rev-parse", "HEAD")
+        self.write("pkg/a/a.go", "package a\n\nconst X = 2\n")
+        self.write("pkg/a/a_test.go", old.replace('t.Fatal("old test ran")', 'if X != 2 {\n\t\tt.Fatal(X)\n\t}'))
+        self.git("add", "pkg/a/a_test.go")
+        self.write("pkg/c/c_test.go", 'package c_test\n\nimport "testing"\n\nfunc TestOther(t *testing.T) {}\n')
+        plan = self.check("--quick", "--plan", "--base", base)
+        self.assertIn("TestChanged", plan)
+        self.assertIn("TestOther", plan)
+        for unexpected in ["TestUnrelated", "./pkg/b", "go vet", "pnpm", "-cover"]:
+            self.assertNotIn(unexpected, plan)
+        output = self.check("--quick")
+        self.assertIn("TestChanged", output)
+        self.assertIn("TestOther", output)
+        self.assertIn("iteration", output)
+        self.assertIn("unrelated test ran", self.check(fail=True))
+
+    def test_quick_ignores_literals_and_reports_empty_or_skipped_runs(self):
+        source = '''package a
+import "testing"
+const example = %s
+func TestLowercase(t *testing.T) {}
+func TestSkipped(t *testing.T) { t.Skip("requires a real service") }
+'''
+        example = chr(96) + '\nfunc TestPhantom(t *testing.T) {}\n' + chr(96)
+        self.write("pkg/a/a_test.go", source % example)
+        self.assertNotIn("TestPhantom", self.check("--quick", "--plan"))
+        skipped = self.check("--quick", fail=True)
+        self.assertIn("TestSkipped", skipped)
+        self.assertIn("no passing", skipped.lower())
+        self.write("pkg/a/a_test.go", "package a\n\nfunc helper() {}\n")
+        self.assertIn("No changed Go tests", self.check("--quick", fail=True))
+        self.write("pkg/a/a_test.go", 'package a\nimport "testing"\nfunc TestNew(t *testing.T) { t.Fatal("red signal") }\n')
+        self.assertIn("red signal", self.check("--quick", fail=True))
+
+    def test_quick_uses_the_index_and_respects_package_build_tags(self):
+        self.assertIn("No changed Go tests", self.check("--quick", fail=True))
+        name = "cmd/luxo/cli_test.go"
+        original = 'package main\n\nimport "testing"\n\nfunc TestCLI(t *testing.T) {}\n'
+        self.write(name, original)
+        self.git("add", name)
+        self.write(name, original.replace("TestCLI", "TestDirty"))
+        self.write("pkg/a/other_test.go", "//go:build ignore\n\npackage a\nfunc TestNever() {}\n")
+        staged = self.check("--staged", "--quick")
+        self.assertIn("TestCLI", staged)
+        self.assertNotIn("TestDirty", staged)
+        plan = self.check("--quick", "--plan")
+        self.assertIn("TestDirty", plan)
+        self.assertNotIn("TestNever", plan)
+
+    def test_quick_ambiguous_external_name_cannot_hide_a_skip(self):
+        code = 'package a\n\nimport "testing"\n\nfunc TestBoth(t *testing.T) {}\n'
+        self.write("pkg/a/external_test.go", code.replace("package a", "package a_test"))
+        self.git("add", "pkg/a/external_test.go")
+        self.git("update-ref", "HEAD", self.git("commit-tree", self.git("write-tree"), "-p", "HEAD", "-m", "outside"))
+        self.write("pkg/a/a_test.go", code.replace("{}", "{ t.Skip() }"))
+        self.assertIn("Ambiguous", self.check("--quick", fail=True))
+
+    def test_quick_rejects_failures_hidden_by_a_successful_process(self):
+        self.write("pkg/a/a_test.go", 'package a\nimport ("os"; "testing")\n'
+                   'func TestMain(m *testing.M) { m.Run(); os.Exit(0) }\n'
+                   'func TestBoth(t *testing.T) { t.Fatal("hidden failure") }\n')
+        self.write("pkg/a/external_test.go", 'package a_test\nimport "testing"\nfunc TestBoth(t *testing.T) {}\n')
+        output = self.check("--quick", fail=True)
+        self.assertIn("hidden failure", output)
+        self.assertIn("TestBoth", output)
+
+    def test_manual_run_allows_passing_internal_and_external_names(self):
+        code = 'package a\n\nimport "testing"\n\nfunc TestBoth(t *testing.T) {}\n'
+        self.write("pkg/a/a_test.go", code)
+        self.write("pkg/a/external_test.go", code.replace("package a", "package a_test"))
+        self.assertEqual(self.check("--run", "^TestBoth$").count("--- PASS: TestBoth"), 2)
+        self.assertIn("Ambiguous", self.check("--quick", fail=True))
+
+    def test_quick_refuses_to_omit_independent_test_files(self):
+        code = 'package a\nimport "testing"\nfunc TestControl(t *testing.T) {}\n'
+        self.write("pkg/a/a_test.go", code)
+        for directory in ("tests/go-consumer", "benchmark/compare"):
+            with self.subTest(directory=directory):
+                self.write(directory + "/go.mod", "module example.org/independent\n\ngo 1.23\n")
+                name = directory + "/probe_test.go"
+                self.write(name, code.replace("{}", '{ t.Fatal("independent") }'))
+                output = self.check("--quick", fail=True)
+                self.assertIn(name, output)
+                self.assertIn("./scripts/check", output)
+                self.assertNotIn("=== RUN", output)
+                (self.root / name).unlink()
+
+    def test_quick_runs_an_ordinary_test_named_main(self):
+        self.write("pkg/a/a_test.go", 'package a\nimport std "testing"\n'
+                   'func TestControl(t *std.T) {}\n'
+                   'func TestMain(t *std.T) { t.Fatal("main is a test") }\n')
+        self.assertIn("main is a test", self.check("--quick", fail=True))
+
+    def test_quick_includes_tests_when_a_build_constraint_changes(self):
+        code = 'package a\n\nimport "testing"\n\nfunc TestEnabled(t *testing.T) {}\n'
+        self.write("pkg/a/guard_test.go", "//go:build ignore\n\n" + code)
+        self.git("add", "pkg/a/guard_test.go")
+        self.git("update-ref", "HEAD", self.git("commit-tree", self.git("write-tree"), "-p", "HEAD", "-m", "tags"))
+        self.write("pkg/a/guard_test.go", code)
+        self.assertIn("TestEnabled", self.check("--quick"))
+
+    def test_quick_ignores_inactive_packages_but_surfaces_other_errors(self):
+        code = 'package a\n\nimport "testing"\n\nfunc TestActive(t *testing.T) {}\n'
+        self.write("pkg/a/a_test.go", code)
+        self.write("pkg/ignored/tagged_test.go", "//go:build ignore\n\n" + code.replace("Active", "Never"))
+        plan = self.check("--quick", "--plan")
+        self.assertIn("TestActive", plan)
+        self.assertNotIn("TestNever", plan)
+        self.write("pkg/ignored/bad_test.go", "package x\n")
+        self.write("pkg/ignored/bad2_test.go", "package y\n")
+        self.assertIn("found packages", self.check("--quick", "--plan", fail=True))
+
+    def test_staged_git_rules_belong_to_the_snapshot(self):
+        self.write("pkg/a/a_test.go", '''package a
+import ("os/exec"; "testing")
+func TestIgnore(t *testing.T) {
+    if exec.Command("git", "check-ignore", "--no-index", "visible.go").Run() == nil {
+        t.Fatal("visible file inherited an ignore rule")
+    }
+    if err := exec.Command("git", "check-ignore", "--no-index", "ignored.go").Run(); err != nil {
+        t.Fatalf("staged rule missing: %v", err)
+    }
+}
+''')
+        self.write(".gitignore", ".tmp/\nignored.go\n")
+        self.git("add", ".gitignore", "pkg/a/a_test.go")
+        self.write(".gitignore", ".tmp/\nvisible.go\n")
+        self.env.update(GIT_DIR=str(self.root / ".git"), GIT_WORK_TREE=str(self.root))
+        original = self.git("write-tree")
+        self.assertIn("PASS", self.check("--quick", "--staged"))
+        self.assertEqual(self.git("write-tree"), original)
+
+    def test_quick_handles_an_initial_index_and_syntax_errors(self):
+        self.git("update-ref", "-d", "HEAD")
+        name = "pkg/a/start_test.go"
+        self.write(name, 'package a\nimport "testing"\nfunc TestStart(t *testing.T) {}\n')
+        self.git("add", name)
+        self.assertIn("TestStart", self.check("--quick", "--staged", "--plan"))
+        self.assertIn("TestStart", self.check("--quick", "--plan"))
+        self.write(name, "package a\nfunc TestStart() {")
+        self.assertIn("start_test.go", self.check("--quick", "--plan", fail=True))
+
+    def test_quick_cannot_replace_a_gate_or_manual_selection(self):
+        for extra in [["--all"], ["--static"], ["--module-layout"], ["--run", "^TestName$"]]:
+            with self.subTest(extra=extra):
+                self.assertIn("--quick", self.check("--quick", *extra, fail=True))
 
     def test_focused_checks_never_claim_success_for_an_empty_selection(self):
         self.write("pkg/a/a_test.go", 'package a\n\nimport "testing"\n\nfunc TestGood(t *testing.T) {}\n')
