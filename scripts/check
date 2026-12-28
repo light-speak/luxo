@@ -32,6 +32,7 @@ EDITOR_EXAMPLE = "editors/vscode/examples/demo.luxo"
 EDITOR_CACHE = "editors/vscode/examples/luxo.cache.json"
 EXAMPLES = (
     ({"README.md", "README_CN.md"}, "pkg/semantic", "TestREADMEStreamExamples"),
+    ({"README.md", "README_CN.md"}, "cmd/luxo", "TestReadmeStreamsWithMultipleAuthSubjects"),
     ({"docs/reference.md", "docs/reference.zh.md"}, "cmd/luxo", "TestReferenceAPIsCheckGenerateAndBuild"),
     ({EDITOR_EXAMPLE, EDITOR_CACHE}, "cmd/luxo", "TestEditorDemo.*"),
     ({EDITOR_EXAMPLE}, "pkg/ast", "TestCloneFilesRealParserCorpora"),
@@ -39,6 +40,7 @@ EXAMPLES = (
     ({EDITOR_CACHE}, "pkg/cachepolicy", "TestEditorDemoCacheCatalog"),
 )
 DOC_TESTS = ("^(TestReleaseLicenses|TestGoModuleReleaseTagsDocumented|TestQuickStartPreparesPostgresBeforeRunning|"
+             "TestSkillQuickStartSelectsInstalledCLI|TestTypeScriptQuickStartCompilesGeneratedSources|"
              "TestSDKLocalEndpointsMatchScaffold|TestDartREADMEGeneratedClientQuickStart|"
              "TestSwiftCICheckoutIsDocumented|TestSDKInstallationExamplesMatchCandidate|"
              "TestSDKCandidateVersions|TestNPMPackagesIncludeNotice|TestKotlinCandidateVersionBindings)$")
@@ -361,7 +363,9 @@ def classify(names, full):
             continue
         elif name.endswith(".go"):
             go.append(name)
-        elif name in notices or name in MOBILE_EXAMPLES or name == "benchmark/compare/README.md" or (
+        elif name in notices or name in MOBILE_EXAMPLES or name in {
+            "benchmark/compare/README.md", ".agents/skills/luxo/references/quick-start.md",
+        } or (
             name.endswith(".md") and name.startswith(("README", "docs/"))
         ):
             docs.append(name)

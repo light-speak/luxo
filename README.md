@@ -32,6 +32,7 @@ import { LuxoClient } from './generated/client.js'
 
 const client = LuxoClient.create('http://localhost:8080/luvia')
 const todo = await client.getTodo({ id: 1n, $select: 'id,title' })
+console.log(todo)
 ```
 
 The Go handler uses the TypeScript client's `$select` to build the SQL. For the model below, PostgreSQL selects just two columns.
@@ -97,7 +98,12 @@ luxo call getTodo id=1 --select id,title
 
 Now try `luxo call getTodo id=1 --select id,title,done`. Compare the two queries in the first terminal. The second response includes `"done": false`.
 
-To run the TypeScript example, use `demo/luxo.schema.json` with the [SDK generator](packages/vite-plugin/README.md#standalone-sdk-generation). Set `outDir` to `generated` in your client project. The example uses the default development port, `8080`.
+To run the TypeScript example on Node.js, use the [SDK generator](packages/vite-plugin/README.md#standalone-sdk-generation) with `demo/luxo.schema.json` and `outDir: 'generated'`. Save the example as `main.mts` next to `generated/`. With the server still running on port `8080`, compile the example and its generated imports together.
+
+```sh
+pnpm exec tsc --ignoreConfig --target ES2022 --module NodeNext --outDir .tmp/luxo-example main.mts
+node .tmp/luxo-example/main.mjs
+```
 
 ## Build on this example
 

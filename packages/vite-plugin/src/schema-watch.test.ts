@@ -28,8 +28,23 @@ function project(options: LuxoPluginOptions = {}) {
   mkdirSync(root)
   symlinkSync(resolve(packageRoot, 'node_modules'), join(root, 'node_modules'), 'junction')
   const schema = join(directory, 'schema.json')
-  const writeSchema = (text: string) => writeFileSync(schema, text)
+  const nextSchema = join(directory, 'schema.next.json')
+  // Keep the initial publications behind the wall clock so the build watch test
+  // can later exercise a single in-place write with a naturally newer timestamp.
+  let schemaMtime = Math.floor(Date.now() / 1000) - 6
+  const writeSchema = (contents: string | Buffer) => {
+    writeFileSync(nextSchema, contents)
+    // Publish each complete revision with a distinct timestamp even on a coarse clock.
+    // Polling can otherwise discard a same-timestamp change after reading the file.
+    schemaMtime += 2
+    fs.utimesSync(nextSchema, schemaMtime, schemaMtime)
+    renameSync(nextSchema, schema)
+  }
   const save = (document: LuxoSchema) => writeSchema(JSON.stringify(document))
+  const saveInPlace = (document: LuxoSchema) => {
+    writeFileSync(schema, JSON.stringify(document))
+    schemaMtime = Math.ceil(statSync(schema).mtimeMs / 1000)
+  }
   save(originalSchema)
   writeFileSync(join(root, 'tsconfig.json'), JSON.stringify({ compilerOptions: {
     module: 'esnext', moduleResolution: 'bundler', target: 'esnext', strict: true,
@@ -58,7 +73,7 @@ export const clientType = LuxoClient
   }
   const clientFile = join(root, 'luxo/client.ts')
   return {
-    config, plugin, root, schema, save, clientFile, writeSchema,
+    config, plugin, root, schema, save, saveInPlace, clientFile, writeSchema,
     get watcherReady() { return watcherReady },
     client: () => readFileSync(clientFile, 'utf8'),
     clean: () => rmSync(directory, { recursive: true, force: true }),
@@ -88,7 +103,7 @@ async function waitForSchemaWatch(server: ViteDevServer, fixture: ReturnType<typ
   server.watcher.on('change', change)
   try {
     await vi.waitFor(() => {
-      if (!observed) writeFileSync(schema, bytes)
+      if (!observed) fixture.writeSchema(bytes)
       expect(observed).toBe(true)
     }, { ...polling, interval: 200 })
   } finally {
@@ -128,7 +143,9 @@ it('reloads an external schema and retransforms a previously unknown SDK call on
     await vi.waitFor(() => expect(errors).toHaveBeenCalledWith(expect.stringContaining('SyntaxError')), polling)
     expect(statSync(fixture.clientFile).mtimeMs).toBe(before)
     expect((await app())?.code).toContain('$select')
+    const malformedMtime = statSync(fixture.schema).mtimeMs
     fixture.save({ ...updatedSchema, apis: { me: { ...updatedSchema.apis.me!, id: 0 } } })
+    expect(statSync(fixture.schema).mtimeMs).toBeGreaterThan(malformedMtime)
     await vi.waitFor(() => expect(errors).toHaveBeenCalledWith(expect.stringContaining('ID must be an integer')), polling)
     expect(statSync(fixture.clientFile).mtimeMs).toBe(before)
     expect((await app())?.code).toContain('$select')
@@ -256,9 +273,7 @@ it('keeps cached transforms on the generated schema revision when build watch in
     expect(fixture.client()).not.toContain('  me<')
 
     transformed.mockClear()
-    const replacement = `${fixture.schema}.next`
-    writeFileSync(replacement, JSON.stringify(updatedSchema))
-    renameSync(replacement, fixture.schema)
+    fixture.save(updatedSchema)
     const updated = await rebuild()
     expect(fixture.client()).toContain('  me<')
     expect(updated).toContain('$select')
@@ -367,7 +382,11 @@ it('rebuilds generated files and cached app transforms for a schema-only change 
     fixture.save(originalSchema)
     expect(await outputFor(before, false)).not.toContain('$select')
     await nextSave()
-    fixture.save(updatedSchema)
+    const previous = statSync(fixture.schema)
+    fixture.saveInPlace(updatedSchema)
+    const updated = statSync(fixture.schema)
+    expect(updated.ino).toBe(previous.ino)
+    expect(updated.mtimeMs).toBeGreaterThan(previous.mtimeMs)
     expect(await outputFor(before, true)).toContain('$select')
     expect(errors).toEqual([])
     await nextSave()
@@ -388,9 +407,7 @@ it('rebuilds generated files and cached app transforms for a schema-only change 
     expect(await outputFor(failed, false)).not.toContain('$select')
     const beforeReplace = written.length
     await nextSave()
-    const replacement = `${fixture.schema}.next`
-    writeFileSync(replacement, JSON.stringify(updatedSchema))
-    renameSync(replacement, fixture.schema)
+    fixture.save(updatedSchema)
     expect(await outputFor(beforeReplace, true)).toContain('$select')
     const previousClient = fixture.client()
     const previousBundle = bundle()

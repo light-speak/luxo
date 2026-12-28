@@ -32,6 +32,7 @@ import { LuxoClient } from './generated/client.js'
 
 const client = LuxoClient.create('http://localhost:8080/luvia')
 const todo = await client.getTodo({ id: 1n, $select: 'id,title' })
+console.log(todo)
 ```
 
 生成的 TypeScript 客户端把字段选择传给 Go 服务。用下方的模型运行这次查询，PostgreSQL 收到的 SQL 只读取两列。
@@ -97,7 +98,12 @@ luxo call getTodo id=1 --select id,title
 
 再试试 `luxo call getTodo id=1 --select id,title,done`。对比第一个终端里的两条查询，这次多查了一列，响应里也多了 `"done": false`。
 
-想运行开头的 TypeScript 示例，可以把 `demo/luxo.schema.json` 交给 [SDK 生成器](packages/vite-plugin/README.md#standalone-sdk-generation)，将客户端项目的 `outDir` 设为 `generated`。示例使用默认开发端口 `8080`。
+想用 Node.js 运行开头的 TypeScript 示例，把 `demo/luxo.schema.json` 交给 [SDK 生成器](packages/vite-plugin/README.md#standalone-sdk-generation)，设置 `outDir: 'generated'`。把示例保存为与 `generated/` 同级的 `main.mts`。保持服务运行在 `8080` 端口，一起编译示例和它引用的 SDK，再执行。
+
+```sh
+pnpm exec tsc --ignoreConfig --target ES2022 --module NodeNext --outDir .tmp/luxo-example main.mts
+node .tmp/luxo-example/main.mjs
+```
 
 ## 继续开发
 

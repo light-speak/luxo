@@ -2,7 +2,20 @@
 
 ## Find a matching CLI
 
-In an existing app, start from its `go.mod` and SDK lockfiles. Read `docs/reference.md` in the core repository at the app's pinned tag or commit. For a published release with matching CLI, core and PostgreSQL module tags, install the CLI at that version. For Beta.3, use `go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.3` once those tags are available. Use the Beta.2 CLI and SDKs for an existing Beta.2 project until its separate [upgrade](https://github.com/light-speak/luxo/blob/main/docs/releases/1.0.0-beta.3.md#upgrade-from-beta2).
+In an existing app, start from its `go.mod` and SDK lockfiles. Read `docs/reference.md` in the core repository at the app's pinned tag or commit. Keep the Beta.2 CLI and SDKs for a Beta.2 project until its [upgrade](https://github.com/light-speak/luxo/blob/main/docs/releases/1.0.0-beta.3.md#upgrade-from-beta2).
+
+Once matching Beta.3 tags are available for the CLI, core and PostgreSQL modules, install the CLI in a POSIX shell. Put Go's install directory first for this session and confirm `luxo --version` reports `1.0.0-beta.3` before generating files.
+
+```sh
+go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.3
+luxo_bin="$(go env GOBIN)"
+if [ -z "$luxo_bin" ]; then
+  gopath="$(go env GOPATH)"
+  luxo_bin="${gopath%%:*}/bin"
+fi
+export PATH="$luxo_bin:$PATH"
+luxo --version
+```
 
 For an untagged build, check out the chosen commit of [light-speak/luxo](https://github.com/light-speak/luxo), use the Go version in its `go.mod`, then run the following in that checkout.
 
@@ -78,7 +91,7 @@ Save the generator from [API clients](clients.md#typescript) as `generate.mjs`. 
 
 ```sh
 node generate.mjs
-pnpm exec tsc --target ES2022 --module NodeNext --outDir dist generated/client.ts
+pnpm exec tsc --ignoreConfig --target ES2022 --module NodeNext --outDir dist generated/client.ts
 mkdir -p .tmp
 node verify.mjs http://127.0.0.1:8080/luvia seed .tmp/ticket.json
 ```
@@ -103,6 +116,6 @@ Copy the updated `luxo.schema.json` into the consumer. Regenerate and recompile 
 
 ```sh
 node generate.mjs
-pnpm exec tsc --target ES2022 --module NodeNext --outDir dist generated/client.ts
+pnpm exec tsc --ignoreConfig --target ES2022 --module NodeNext --outDir dist generated/client.ts
 node verify.mjs http://127.0.0.1:8080/luvia verify-migration .tmp/ticket.json
 ```
