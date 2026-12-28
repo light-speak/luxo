@@ -87,7 +87,7 @@ LOCAL_TOOLS = {".github/workflows/test.yml", ".github/workflows/vscode.yml"} | {
     "check", "pre-commit", "check-go.sh", "check-node.sh", "lint.sh", "changed_go.py", "changed_sdk.py",
     "changed_go_test.py", "changed_sdk_test.py", "check_test.py",
     "verified_merge.py", "verified_merge_test.py", "classify-ci-scope.sh",
-    "test-codegen-shard.sh", "verify-swift-native.sh",
+    "test-codegen-shard.sh", "merge_codegen_coverage.py", "verify-swift-native.sh",
 )}
 EXACT_TEST = re.compile(r"\^(Test(?:[A-Z0-9_][A-Za-z0-9_]*)?)\$")
 GENERATED_MARKER = re.compile(rb"^// Code generated .* DO NOT EDIT\.$", re.MULTILINE)
@@ -249,15 +249,29 @@ def passing_tests(results):
     return {name.partition('/')[0] for _, name in passed - parents}
 
 
+def exact_test_names(pattern):
+    alternatives = pattern.split("|")
+    if len(alternatives) > 1 and pattern.endswith(")$"):
+        for opening, prefix in (("^(", ""), ("^Test(", "Test")):
+            if pattern.startswith(opening):
+                members = pattern[len(opening):-2].split("|")
+                if not all(members):
+                    return ()
+                alternatives = [f"^{prefix}{name}$" for name in members]
+                break
+    matches = [EXACT_TEST.fullmatch(alternative) for alternative in alternatives]
+    return tuple(match[1] for match in matches) if all(matches) else ()
+
+
 def focused_packages(pattern, selected, test_files):
-    exact = EXACT_TEST.fullmatch(pattern)
-    if not exact:
+    names = exact_test_names(pattern)
+    if not names:
         return selected
-    # Every declaration contains the name as a word. Go decides whether the
-    # candidate actually declares and runs the test.
-    name = re.compile(rb"\b" + exact[1].encode("ascii") + rb"\b")
+    # Every declaration contains its name as a word. Go decides whether the
+    # candidate actually declares and runs any requested test.
+    name_pattern = re.compile(rb"\b(?:" + b"|".join(name.encode("ascii") for name in names) + rb")\b")
     return {directory: reason for directory, reason in selected.items()
-            if any(name.search((Path(directory) / file).read_bytes()) for file in test_files.get(directory, []))}
+            if any(name_pattern.search((Path(directory) / file).read_bytes()) for file in test_files.get(directory, []))}
 
 
 def focused_tests(pattern, packages, plan, expected=()):
