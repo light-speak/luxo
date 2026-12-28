@@ -52,9 +52,9 @@ if [[ "$suite" == all || "$suite" == kotlin ]]; then
     --no-daemon --warning-mode fail
   run kotlin-gradle "$core_dir/packages/kotlin" ./gradlew :gradle-plugin:test --no-daemon --warning-mode fail
   run kotlin-direct "$core_dir" go run ./tests/sdk-interop -run -- ./packages/kotlin/gradlew \
-    -p tests/sdk-interop/kotlin build --project-cache-dir .tmp/gradle-cache --no-daemon --warning-mode fail
+    -p tests/sdk-interop/kotlin build --no-daemon --warning-mode fail
   run kotlin-gateway "$core_dir" go run ./tests/sdk-interop -run -gateway -- ./packages/kotlin/gradlew \
-    -p tests/sdk-interop/kotlin build --project-cache-dir .tmp/gradle-cache --no-daemon --warning-mode fail
+    -p tests/sdk-interop/kotlin build --no-daemon --warning-mode fail
 fi
 if [[ "$suite" == all || "$suite" == swift ]]; then
   swift_dir=$(cd "$swift_dir" && pwd)

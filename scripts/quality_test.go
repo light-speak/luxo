@@ -462,6 +462,65 @@ func TestSDKInteropCIIncludesBothTopologies(t *testing.T) {
 	}
 }
 
+func TestSDKAcceptanceDriverListsSupportedSuites(t *testing.T) {
+	const driver = "../tests/sdk-interop/acceptance.sh"
+	if out, err := exec.CommandContext(t.Context(), "bash", "-n", driver).CombinedOutput(); err != nil {
+		t.Fatalf("parse SDK acceptance driver: %v\n%s", err, out)
+	}
+	out, err := exec.CommandContext(t.Context(), "bash", driver, "--list").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "all ts dart kotlin swift" {
+		t.Fatalf("list SDK acceptance suites: %v\n%s", err, out)
+	}
+}
+
+func TestSDKAcceptanceDriverChecksKotlinTopologies(t *testing.T) {
+	const driver = "tests/sdk-interop/acceptance.sh"
+	const direct = "go run ./tests/sdk-interop -run -- ./packages/kotlin/gradlew -p tests/sdk-interop/kotlin build --no-daemon --warning-mode fail\n"
+	const gateway = "go run ./tests/sdk-interop -run -gateway -- ./packages/kotlin/gradlew -p tests/sdk-interop/kotlin build --no-daemon --warning-mode fail\n"
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprint(fail), func(t *testing.T) {
+			fixture := newQualityFixture(t)
+			fixture.write(t, driver, readQualityFile(t, "../"+driver))
+			fixture.write(t, "packages/kotlin/gradlew", "#!/bin/sh\nexit 0\n")
+			fixture.write(t, "bin/git", "#!/bin/sh\nexit 0\n")
+			if fail {
+				fixture.tool(t, "go", `if [ "$4" = -gateway ]; then exit 42; fi`, false)
+			}
+			output, calls, err := fixture.run(t, "PATH=$PATH:/usr/bin:/bin bash "+driver+" kotlin")
+			if (err != nil) != fail || calls != direct+gateway {
+				t.Fatalf("Kotlin direct and gateway acceptance: %v\n%s\n%s", err, output, calls)
+			}
+			reports, err := filepath.Glob(filepath.Join(string(fixture), ".tmp", "sdk-acceptance.*", "results.tsv"))
+			if err != nil || len(reports) != 1 {
+				t.Fatalf("acceptance reports: %v %v", reports, err)
+			}
+			result := "PASS"
+			if fail {
+				result = "FAIL (42)"
+			}
+			want := "stage\tresult\nkotlin-generated\tPASS\nkotlin-gradle\tPASS\nkotlin-direct\tPASS\nkotlin-gateway\t" + result + "\n"
+			if got := readQualityFile(t, reports[0]); got != want {
+				t.Fatalf("acceptance report: %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestKotlinCompositeBuildsKeepSeparateProjectHistories(t *testing.T) {
+	// The consumer and included SDK both own :compileKotlin. Sharing a
+	// project cache makes each build invalidate the other task's history.
+	for _, step := range readQualityWorkflow(t).Jobs["sdk-kotlin"].Steps {
+		if strings.Contains(step.Run, "--project-cache-dir") {
+			t.Errorf("%s overrides the composite's per-project cache", step.Name)
+		}
+	}
+	for _, path := range []string{"../tests/sdk-interop/acceptance.sh", "../tests/sdk-interop/README.md"} {
+		if strings.Contains(readQualityFile(t, path), "--project-cache-dir") {
+			t.Errorf("%s overrides the composite's per-project cache", path)
+		}
+	}
+}
+
 func TestKotlinCIUsesVerifiedTemurinArchive(t *testing.T) {
 	job := readQualityWorkflow(t).Jobs["sdk-kotlin"]
 	const filename = "temurin-26.tar.gz"

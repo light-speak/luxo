@@ -16,7 +16,8 @@ class CheckTest(unittest.TestCase):
     def setUp(self):
         scratch = SCRIPTS.parent / ".tmp"
         scratch.mkdir(exist_ok=True)
-        tmp = tempfile.TemporaryDirectory(dir=scratch)
+        # Include a tool name to catch plans that confuse paths with commands.
+        tmp = tempfile.TemporaryDirectory(dir=scratch, prefix="gradle-checkout-")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -61,6 +62,8 @@ class CheckTest(unittest.TestCase):
         result = subprocess.run(["./scripts/" + entry, *args], cwd=self.root, env=self.env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.assertEqual(result.returncode != 0, fail, result.stdout)
+        if "--plan" in args:
+            return result.stdout.replace(str(self.root) + os.sep, "./")
         return result.stdout
 
     def test_worktree_includes_untracked_and_cross_module_dependents(self):
@@ -655,6 +658,20 @@ func TestIgnore(t *testing.T) {
         self.assertIn("go test ./scripts -count=1", plan)
         self.assertNotIn("lint.sh", plan)
         self.assertNotIn("pnpm", plan)
+
+    def test_interop_instructions_and_driver_do_not_change_generated_services(self):
+        for name in ("README.md", "acceptance.sh"):
+            self.write("tests/sdk-interop/" + name, "tooling\n")
+        plan = self.check("--plan")
+        self.assertIn("go test ./scripts -count=1", plan)
+        for unrelated in ("lint.sh", "pnpm", "dart", "gradle", "go run"):
+            self.assertNotIn(unrelated, plan)
+        self.write("tests/sdk-interop/schema.luxo", "model Example {}\n")
+        plan = self.check("--plan")
+        self.assertIn("lint.sh", plan)
+        self.assertIn("pnpm test src/go-consumer", plan)
+        self.assertIn("test/go_interop_test.dart", plan)
+        self.assertEqual(plan.count("go run ./tests/sdk-interop -run"), 4)
 
     def test_mixed_go_and_sdk_inputs_retain_both_checks(self):
         self.write("pkg/a/a.go", "package a\n\nconst X = 2\n")
@@ -1435,6 +1452,24 @@ sys.exit(int(os.environ.get("KOTLIN_CONSUMER_EXIT", "0")))
         plan = self.check("--plan")
         self.assertIn("./pkg/codegen", plan)
         self.assertIn("-count=1", plan)
+
+    def test_interop_tools_do_not_hide_pending_sdk_checks(self):
+        self.write("tests/sdk-interop/main.go", 'package main\n\nimport _ "example.org/check/pkg/a"\n')
+        self.git("add", ".")
+        baseline = self.git("write-tree")
+        self.write("pkg/a/a.go", "package a\n\nconst X = 7\n")
+        for name in ("README.md", "acceptance.sh"):
+            with self.subTest(name=name):
+                path = "tests/sdk-interop/" + name
+                self.write(path, "tooling\n")
+                plan = self.check("--base", baseline, "--plan")
+                (self.root / path).unlink()
+                self.assertEqual(plan.count("SDK interoperability: covered by PR checks"), 1, plan)
+                self.assertNotIn("go run ./tests/sdk-interop -run", plan)
+        self.write("tests/sdk-interop/schema.luxo", "model Example {}\n")
+        plan = self.check("--base", baseline, "--plan")
+        self.assertNotIn("SDK interoperability: covered by PR checks", plan)
+        self.assertEqual(plan.count("go run ./tests/sdk-interop -run"), 4)
 
     def test_transitive_sdk_checks_are_explicit_and_not_repeated(self):
         for directory in ("pkg/lsp", "tests/sdk-interop"):

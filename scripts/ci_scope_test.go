@@ -3,6 +3,7 @@ package scripts_test
 import (
 	"bytes"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -114,6 +115,16 @@ func TestCIScopeRequiresOrdinaryFilesWithKnownConsumers(t *testing.T) {
 		{"generated handlers", modified("pkg/codegen/handler.go"), "full"},
 		{"generated binary", modified("pkg/codegen/binary_write.go"), "full"},
 		{"catalog", modified("pkg/lockfile/lock.go"), "full"},
+		{"wire contract test", modified("internal/wire/contract_test.go"), "go-interop"},
+		{"lock validation test", modified("pkg/lockfile/validation_test.go"), "go-interop"},
+		{"new wire contract file", record("000000 100644", "A", "internal/wire/contract.go"), "full"},
+		{"removed lock reader", record("100644 000000", "D", "pkg/lockfile/read.go"), "full"},
+		{"unreviewed wire source", modified("internal/wire/labels.go") + modified("internal/wire/contract.go"), "full"},
+		{"unreviewed lock source", modified("pkg/lockfile/update.go") + modified("pkg/lockfile/read_members.go"), "full"},
+		{"wire contract with runtime", modified("internal/wire/contract.go") + modified("pkg/lux/codec/wire.go"), "full"},
+		{"wire contract with SDK", modified("packages/dart/lib/src/transport.dart") + modified("internal/wire/contract.go"), "full"},
+		{"lock reader with protocol corpus", modified("pkg/lockfile/read.go") + modified("pkg/lux/codec/testdata/protocol-v1.json"), "full"},
+		{"corpus with lock reader", modified("pkg/lux/codec/testdata/sealed-v1.json") + modified("pkg/lockfile/read.go"), "full"},
 		{"benchmark fixture and generator", modified("scripts/benchrun/fixture.go") + modified("pkg/codegen/model.go"), "go-interop"},
 		{"reference before benchmark", modified("docs/reference.md") + modified("scripts/benchrun/sealed_fixture.go") + modified("pkg/codegen/query.go"), "go-interop"},
 		{"reference after benchmark", modified("pkg/codegen/query.go") + modified("scripts/benchrun/sealed_fixture.go") + modified("docs/reference.md"), "go-interop"},
@@ -137,7 +148,7 @@ func TestCIScopeRequiresOrdinaryFilesWithKnownConsumers(t *testing.T) {
 		{"shared production before CLI", modified("pkg/semantic/member.go") + modified("cmd/luxo/gen.go"), "go-interop"},
 		{"LSP before shared production", modified("pkg/lsp/server.go") + modified("pkg/lux/pg/db.go"), "go-interop"},
 		{"LSP with SDK", modified("pkg/lsp/server.go") + modified("packages/react/src/index.ts"), "full"},
-		{"CLI with lock", modified("cmd/luxo/gen.go") + modified("pkg/lockfile/lockfile.go"), "full"},
+		{"CLI with audited lock", modified("cmd/luxo/gen.go") + modified("pkg/lockfile/lockfile.go"), "go-interop"},
 		{"CLI fixture", modified("cmd/luxo/testdata/example.go"), "full"},
 		{"mixed third party files", benchmarkFiles + modified("README.md") + modified("packages/dart/lib/foo.dart"), "full"},
 		{"Go and SDK test", modified("pkg/codegen/model.go") + modified("packages/dart/test/example_test.dart"), "full"},
@@ -194,6 +205,8 @@ func TestCIRaceScopeRequiresKnownSourceDirectories(t *testing.T) {
 		{"unknown test and compiler", "internal/other/other_test.go pkg/lexer/lexer.go", "go-interop"},
 		{"CLI and benchrun", "cmd/luxo/gen.go scripts/benchrun/sealed_fixture.go", "go-only"},
 		{"CLI and docs", "cmd/luxo/gen.go README.md", "go-interop"},
+		{"wire contract alone", "internal/wire/contract.go", "go-interop"},
+		{"lock contract alone", "pkg/lockfile/contract_test.go", "go-interop"},
 		{"compiler embeds a Go fixture", "pkg/codegen/testdata/encryption/contract_test.go", "full"},
 		{"Go fixture beside CLI", "cmd/luxo/fixtures/input.go", "go-only"},
 		{"protocol file", "pkg/codegen/wire.go", "full"},
@@ -212,6 +225,35 @@ func TestCIRaceScopeRequiresKnownSourceDirectories(t *testing.T) {
 				t.Fatalf("race scope = %q, %v, want %q", output, err, test.want)
 			}
 		})
+	}
+}
+
+func TestCISnapshotChangesKeepGoInteropWithBothRaceSuites(t *testing.T) {
+	paths := strings.Fields(`
+		cmd/luxo/internal/changes/contracts.go cmd/luxo/internal/changes/contracts_test.go
+		cmd/luxo/internal/changes/facts.go cmd/luxo/internal/changes/relations.go
+		cmd/luxo/internal/changes/relations_test.go cmd/luxo/internal/changes/report.go
+		cmd/luxo/internal/changes/report_bench_test.go cmd/luxo/internal/changes/schema_types.go
+		cmd/luxo/internal/changes/snapshot.go cmd/luxo/internal/changes/snapshot_test.go
+		docs/reference.md docs/reference.zh.md internal/wire/contract.go internal/wire/contract_test.go
+		pkg/codegen/identifiers.go pkg/lockfile/compatibility.go pkg/lockfile/contract_test.go
+		pkg/lockfile/lockfile.go pkg/lockfile/read.go pkg/lockfile/read_test.go pkg/lockfile/update.go
+		pkg/lockfile/update_test.go pkg/lockfile/validation.go pkg/lockfile/validation_test.go
+	`)
+	for _, order := range []string{"forward", "reverse"} {
+		t.Run(order, func(t *testing.T) {
+			const object = " 0123456789abcdef0123456789abcdef01234567"
+			var changes strings.Builder
+			for _, path := range paths {
+				changes.WriteString(":100644 100644" + object + object + " M\x00" + path + "\x00")
+			}
+			command := exec.CommandContext(t.Context(), "bash", "classify-ci-scope.sh", "--with-race")
+			command.Stdin = strings.NewReader(changes.String())
+			if output, err := command.CombinedOutput(); err != nil || string(output) != "go-interop\n" {
+				t.Fatalf("scope = %q, %v, want go-interop with full race coverage", output, err)
+			}
+		})
+		slices.Reverse(paths)
 	}
 }
 
@@ -357,6 +399,8 @@ func TestCISelectsOnlyIndependentChecks(t *testing.T) {
 		{"pkg/lexer/lexer.go", "go-interop", "runtime_race"},
 		{"pkg/lux/queue/memory_test.go", "go-only", "ts dart kotlin"},
 		{"pkg/codegen/query.go", "go-interop", "runtime_race"},
+		{"internal/wire/contract.go", "go-interop", ""},
+		{"pkg/lockfile/read.go", "go-interop", ""},
 		{"pkg/lux/api/protocol.go", "full", ""},
 		{"scripts/classify-ci-scope.sh", "full", ""},
 		{".github/workflows/test.yml", "full", ""},
