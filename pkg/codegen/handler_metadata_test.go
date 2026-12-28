@@ -16,7 +16,12 @@ func TestHandlerBindsTheEmittedSchemaDeclarations(t *testing.T) {
 		t.Fatal(input.Errors)
 	}
 	g := mustNewGenerator(t, GeneratorConfig{IDs: completeFixtureAPIIDs(input, StableIDs{})})
-	source, declarations := g.emitSchemaFile(input, "generated", nil, nil)
+	registration := g.planSchemaRegistration(input, nil, g.schemaModels(input.Files))
+	declarations := registration.apis
+	if err := g.validateAPIIDs(declarations); err != nil {
+		t.Fatal(err)
+	}
+	source := g.emitSchemaFile(input, "generated", nil, registration, nil)
 	if len(source) == 0 || len(declarations) != 1 || len(declarations[0].params) != 1 {
 		t.Fatalf("expected one declaration for quote, got %v", declarations)
 	}
@@ -121,6 +126,30 @@ func TestRequestDeclarationsRespectExplicitCRUDOverrideAcrossFiles(t *testing.T)
 		}
 		if params := exported.APIs["getUser"].Params; len(params) != 1 || params[0].Name != "name" {
 			t.Errorf("SDK schema disagrees with explicit API: %v", params)
+		}
+	}
+}
+
+func TestHandlerRegistrationWritesDirectly(t *testing.T) {
+	for _, sample := range []struct {
+		name, want string
+		local      bool
+	}{
+		{"listCompanies", "\trouter.HandleLocal(\"listCompanies\", handleListCompanies(app))\n", true},
+		{"état", "\trouter.Handle(\"état\", handleÉtat(app))\n", false},
+	} {
+		const runs = 25
+		var b strings.Builder
+		b.Grow((runs + 1) * len(sample.want))
+		n := testing.AllocsPerRun(runs, func() {
+			writeHandlerRegistrationMode(&b, sample.name, nil, sample.local)
+		})
+		if b.String() != strings.Repeat(sample.want, runs+1) {
+			t.Fatalf("wrong registration for %s: %q", sample.name, b.String())
+		}
+		// The only temporary string is the capitalized handler name.
+		if n > 1 {
+			t.Errorf("registration of %s allocated %g objects", sample.name, n)
 		}
 	}
 }

@@ -28,7 +28,7 @@ func TestSchemaQueryExportAndOverride(t *testing.T) {
 	file := &ast.File{Name: "origin/user/model.luxo", Models: []*ast.ModelDecl{model}}
 	result := &semantic.Result{Files: []*ast.File{file}}
 	s := schema.New()
-	if err := g.buildSchemaAPIs(s, result, nil); err != nil {
+	if err := g.buildSchemaAPIs(s, g.collectSchemaAPIs(result, nil), nil); err != nil {
 		t.Fatal(err)
 	}
 	apiName := ast.CRUDAPIName("User", "list")
@@ -49,7 +49,7 @@ func TestSchemaQueryExportAndOverride(t *testing.T) {
 	}
 	file.APIs = []*ast.ApiDecl{{Name: apiName, ReturnType: &ast.TypeRef{Name: "User", IsList: true}}}
 	s = schema.New()
-	if err := g.buildSchemaAPIs(s, result, nil); err != nil {
+	if err := g.buildSchemaAPIs(s, g.collectSchemaAPIs(result, nil), nil); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(s.APIs[apiName].Query, got) {
@@ -59,7 +59,7 @@ func TestSchemaQueryExportAndOverride(t *testing.T) {
 	file.APIs[0].Override = true
 	file.APIs[0].Body = &ast.Block{}
 	s = schema.New()
-	if err := g.buildSchemaAPIs(s, result, nil); err != nil {
+	if err := g.buildSchemaAPIs(s, g.collectSchemaAPIs(result, nil), nil); err != nil {
 		t.Fatal(err)
 	}
 	if s.APIs[apiName].Query != nil {
@@ -123,5 +123,49 @@ func TestQueryOperatorCapabilities(t *testing.T) {
 	writeQueryCapabilities(&output, nil)
 	if output.Len() != 0 {
 		t.Fatal(output.String())
+	}
+}
+
+func TestCRUDSchemaBuildsOnlyDeclaredParameters(t *testing.T) {
+	model := testModel("Probe", nil, []*ast.FieldDecl{
+		testField("key", "UUID", directive("id")),
+		testField("value", "Int", directive("range")),
+	})
+	operations := [...]string{"get", "list", "create", "update", "delete", "deleteMany"}
+	wantParams := [...][]string{{"id"}, {"page", "pageSize"}, {"key", "value"}, {"id", "value"}, {"id"}, {"ids"}}
+	for i, op := range operations {
+		declaration := buildCrudAPIInfo(model, op, "probe", nil)
+		if op != "list" && op != "update" && declaration.optionalParams != nil {
+			t.Errorf("%s built an unused optional-parameter map: %v", op, declaration.optionalParams)
+		}
+		if len(declaration.params) != len(wantParams[i]) {
+			t.Fatalf("%s got %d parameters, want %d", operations[i], len(declaration.params), len(wantParams[i]))
+		}
+		for j, param := range declaration.params {
+			if param.Name != wantParams[i][j] {
+				t.Errorf("%s parameter %d is %s, want %s", operations[i], j, param.Name, wantParams[i][j])
+			}
+			switch param.Name {
+			case "page", "pageSize":
+				if !declaration.optionalParams[param.Name] {
+					t.Errorf("list parameter %s should remain optional", param.Name)
+				}
+			case "key", "id", "ids":
+				if param.Type.Name != "UUID" || param.Type.IsList != (param.Name == "ids") || declaration.optionalParams[param.Name] {
+					t.Errorf("%s key has the wrong type or optionality: %+v", operations[i], param)
+				}
+			case "value":
+				if declaration.optionalParams[param.Name] != (operations[i] == "update") {
+					t.Errorf("%s value has the wrong optionality", operations[i])
+				}
+			}
+		}
+	}
+	noKey := testModel("NoKey", nil, nil)
+	for _, op := range []string{"get", "update", "delete", "deleteMany"} {
+		key := buildCrudAPIInfo(noKey, op, "probe", nil).params[0]
+		if key.Type.Name != "Int" || key.Type.IsList != (op == "deleteMany") {
+			t.Errorf("%s without explicit key = %+v", op, key)
+		}
 	}
 }
