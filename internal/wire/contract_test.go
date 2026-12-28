@@ -174,3 +174,27 @@ func TestValidateSpace(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateSpaceSingleDeclaration(t *testing.T) {
+	const maxID = 1<<31 - 1
+	id := func(i int) int { return i }
+	for _, n := range []int{1, maxID} {
+		items := map[string]int{"field": n}
+		seen := 0
+		check := func(name string, v int) error {
+			if name != "field" || v != n {
+				t.Fatalf("unexpected declaration %q=%d", name, v)
+			}
+			seen++
+			return nil
+		}
+		if got, err := ValidateSpace("single", items, id, maxID, check); err != nil || got != n || seen != 1 {
+			t.Fatalf("max=%d, err=%v, checks=%d", got, err, seen)
+		}
+		if allocs := testing.AllocsPerRun(100, func() {
+			_, _ = ValidateSpace("single", items, id, maxID, nil)
+		}); allocs != 0 {
+			t.Errorf("checking a single ID %d allocated %g times", n, allocs)
+		}
+	}
+}

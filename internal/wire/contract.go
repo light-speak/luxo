@@ -208,6 +208,10 @@ func ValidateSpace[T any](scope string, items map[string]T, idOf func(T) int, li
 			identifierErr = fmt.Errorf("luxo.lock %s ID %d is outside 1..%d", scope, id, limit)
 			continue
 		}
+		// A single declaration cannot collide, even if its ID is sparse.
+		if len(items) == 1 {
+			return id, nil
+		}
 		var duplicate bool
 		if id <= len(local)*64 {
 			word, bit := (id-1)/64, uint64(1)<<((id-1)%64)

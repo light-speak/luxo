@@ -382,7 +382,7 @@ func matchesPagination(lf *lockfile.LockFile, method *lockfile.APILock, api *sch
 	// The compiler injects both parameters. Schema only exposes the size.
 	pageSize := method.Params["pageSize"]
 	size, err := strconv.Atoi(pageSize.Missing().Default)
-	if err != nil || size <= 0 || size > 100 || size != api.DefaultPageSize || pageSize.Type != "Int" {
+	if err != nil || size != api.DefaultPageSize || size <= 0 || size > 100 || pageSize.Type != "Int" {
 		return false
 	}
 	page := method.Params["page"]
