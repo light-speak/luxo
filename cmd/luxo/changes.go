@@ -34,11 +34,33 @@ func newChangesCommand() *cobra.Command {
 			return changes.Write(cmd.OutOrStdout(), report)
 		},
 	}
-	flags := cmd.Flags()
+	flags := cmd.PersistentFlags()
 	flags.StringVar(&opts.from, "from", "", "Baseline local Git revision / 基线本地 Git 修订")
 	flags.StringVar(&opts.to, "to", "", "Target local Git revision / 目标本地 Git 修订")
 	flags.StringVar(&opts.baseDir, "base-dir", "", "Baseline application directory / 基线应用目录")
 	flags.StringVar(&opts.targetDir, "target-dir", "", "Target application directory / 目标应用目录")
+	cmd.AddCommand(&cobra.Command{
+		Use:   "tests",
+		Short: "Explain a test plan using a JSON inventory on stdin / 从标准输入读取测试清单并解释测试范围",
+		Long: "Compare local snapshots and propose a test plan. No test is executed or skipped. " +
+			"For a full comparison, supply target.results and target.suite from a fresh run of every test. " +
+			"Check comparison.passed for the test outcome. A successful command only means a report was produced.\n\n" +
+			"比较本地快照，生成计划供核对。命令不会执行或跳过测试。要核对漏测，请用同一轮新全测的 target.results 和 target.suite。" +
+			"命令成功只说明报告已生成，测试结果看 comparison.passed。",
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			baseline, target, err := opts.inputs(cmd)
+			if err != nil {
+				return err
+			}
+			report, err := changes.PlanTests(cmd.Context(), baseline, target, cmd.InOrStdin())
+			if err != nil {
+				return err
+			}
+			return changes.WriteTestReport(cmd.OutOrStdout(), report)
+		},
+	})
 	return cmd
 }
 

@@ -809,6 +809,57 @@ In `luxo changes`, the `behavior` item lists changes found in verified Luxo sour
 
 `storage[].migrations` follows the default runner's numeric order for `migrations/*.sql`. The first `UP` section contributes to the forward history of a column. Rollback locations are labeled `down`. If a column appears only in rollback SQL, the report keeps those locations and marks its forward history as unknown. SQL in a module directory appears separately in `moduleReferences`. Both lists include dot-prefixed SQL filenames. The default runner executes only the top-level files.
 
+### Evaluate test selection in shadow mode
+
+`luxo changes tests` reads a runner inventory from stdin and prints a JSON plan with `plan.shadow` set to `true`. It never runs or skips tests. Both snapshots need source, a v3 `luxo.lock`, and a `luxo.schema.json` that matches the compiler output. Use the same snapshot flags as `luxo changes`.
+
+From the repository root, use the Go consumer example and `jq` to preview a plan for one API against the same snapshot. The example uses the reported revision digests and omits test evidence, so `get-user` receives a `run` decision.
+
+```sh
+cd tests/go-consumer
+luxo gen && luxo gen --check
+luxo changes --base-dir . |
+  jq 'def inventory($revision):
+        {revision: $revision, cases: {"get-user": {entries: ["api:user/getUser"]}}};
+      .sources.application |
+      {format: 1, baseline: inventory(.baseline.digest), target: inventory(.target.digest)}' |
+  luxo changes tests --base-dir .
+```
+
+For a full comparison, supply `format: 1` with `baseline` and `target` objects from a trusted runner. Each side has a `revision` from `luxo changes` and `cases` keyed by stable test IDs. The runner supplies each case's `entries` using actual entry IDs and its `inputs` with the `test`, `fixtures`, `dependencies`, `generator`, `migrations`, `configuration`, `toolchain`, and `environment` digests. Use `sha256:` followed by 64 lowercase hex digits for each digest, including one for any intentionally empty input.
+
+Each side can provide `contractSources`, mapping IDs from its `luxo.contracts.json` to digests of the relevant requirement text. Luxo verifies those IDs without opening the linked documents. Missing, invalid, or changed contract digests mark the linked cases for rerun.
+
+Before running tests on either snapshot, the runner must pass `luxo gen --check` in that snapshot to verify its generated files against the source. Freeze the inventory and get its `inputKey` values **before** starting each run. Save them with the results. If target inputs change during execution, start a new full target run with the updated inventory and keys.
+
+Confirm that the entire baseline suite passed, including setup and teardown, before supplying its receipts in `baseline.results`, keyed by test ID. Each receipt includes `revision`, `testId`, `runId`, `key`, and boolean `passed`. Use the decision's `inputKey` as `key`. To get baseline keys, first plan the baseline against itself with the baseline inventory on both sides. A `reuse-candidate` needs a matching passing baseline receipt, unchanged inputs, and unchanged behavior at its bound entries. If a bound entry reaches unknown behavior, a clock, randomness or scheduling-sensitive work such as detached `async` or parallel `await` tasks that can fail or have effects, the plan recommends `run`. A scheduler can change the result even when the inputs match. The reason `async-entry` identifies the affected entry.
+
+Run the entire target suite independently, including reuse candidates. Give every target receipt and shard the same new `runId` that is absent from the baseline. Put the receipts in `target.results`. Once all processes exit, add the overall outcome next to `results`, for example `"suite": {"runId": "target-c", "status": "passed"}`.
+
+Use `passed` only for a successful run. Use `failed` for a completed suite with failing tests and `incomplete` for build, setup, teardown or shard errors. A missing, mismatched or inconsistent suite outcome sets `comparison.suiteIssue` and blocks reuse.
+
+`plan.fullReasons` explains why a change requires a full run. Adding a top-level function can change what an existing call resolves to. `plan.uncovered` lists affected entries without a binding in the test inventory. An internal service may have received a real call through a native adapter even if only the public API was registered.
+
+**Check `comparison.passed` to see whether the tests passed.** A successful command means it produced a report. You can get `complete: true`, `passed: false` and `blockReuse: false` together when the plan selected the failing test. The release still fails. `failed` lists all valid failures and `missed` lists failures marked `reuse-candidate` by the plan.
+
+`mixedRuns: true` means valid target receipts came from different runs. `invalid` lists missing or mismatched receipts. `blockReuse: true` blocks reuse when the comparison is incomplete or coverage gaps or unresolved decisions remain. Keep running the full target suite even after a passing comparison.
+
+Run the [complete example](../tests/shadow-test-plan/verify.sh) from the repository root with Go, Bash, jq and a SHA-256 command-line tool. In a standalone checkout without a Go workspace, run `sh scripts/setup-modules.sh .` once first.
+
+The example generates a temporary service, sends requests to two handlers and compares two Go test runs. Append `fail` for a failed assertion, `skip` for a skipped test or `suite` for a process that exits with an error after both tests pass. With `fail-suite`, both an assertion and teardown fail. The report retains the failed test and blocks reuse. All four variants exit with status 1.
+
+```sh
+mkdir -p .tmp
+go build -o .tmp/luxo ./cmd/luxo
+bash tests/shadow-test-plan/verify.sh .tmp/luxo
+```
+
+Append `test-change` to the last command to change only the greeting test input and expectation. Both tests rerun because the example fingerprints their shared `checks/` directory. A runner with per-test dependency information can use narrower inputs. Append `helper-change` to change an imported Go helper in the application module. Both cases rerun because the example shares one dependency digest. The greeting assertion fails, the full comparison records no missed case, and the script exits with status 1.
+
+The example fingerprints the Go files and embedded data selected by `go list -deps -test`, including imports from the application and local replacements. The verified Luxo outputs for this fixture are tracked through the behavior plan. If your runner cannot account for other inputs, such as files read at runtime or C headers outside the package, run the full suite and leave the corresponding input digest unset. Run `bash tests/shadow-test-plan/verify_dependencies.sh` to check Go input selection without compiling the service.
+
+Run `bash tests/shadow-test-plan/verify_receipts.sh` to check skipped tests, cached results and teardown failures without compiling the service. Replay from the Go test cache produces no new receipts for that package, even with coverage enabled.
+
 ### Encrypted fields
 
 **Beta.2 and earlier builds with the original CRUD generator can store plaintext despite `@encrypt`.** Rebuild with the updated compiler and matching core and PostgreSQL modules. Inspect existing rows before switching over.

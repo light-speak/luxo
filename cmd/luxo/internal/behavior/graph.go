@@ -34,11 +34,12 @@ type Step struct {
 }
 
 type Node struct {
-	ID     string `json:"id"`
-	At     Site   `json:"at"`
-	Origin string `json:"origin,omitempty"`
-	Entry  bool   `json:"entry,omitempty"`
-	Steps  []Step `json:"steps,omitempty"`
+	ID                  string `json:"id"`
+	At                  Site   `json:"at"`
+	Origin              string `json:"origin,omitempty"`
+	Entry               bool   `json:"entry,omitempty"`
+	schedulingSensitive bool
+	Steps               []Step `json:"steps,omitempty"`
 }
 
 type Entry struct {
@@ -111,28 +112,25 @@ func (g *Graph) Declaration(id string) Site {
 	return Site{}
 }
 
-// ClockEntries lists the project entry IDs that can observe a clock or write
-// a generated timestamp. Reading previously stored timestamps is independent
-// of the current clock.
-func (g *Graph) ClockEntries() []string {
-	clock, _ := g.RuntimeEntries()
-	return clock
-}
-
-// RuntimeEntries lists the entry IDs that can reach a clock or a random value.
-// A generated UUID is a random value. Reading an existing UUID has no such effect.
-func (g *Graph) RuntimeEntries() (clock, random []string) {
-	var clockRoots, randomRoots []string
+// RuntimeEntries reports inputs a source snapshot cannot fix. Generating
+// a timestamp or UUID uses runtime state. Stored values are stable on read.
+// Detached work and parallel await tasks can change observable effects
+// through scheduling alone.
+func (g *Graph) RuntimeEntries() (clock, random, async []string) {
+	var clockRoots, randomRoots, asyncRoots []string
 	for id, node := range g.nodes {
 		var usesClock, usesRandom bool
+		usesAsync := node.schedulingSensitive
 		for _, step := range node.Steps {
 			switch runtimeStepKind(step) {
 			case "clock":
 				usesClock = true
 			case "random":
 				usesRandom = true
+			case "async":
+				usesAsync = true
 			}
-			if usesClock && usesRandom {
+			if usesClock && usesRandom && usesAsync {
 				break
 			}
 		}
@@ -142,13 +140,16 @@ func (g *Graph) RuntimeEntries() (clock, random []string) {
 		if usesRandom {
 			randomRoots = append(randomRoots, id)
 		}
+		if usesAsync {
+			asyncRoots = append(asyncRoots, id)
+		}
 	}
-	return g.entriesReaching(clockRoots, "clock"), g.entriesReaching(randomRoots, "random")
+	return g.entriesReaching(clockRoots, "clock"), g.entriesReaching(randomRoots, "random"), g.entriesReaching(asyncRoots, "async")
 }
 
 func runtimeStepKind(step Step) string {
 	switch step.Kind {
-	case "clock", "random":
+	case "clock", "random", "async":
 		return step.Kind
 	case "visibility-claim":
 		return "clock"
@@ -183,6 +184,18 @@ func (g *Graph) entriesReaching(roots []string, kind string) []string {
 	}
 	slices.Sort(entries)
 	return entries
+}
+
+// EntryIDs returns callable roots without traversing every operation.
+func (g *Graph) EntryIDs() []string {
+	var ids []string
+	for id, node := range g.nodes {
+		if node.Entry {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids
 }
 
 // Resolve accepts a qualified ID or an unambiguous module/name or short name.

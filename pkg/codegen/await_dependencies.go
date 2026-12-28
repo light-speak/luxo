@@ -100,6 +100,17 @@ func (b *awaitBatches) bind(c *compiler, name, destination string, level int, va
 }
 
 func (b *awaitBatches) level(value ast.Expr, c *compiler) int {
+	if b.refs.objects != nil {
+		b.refs.objects.begin(c)
+	}
+	level := b.resultLevel(value, c.vars)
+	if b.refs.trackWrites {
+		b.current = b.captureEffects(c.bindings)
+	}
+	return level
+}
+
+func (b *awaitBatches) resultLevel(value ast.Expr, bindings map[string]valType) int {
 	if len(b.levels) == 0 && !b.refs.trackWrites {
 		return 0
 	}
@@ -110,10 +121,7 @@ func (b *awaitBatches) level(value ast.Expr, c *compiler) int {
 	clear(b.refs.shadow)
 	clear(b.refs.found)
 	clear(b.refs.writes)
-	b.refs.outer = c.vars
-	if b.refs.objects != nil {
-		b.refs.objects.begin(c)
-	}
+	b.refs.outer = bindings
 	b.refs.expression(value)
 	level := 0
 	for name := range b.refs.found {
@@ -121,10 +129,78 @@ func (b *awaitBatches) level(value ast.Expr, c *compiler) int {
 			level = max(level, previous+1)
 		}
 	}
-	if b.refs.trackWrites {
-		b.current = b.captureEffects(c.bindings)
-	}
 	return level
+}
+
+type awaitScheduleGroup struct {
+	hasTask, observable bool
+}
+
+// AwaitCanObserveScheduling reports whether a checked await can run a
+// potentially effectful or fallible expression alongside another task.
+// When resultExpressions is true, the block's expression statements provide
+// results and run as tasks. Otherwise, they join the group before executing.
+// Declarations are grouped by their dependencies in both forms.
+func AwaitCanObserveScheduling(expr *ast.AwaitExpr, resultExpressions bool) bool {
+	if expr == nil || expr.Body == nil || len(expr.Body.Stmts) < 2 {
+		return false
+	}
+	var batches awaitBatches
+	var bindings map[string]valType
+	var groups []awaitScheduleGroup
+	for _, statement := range expr.Body.Stmts {
+		value, declaration := awaitScheduledExpression(statement, resultExpressions)
+		if value == nil {
+			groups = groups[:0]
+			clear(batches.levels)
+			clear(bindings)
+			continue
+		}
+		level := batches.resultLevel(value, bindings)
+		for len(groups) <= level {
+			groups = append(groups, awaitScheduleGroup{})
+		}
+		group := &groups[level]
+		observable := expressionNeedsOrderedEvaluation(value)
+		if group.hasTask && (group.observable || observable) {
+			return true
+		}
+		*group = awaitScheduleGroup{hasTask: true, observable: observable}
+		if declaration == nil {
+			continue
+		}
+		if bindings == nil {
+			bindings = make(map[string]valType)
+			batches.levels = make(map[string]int)
+		}
+		if len(declaration.Names) != 0 {
+			for _, name := range declaration.Names {
+				bindAwaitDependency(bindings, batches.levels, name, level)
+			}
+		} else {
+			bindAwaitDependency(bindings, batches.levels, declaration.Name, level)
+		}
+	}
+	return false
+}
+
+func awaitScheduledExpression(statement ast.Stmt, results bool) (ast.Expr, *ast.ValStmt) {
+	switch s := statement.(type) {
+	case *ast.ValStmt:
+		return s.Value, s
+	case *ast.ExprStmt:
+		if results {
+			return s.Expr, nil
+		}
+	}
+	return nil, nil
+}
+
+func bindAwaitDependency(bindings map[string]valType, levels map[string]int, name string, level int) {
+	if name != "_" {
+		bindings[name] = valType{}
+		levels[name] = level
+	}
 }
 
 type awaitRegion struct {

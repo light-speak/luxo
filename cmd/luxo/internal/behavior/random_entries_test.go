@@ -5,6 +5,55 @@ import (
 	"testing"
 )
 
+func TestRuntimeEntriesFollowParallelListenerWork(t *testing.T) {
+	g := fixture(t, "jobs", `
+event Requested(value: Int)
+api publish(value: Int): Int { emit Requested(value: value) return value }
+`, "worker", `
+fn verify(value: Int): Int {
+ if value == 0 { throw error.NotFound }
+ return value
+}
+on Requested {
+ await {
+  val left = verify(1)
+  val right = verify(2)
+ }
+}
+api serial(): Int {
+ await {
+  verify(1)
+  verify(2)
+ }
+ return 3
+}
+`)
+	clock, random, async := g.RuntimeEntries()
+	if len(clock) > 0 || len(random) > 0 || !slices.Equal(async, []string{"api:jobs/publish"}) {
+		t.Fatalf("listener effects should reach the publishing API only: %v / %v / %v", clock, random, async)
+	}
+}
+
+func TestRuntimeEntriesIdentifyDetachedWorkAtCallingEntries(t *testing.T) {
+	g := fixture(t, "jobs", `
+fn notify() { async { print("sent") } }
+api queue(): Int { notify() return 1 }
+api mixed(): DateTime {
+ async { print(math.random()) }
+ return now()
+}
+api lookup(): Int { return 7 }
+`)
+	if got := g.EntryIDs(); !slices.Equal(got, []string{"api:jobs/lookup", "api:jobs/mixed", "api:jobs/queue"}) {
+		t.Fatalf("entry inventory includes helpers or omits APIs: %v", got)
+	}
+	clock, random, async := g.RuntimeEntries()
+	if !slices.Equal(clock, []string{"api:jobs/mixed"}) || !slices.Equal(random, clock) ||
+		!slices.Equal(async, []string{"api:jobs/mixed", "api:jobs/queue"}) {
+		t.Fatalf("clock = %v, random = %v, detached = %v", clock, random, async)
+	}
+}
+
 func TestRuntimeEntriesSeparateClockRandomAndKnownReads(t *testing.T) {
 	g := fixture(t, "draw", `
 model Ticket @noTime @crud(only: [create]) { id: UUID @id @auto note: String }
@@ -99,11 +148,7 @@ api watch: Int @stream(Changed)
 
 func requireRuntimeEntries(t *testing.T, graph *Graph, wantClock, wantRandom []string) {
 	t.Helper()
-	runtimeGraph, ok := any(graph).(interface{ RuntimeEntries() ([]string, []string) })
-	if !ok {
-		t.Fatal("behavior graph does not report runtime-dependent entries")
-	}
-	clock, random := runtimeGraph.RuntimeEntries()
+	clock, random, _ := graph.RuntimeEntries()
 	if !slices.Equal(clock, wantClock) || !slices.Equal(random, wantRandom) {
 		t.Fatalf("clock entries = %v, want %v; random entries = %v, want %v", clock, wantClock, random, wantRandom)
 	}

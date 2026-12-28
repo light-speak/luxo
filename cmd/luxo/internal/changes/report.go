@@ -247,6 +247,10 @@ func (b *reportBuffer) Write(data []byte) (int, error) {
 // Write encodes one Studio-compatible document. A size rejection occurs before
 // the destination is written.
 func Write(dst io.Writer, report Report) error {
+	return writeReport(dst, report)
+}
+
+func writeReport[T Report | TestReport](dst io.Writer, report T) error {
 	var buffer reportBuffer
 	if err := json.MarshalWrite(&buffer, report, json.Deterministic(true), jsontext.EscapeForHTML(true)); err != nil {
 		if buffer.overflow {

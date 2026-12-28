@@ -64,11 +64,7 @@ api value(): Int { return 1 }
 
 func requireClockEntries(t *testing.T, graph *Graph, want []string) {
 	t.Helper()
-	clockGraph, ok := any(graph).(interface{ ClockEntries() []string })
-	if !ok {
-		t.Fatal("behavior graph does not report clock-dependent entries")
-	}
-	if got := clockGraph.ClockEntries(); !slices.Equal(got, want) {
+	if got, _, _ := graph.RuntimeEntries(); !slices.Equal(got, want) {
 		t.Fatalf("clock-dependent entries = %v, want %v", got, want)
 	}
 }

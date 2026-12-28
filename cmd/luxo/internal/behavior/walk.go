@@ -118,7 +118,9 @@ func (w *walker) children(index int, body *ast.Block) {
 func (w *walker) expression(kind string, e ast.Expr) int {
 	i := w.step(kind, "", "", e.GetPos())
 	text := render{w: w}
-	if arm, ok := e.(*ast.LambdaExpr); ok && (kind == "result" || kind == "else") {
+	if await, ok := e.(*ast.AwaitExpr); ok && kind == "evaluate" {
+		text.await(await, false)
+	} else if arm, ok := e.(*ast.LambdaExpr); ok && (kind == "result" || kind == "else") {
 		// A when arm uses a lambda AST without introducing an implicit it.
 		text.lambda(arm, false)
 	} else {
