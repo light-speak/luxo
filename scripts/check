@@ -78,16 +78,19 @@ def check_module_layout(changed, staged):
 
 def changes(args):
     diff = ("diff", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", "--name-only")
-    if args.staged:
-        return paths(*diff, "--cached")
-    others = paths("ls-files", "--others", "--exclude-standard")
     if args.base:
         base = git("rev-parse", "--verify", "--end-of-options", args.base + "^{tree}").decode().strip()
-    elif subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD"], stdout=subprocess.DEVNULL).returncode:
-        return others | paths("ls-files", "--cached") | paths(*diff)
     else:
-        base = "HEAD"
-    return others | paths(*diff, base)
+        head = subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD^{tree}"], stdout=subprocess.PIPE)
+        if head.returncode not in (0, 1):
+            head.check_returncode()
+        base = head.stdout.decode().strip()
+    if args.staged:
+        return paths(*diff, "--cached", *([base] if base else [])), base
+    others = paths("ls-files", "--others", "--exclude-standard")
+    if not base:
+        return others | paths("ls-files", "--cached") | paths(*diff), base
+    return others | paths(*diff, base), base
 
 
 def isolate_go_flags():
@@ -166,7 +169,7 @@ def schedule(args, directory, command, **extra):
         subprocess.run(command, cwd=directory, check=True, env={**os.environ, **extra})
 
 
-def completed_leaf(results):
+def passing_tests(results):
     # A skipped group can contain passing children. Conversely, a group with
     # only skipped children reports a successful parent.
     passed, parents = set(), set()
@@ -179,7 +182,7 @@ def completed_leaf(results):
                 action = "skip"
         if action == "pass" and results.get((pkg, name)) == "pass":
             passed.add(key)
-    return bool(passed - parents)
+    return {name.partition('/')[0] for _, name in passed - parents}
 
 
 def focused_packages(pattern, selected, test_files):
@@ -193,12 +196,12 @@ def focused_packages(pattern, selected, test_files):
             if any(name.search((Path(directory) / file).read_bytes()) for file in test_files.get(directory, []))}
 
 
-def focused_tests(args, packages):
-    cmd = ["go", "test", "-vet=off", "-json", "-count=1", "-timeout=75m", "-run", args.run, *packages]
+def focused_tests(pattern, packages, plan, expected=()):
+    cmd = ["go", "test", "-vet=off", "-json", "-count=1", "-timeout=75m", "-run", pattern, *packages]
     print("  Focused tests only:", shlex.join(cmd), flush=True)
-    if args.plan:
+    if plan:
         return
-    exact = EXACT_TEST.fullmatch(args.run)
+    exact = EXACT_TEST.fullmatch(pattern)
     requested = exact[1] if exact else None
     results = {}
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True) as process:
@@ -213,8 +216,44 @@ def focused_tests(args, packages):
                 print(event["Output"], end="")
         if process.wait():
             raise subprocess.CalledProcessError(process.returncode, cmd)
-    if not completed_leaf(results):
+    passed = passing_tests(results)
+    missing = sorted(set(expected) - passed)
+    if missing:
+        raise ValueError("Changed tests with no passing leaf: " + ", ".join(missing))
+    if not passed:
         raise ValueError("No matching Go tests completed")
+
+
+def quick_tests(args, scratch, changed, base):
+    print("Quick iteration only. Run ./scripts/check for dependency and coverage checks.", flush=True)
+    tests = [f for f in changed if f.endswith("_test.go") and Path(f).is_file()]
+    if tests:
+        workspace(scratch)
+        directories = sorted({f"./{Path(name).parent}" for name in tests})
+        _, _, _, active = package_graph(directories)
+        tests = [f for f in tests if Path(f).name in active.get(str(Path(f).parent), [])]
+    if not tests:
+        raise ValueError("No changed Go tests for this platform. Select an existing test with --run.")
+
+    previous = set()
+    if base:
+        tracked = git("-C", str(ROOT), "ls-tree", "-rz", "--name-only", base, "--", *tests)
+        previous = {os.fsdecode(name) for name in tracked.split(b"\0") if name}
+    files = {}
+    for f in tests:
+        old = git("-C", str(ROOT), "cat-file", "blob", f"{base}:{f}") if f in previous else b""
+        files[f] = [old.decode(), Path(f).read_bytes().decode()]
+    matches = json.loads(subprocess.check_output(
+        ["go", "run", "-buildvcs=false", "./scripts/testfocus"], input=json.dumps(files).encode()))
+    if not matches:
+        raise ValueError("No changed Go tests. For helpers or source-only edits use --run or ./scripts/check.")
+    groups = {}
+    for path, names in matches.items():
+        groups.setdefault(str(Path(path).parent), set()).update(names)
+    for directory in sorted(groups):
+        names = sorted(groups[directory])
+        selector = "^(" + "|".join(names) + ")$"
+        focused_tests(selector, ["./" + directory], args.plan, names)
 
 
 def uses_benchmark_fixture(changed):
@@ -330,7 +369,7 @@ def go_checks(args, scratch, changed, full):
     if args.static and any(not f.startswith(tuple(m + "/" for m in MODULES[1:])) for f in changed):
         schedule(args, ".", ["go", "mod", "tidy", "-diff"], GOWORK="off")
     if args.run:
-        focused_tests(args, packages)
+        focused_tests(args.run, packages, args.plan)
     elif not args.static:
         # Go's test cache cannot see dependencies read by subprocesses.
         consumers = {"scripts", "scripts/benchrun", *GENERATED_RUNNERS}
@@ -465,7 +504,7 @@ def example_checks(args, scratch, names, checked):
 
 
 def check(args, scratch):
-    names = changes(args)
+    names, base = changes(args)
     check_module_layout(names, args.staged)
     if args.staged and (names or args.all):
         # Even a clean diff can hide ignored Go sources or generated files.
@@ -473,6 +512,8 @@ def check(args, scratch):
         git("checkout-index", "--all", "--ignore-skip-worktree-bits", f"--prefix={source}/")
         os.chdir(source)
     if not names and not args.all:
+        if args.quick:
+            raise ValueError("No changed Go tests.")
         if args.run:
             raise ValueError("--run requires changed Go files")
         print("No changes to check.")
@@ -482,6 +523,8 @@ def check(args, scratch):
     # Load selectors from the snapshot after checking out a partial index.
     sys.path[0] = str(Path.cwd() / "scripts")
     go, docs, scripts, modules, full = classify(names, args.all)
+    if args.quick:
+        return quick_tests(args, scratch, go, base)
     if args.run and not go:
         raise ValueError("--run requires changed Go files")
     check_split_modules(args, scratch, names)
@@ -510,8 +553,11 @@ def main():
     parser.add_argument("--static", action="store_true", help="only run Go static checks")
     parser.add_argument("--all", action="store_true", help="run full Go checks and affected SDK checks")
     parser.add_argument("--plan", action="store_true", help="print checks without executing them")
+    parser.add_argument("--quick", action="store_true", help="only run new and edited Go tests for iteration")
     parser.add_argument("--run", help="top-level Go test regexp for iteration only")
     args = parser.parse_args()
+    if args.quick and (args.run is not None or args.static or args.all or args.module_layout):
+        parser.error("--quick cannot be combined with --run, --static, --all or --module-layout")
     if args.module_layout and (args.run is not None or args.static or args.all):
         parser.error("--module-layout cannot be combined with --run, --static or --all")
     if args.run is not None and (not args.run or "/" in args.run or args.static or args.all):

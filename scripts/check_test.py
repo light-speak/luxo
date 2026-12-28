@@ -41,6 +41,7 @@ class CheckTest(unittest.TestCase):
         self.write("scripts/example.go", "package scripts\n")
         for name in ("check", "pre-commit", "check-go.sh", "changed_go.py", "changed_sdk.py"):
             shutil.copy(SCRIPTS / name, self.root / "scripts")
+        shutil.copytree(SCRIPTS / "testfocus", self.root / "scripts/testfocus")
         self.git("add", ".")
         self.base = self.git("write-tree")
         self.env.update(GIT_AUTHOR_NAME="fixture", GIT_COMMITTER_NAME="fixture",
@@ -196,6 +197,83 @@ class CheckTest(unittest.TestCase):
         self.git("rm", impl)
         self.assertIn(f"GOOS={goos}", self.check("--staged", "--plan"))
         self.assertIn("undefined: platformValue", self.check(hook=True, fail=True))
+
+    def test_quick_runs_only_edited_go_tests_in_each_package(self):
+        old = '''package a
+
+import "testing"
+
+func TestUnrelated(t *testing.T) { t.Fatal("unrelated test ran") }
+func TestChanged(t *testing.T) {
+	t.Fatal("old test ran")
+}
+'''
+        self.write("pkg/a/a_test.go", old)
+        self.git("add", "pkg/a/a_test.go")
+        self.git("update-ref", "HEAD", self.git("commit-tree", self.git("write-tree"), "-p", "HEAD", "-m", "tests"))
+        base = self.git("rev-parse", "HEAD")
+        self.write("pkg/a/a.go", "package a\n\nconst X = 2\n")
+        self.write("pkg/a/a_test.go", old.replace('t.Fatal("old test ran")', 'if X != 2 {\n\t\tt.Fatal(X)\n\t}'))
+        self.git("add", "pkg/a/a_test.go")
+        self.write("pkg/c/c_test.go", 'package c_test\n\nimport "testing"\n\nfunc TestOther(t *testing.T) {}\n')
+        plan = self.check("--quick", "--plan", "--base", base)
+        self.assertIn("TestChanged", plan)
+        self.assertIn("TestOther", plan)
+        for unexpected in ["TestUnrelated", "./pkg/b", "go vet", "pnpm", "-cover"]:
+            self.assertNotIn(unexpected, plan)
+        output = self.check("--quick")
+        self.assertIn("TestChanged", output)
+        self.assertIn("TestOther", output)
+        self.assertIn("iteration", output)
+        self.assertIn("unrelated test ran", self.check(fail=True))
+
+    def test_quick_ignores_literals_and_reports_empty_or_skipped_runs(self):
+        source = '''package a
+import "testing"
+const example = %s
+func TestLowercase(t *testing.T) {}
+func TestSkipped(t *testing.T) { t.Skip("requires a real service") }
+'''
+        example = chr(96) + '\nfunc TestPhantom(t *testing.T) {}\n' + chr(96)
+        self.write("pkg/a/a_test.go", source % example)
+        self.assertNotIn("TestPhantom", self.check("--quick", "--plan"))
+        skipped = self.check("--quick", fail=True)
+        self.assertIn("TestSkipped", skipped)
+        self.assertIn("no passing", skipped.lower())
+        self.write("pkg/a/a_test.go", "package a\n\nfunc helper() {}\n")
+        self.assertIn("No changed Go tests", self.check("--quick", fail=True))
+        self.write("pkg/a/a_test.go", 'package a\nimport "testing"\nfunc TestNew(t *testing.T) { t.Fatal("red signal") }\n')
+        self.assertIn("red signal", self.check("--quick", fail=True))
+
+    def test_quick_uses_the_index_and_respects_package_build_tags(self):
+        self.assertIn("No changed Go tests", self.check("--quick", fail=True))
+        name = "cmd/luxo/cli_test.go"
+        original = 'package main\n\nimport "testing"\n\nfunc TestCLI(t *testing.T) {}\n'
+        self.write(name, original)
+        self.git("add", name)
+        self.write(name, original.replace("TestCLI", "TestDirty"))
+        self.write("pkg/a/other_test.go", "//go:build ignore\n\npackage a\nfunc TestNever() {}\n")
+        staged = self.check("--staged", "--quick")
+        self.assertIn("TestCLI", staged)
+        self.assertNotIn("TestDirty", staged)
+        plan = self.check("--quick", "--plan")
+        self.assertIn("TestDirty", plan)
+        self.assertNotIn("TestNever", plan)
+
+    def test_quick_handles_an_initial_index_and_syntax_errors(self):
+        self.git("update-ref", "-d", "HEAD")
+        name = "pkg/a/start_test.go"
+        self.write(name, 'package a\nimport "testing"\nfunc TestStart(t *testing.T) {}\n')
+        self.git("add", name)
+        self.assertIn("TestStart", self.check("--quick", "--staged", "--plan"))
+        self.assertIn("TestStart", self.check("--quick", "--plan"))
+        self.write(name, "package a\nfunc TestStart() {")
+        self.assertIn("start_test.go", self.check("--quick", "--plan", fail=True))
+
+    def test_quick_cannot_replace_a_gate_or_manual_selection(self):
+        for extra in [["--all"], ["--static"], ["--module-layout"], ["--run", "^TestName$"]]:
+            with self.subTest(extra=extra):
+                self.assertIn("--quick", self.check("--quick", *extra, fail=True))
 
     def test_focused_checks_never_claim_success_for_an_empty_selection(self):
         self.write("pkg/a/a_test.go", 'package a\n\nimport "testing"\n\nfunc TestGood(t *testing.T) {}\n')
