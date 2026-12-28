@@ -21,6 +21,31 @@ func TestAppendSelectFromContinuesOuterBindings(t *testing.T) {
 	}
 }
 
+func TestSelectUnboundedProjection(t *testing.T) {
+	for _, tt := range []struct {
+		fields []string
+		want   string
+	}{
+		{nil, "SELECT * FROM jobs"},
+		{[]string{}, "SELECT * FROM jobs"},
+		{[]string{"id"}, "SELECT id FROM jobs"},
+		{[]string{"jobs.id", "jobs.name AS title"}, "SELECT jobs.id, jobs.name AS title FROM jobs"},
+	} {
+		got, args := BuildSelectSQLStartingAt(12, "jobs", tt.fields, []Condition{}, []string{}, 0, 0)
+		if got != tt.want || args != nil {
+			t.Fatalf("fields %v: got %q %#v, want %q with no bindings", tt.fields, got, args, tt.want)
+		}
+	}
+
+	var b strings.Builder
+	b.WriteString("SELECT $1")
+	outer := []any{"label"}
+	args := AppendSelectFrom(&b, outer, "jobs", nil, nil, 0, 0)
+	if b.String() != "SELECT $1 FROM jobs" || len(args) != 1 || &args[0] != &outer[0] || args[0] != "label" {
+		t.Fatalf("composed projection = %q %#v", b.String(), args)
+	}
+}
+
 func TestSelectWindowWithoutConditionsOrOrder(t *testing.T) {
 	const prefix = "SELECT id FROM jobs"
 	for _, tt := range []struct {
