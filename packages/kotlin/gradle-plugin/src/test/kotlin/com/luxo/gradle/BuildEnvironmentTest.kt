@@ -2,6 +2,7 @@ package com.luxo.gradle
 
 import java.io.File
 import java.nio.file.Files
+import java.util.Properties
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -10,6 +11,23 @@ import kotlin.test.assertFalse
 
 class BuildEnvironmentTest {
     private enum class Outcome(val suffix: String) { SUCCESS(""), UP_TO_DATE(" UP-TO-DATE"), FROM_CACHE(" FROM-CACHE") }
+
+    private val fixtureLauncher by lazy {
+        val source = File(System.getProperty("luxo.testRootProjectDir"))
+        val settings = Properties().apply {
+            File(source, "gradle/wrapper/gradle-wrapper.properties").inputStream().use(::load)
+        }
+        val distribution = settings.getProperty("distributionUrl").substringAfterLast('/')
+        val version = System.getProperty("luxo.testGradleVersion")
+        check(distribution == "gradle-$version-bin.zip" || distribution == "gradle-$version-all.zip") {
+            "Fixture requires the Gradle version in $distribution, but the owning build uses $version"
+        }
+        val windows = System.getProperty("os.name").startsWith("Windows")
+        val home = File(System.getProperty("luxo.testGradleHome"))
+        val executable = File(home, if (windows) "bin/gradle.bat" else "bin/gradle")
+        check(executable.isFile) { "Missing Gradle launcher: $executable" }
+        if (windows) listOf("cmd", "/c", executable.absolutePath) else listOf(executable.absolutePath)
+    }
 
     @Test
     fun `owned network tests execute for every enabled fixture while ordinary tests stay incremental`() {
@@ -146,10 +164,6 @@ class BuildEnvironmentTest {
     }
 
     private fun runGradle(project: File, environment: Map<String, String>, expectedExit: Int, arguments: List<String>): String {
-        val source = File(System.getProperty("luxo.testRootProjectDir"))
-        val windows = System.getProperty("os.name").startsWith("Windows")
-        val wrapper = File(source, if (windows) "gradlew.bat" else "gradlew").absolutePath
-        val launcher = if (windows) listOf("cmd", "/c", wrapper) else listOf(wrapper)
         // The dependency cache is shared with the owning build. The daemon
         // registry belongs only to this fixture, including when stopping it.
         val options = listOf("--offline", "--console=plain", "--no-watch-fs",
@@ -157,7 +171,7 @@ class BuildEnvironmentTest {
             "-Dorg.gradle.daemon.registry.base=${fixtureDaemonRegistry(project).absolutePath}")
         val logName = if ("--stop" in arguments) "stop" else "invocation"
         val log = File(project, ".tmp/$logName.log").apply { parentFile.mkdirs() }
-        val builder = ProcessBuilder(launcher + options + arguments).directory(project).redirectErrorStream(true).redirectOutput(log)
+        val builder = ProcessBuilder(fixtureLauncher + options + arguments).directory(project).redirectErrorStream(true).redirectOutput(log)
         builder.environment().apply { clear(); putAll(environment) }
         val process = builder.start()
         try {

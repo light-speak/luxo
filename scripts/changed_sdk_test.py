@@ -14,6 +14,8 @@ VITE = "packages/vite-plugin"
 DART = "packages/dart"
 DART_TEST = ("python3", "-B", "../../scripts/changed_sdk.py")
 KOTLIN = "packages/kotlin"
+KOTLIN_PLUGIN_TEST = KOTLIN + "/gradle-plugin/src/test/kotlin/com/luxo/gradle/"
+KOTLIN_GRADLE = ["gradle", "--offline", "--no-daemon", "--warning-mode", "fail"]
 KOTLIN_INTEROP = "tests/sdk-interop/kotlin"
 VSCODE = "editors/vscode"
 
@@ -264,6 +266,27 @@ class ChangedSDKTest(unittest.TestCase):
         ])
         self.assertNotIn("build", argv)
 
+    def test_kotlin_known_plugin_test_runs_all_classes_in_the_plugin_task(self):
+        for name in ("BuildEnvironmentTest", "LuxoGradlePluginTest", "SelectionCompilationTest"):
+            with self.subTest(name=name):
+                self.assertEqual(sdk_checks([KOTLIN_PLUGIN_TEST + name + ".kt"]), [
+                    (KOTLIN, [*KOTLIN_GRADLE, ":gradle-plugin:test"]),
+                ])
+
+    def test_kotlin_plugin_test_mixed_unknown_and_removed_files_run_both_tasks(self):
+        environment = KOTLIN_PLUGIN_TEST + "BuildEnvironmentTest.kt"
+        selection = KOTLIN_PLUGIN_TEST + "SelectionCompilationTest.kt"
+        unknown = KOTLIN_PLUGIN_TEST + "OtherTest.kt"
+        expected = [(KOTLIN, [*KOTLIN_GRADLE, ":test", ":gradle-plugin:test"])]
+        for paths in ([selection, environment], [environment, f"{KOTLIN}/build.gradle.kts"],
+                      [selection, "pkg/lux/codec.go"], [environment, unknown], [unknown]):
+            with self.subTest(paths=paths):
+                self.assertEqual(sdk_checks(paths), expected)
+        with patch.object(Path, "is_file", return_value=False):
+            self.assertEqual(sdk_checks([environment]), expected)
+        checks = sdk_checks([selection], go_interop=True)
+        self.assertEqual([check for check in checks if check[0] == KOTLIN], expected)
+
     def test_external_kotlin_consumer_selects_only_generation_and_compile(self):
         root = "tests/kotlin-consumer"
         for path in ("settings.gradle.kts", "src/main/kotlin/app/Main.kt", "src/main/luxo/luxo.schema.json"):
@@ -299,6 +322,11 @@ class ChangedSDKTest(unittest.TestCase):
                 self.assertEqual(len(notes), 1)
                 self.assertIn("BuildEnvironmentTest", notes[0])
                 self.assertIn("CI", notes[0])
+                if path.startswith(KOTLIN_PLUGIN_TEST):
+                    self.assertIn("离线", notes[0])
+                    self.assertNotIn("未覆盖", notes[0])
+                else:
+                    self.assertIn("未覆盖", notes[0])
         self.assertEqual(sdk_notes([f"{KOTLIN}/src/main/kotlin/com/luxo/client/Codec.kt"]), [])
 
     def test_vscode_uses_node_tests_without_building_a_binary(self):

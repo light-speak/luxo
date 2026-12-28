@@ -777,6 +777,9 @@ func TestDartCIPinsBothSupportedToolchains(t *testing.T) {
 		}
 		if strings.TrimSpace(step.Run) == "python3 -B ../../scripts/changed_sdk.py --check-dart-web-metadata\n"+
 			"dart test -p node -c dart2js -c dart2wasm -j 1 test/web_suite.dart" {
+			if !strings.Contains(readQualityFile(t, "../packages/dart/README.md"), strings.TrimSpace(step.Run)) {
+				t.Error("Dart reproduction steps must include the web metadata check before the grouped suite")
+			}
 			web++
 		}
 		if step.ContinueOnError {

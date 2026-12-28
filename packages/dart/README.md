@@ -980,13 +980,14 @@ Wasm. It does not import `dart:html` or add reflection to the binary codec.
 Typed-data views preserve their byte offset and length when sent. Remote close
 events complete the message stream so pending calls report a network error.
 
-To reproduce CI, run these commands from this package directory with Node
-26.9.0, once with Dart 3.13.0 and once with Dart 3.13.4.
+To reproduce CI, use `packages/dart` in the Luxo repository with Python 3 and
+Node 26.9.0. Run once with Dart 3.13.0 and once with Dart 3.13.4.
 
 ```bash
 dart pub get
 dart analyze --fatal-infos
 dart test --concurrency=2
+python3 -B ../../scripts/changed_sdk.py --check-dart-web-metadata
 dart test -p node -c dart2js -c dart2wasm -j 1 test/web_suite.dart
 ```
 
