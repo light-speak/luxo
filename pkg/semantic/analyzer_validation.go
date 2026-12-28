@@ -713,7 +713,7 @@ func (a *Analyzer) resolveQueryMethod(method string, receiver *ResolvedType, mem
 		if member != nil && a.rejectSaveQueryReceiver(member, receiver, scope) {
 			return nil
 		}
-		if member != nil && a.callTarget != member {
+		if member != nil && a.callTarget() != member {
 			if receiver.LookupField(member.Field) != nil {
 				return a.resolveFieldAccess(member, receiver)
 			}

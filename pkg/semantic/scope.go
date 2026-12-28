@@ -215,3 +215,24 @@ type Reference struct {
 	Pos  token.Position
 	Kind string // "definition", "read", "write"
 }
+
+// Reuse only finished query boundaries. A nested block never sees an active scope.
+func (a *Analyzer) takeQueryScope(parent *Scope) *Scope {
+	child := a.spareQueryScope
+	if child == nil {
+		return parent.Child()
+	}
+	a.spareQueryScope = nil
+	child.parent = parent
+	return child
+}
+
+func (a *Analyzer) releaseQueryScope(child *Scope) {
+	// Do not retain large tables for the rest of a compilation.
+	if len(child.symbols) > 8 {
+		return
+	}
+	clear(child.symbols)
+	*child = Scope{symbols: child.symbols}
+	a.spareQueryScope = child
+}

@@ -247,5 +247,5 @@ func typedCollectionMethod(name string) bool {
 
 func (a *Analyzer) collectionMethodNeedsInvocation(member *ast.MemberExpr) bool {
 	kind := builtin.CollectionMethod(member.Field)
-	return a.callTarget != member && (kind == builtin.CollectionLambda || kind == builtin.CollectionJoin)
+	return a.callTarget() != member && (kind == builtin.CollectionLambda || kind == builtin.CollectionJoin)
 }
