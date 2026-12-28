@@ -205,6 +205,30 @@ func TestDecodeFieldMaskRejectsInvalidChildren(t *testing.T) {
 	}
 }
 
+func TestDecodeFieldMaskMultiSelectionUsesValidIDs(t *testing.T) {
+	model := &schema.Model{Name: "Boundary", Fields: []schema.Field{
+		{ID: -1, Name: "negative"},
+		{ID: codec.MaxSelectionFieldID + 1, Name: "tooLarge"},
+		{ID: 9, Name: "first"},
+		{ID: 0, Name: "zero"},
+		{ID: 1, Name: "second"},
+		{ID: codec.MaxSelectionFieldID, Name: "last"},
+	}}
+	for _, includeLast := range []bool{false, true} {
+		bitmap := testutil.Bytes(t)(codec.FieldMaskSet(nil, 1))
+		bitmap = testutil.Bytes(t)(codec.FieldMaskSet(bitmap, 9))
+		want := []*selection.Field{{Name: "first"}, {Name: "second"}}
+		if includeLast {
+			bitmap = testutil.Bytes(t)(codec.FieldMaskSet(bitmap, codec.MaxSelectionFieldID))
+			want = append(want, &selection.Field{Name: "last"})
+		}
+		fields, err := decodeFieldMask(testSelectionMask(bitmap), model, nil, 0)
+		if err != nil || !reflect.DeepEqual(fields, want) {
+			t.Fatalf("include max ID %t: got %s, error %v", includeLast, selection.Format(fields), err)
+		}
+	}
+}
+
 func TestDecodeFieldMaskRejectsUnknownBits(t *testing.T) {
 	s, model, _ := selectionFixture(t, 2, 2, 0)
 	for _, bitmap := range [][]byte{{0xff}, {0x04}, {0x81}} {

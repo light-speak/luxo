@@ -686,7 +686,11 @@ LUXO_RATE_LIMIT_NAMESPACE=shop:production
 
 在[成员关系示例](../editors/vscode/examples/membership/)目录运行 `luxo lint --json` 查看诊断，用 `luxo context Account.teams` 查询这条关系。诊断的结构化范围从第 0 行、第 0 列开始，列按 UTF-16 代码单元计。`field.at` 等位置字符串采用 `路径:行:列`，行列从 1 开始，每个 Unicode 码点算一列。`luxo gen --check` 还会检查生成文件与源码是否一致。
 
-应用已提交 v3 `luxo.lock` 和 `luxo.schema.json` 时，运行 `luxo changes --from HEAD > changes.json` 比较当前提交与工作目录。可用 `--to` 指定另一份本地提交，或用 `--base-dir` 和 `--target-dir` 比较两个项目目录。两份快照都要先用对应工具链生成。公开 Schema 中的 API 签名、筛选和排序条件、模型字段、类型、sealed 变体或枚举成员与同份快照的锁不一致时，命令会报错并停止输出报告。SDK 部分列出模型公开主键和各类型输入输出用途的变化。主键变化时，锁文件可能保持不变。Schema 文件内容不同时，报告保留两侧文件证据。仅改变排版或字段顺序不计为契约变更。要核对生成文件与源码是否一致，在各项目中运行 `luxo gen --check`。将 JSON 导入 Studio 查看契约差异。数据库迁移、实际部署和业务结果需单独验证。
+应用已提交 v3 `luxo.lock` 和 `luxo.schema.json` 时，运行 `luxo changes --from HEAD > changes.json` 比较当前提交与工作目录。可用 `--to` 指定另一份本地提交，或用 `--base-dir` 和 `--target-dir` 比较两个项目目录。两份快照都要先用对应工具链生成。
+
+任一侧的公开 Schema 缺少必填的类型信息，或其中的 API 签名、筛选和排序条件、模型字段、关联目标、类型、sealed 变体或枚举成员与同份快照的锁不一致时，命令会报错并停止输出报告。在两个项目中分别运行 `luxo gen --check`，核对所有生成物与源码是否一致。
+
+SDK 部分列出模型公开主键、生成的查询构建器和各类型输入输出用途的变化。主键或查询构建器变化时，锁文件可能保持不变。Schema 文件内容不同时，报告保留两侧文件证据。仅改变排版或字段顺序不计为契约变更。将 JSON 导入 Studio 查看契约差异。数据库迁移、实际部署和业务结果需单独验证。
 
 ### 字段加密
 
@@ -918,7 +922,7 @@ CI 用 `luxo gen --check --base-lock path/to/target.lock` 对照目标分支受�
 
 ### 发布与稳定性规范
 
-Swift 互通测试固定检出提交 `e0b82f7027df16ff7820bc48ba645ae7125476ee`，并验证 Swift 与核心的 `VERSION` 一致。该兼容性门禁覆盖 JSON 和 Binary 下的直连、网关调用、WebSocket 令牌续期和枚举滚动升级。发行验收还需完成远端检出及完整发行门禁。每次升级候选版本时记录受测提交和兼容矩阵。
+Swift 互通测试固定检出提交 `06c549997b7805d03b95afc169e77fb50e6d6abe`，并验证 Swift 与核心的 `VERSION` 一致。该兼容性门禁覆盖 JSON 和 Binary 下的直连、网关调用、WebSocket 令牌续期和枚举滚动升级。发行验收还需完成远端检出及完整发行门禁。每次升级候选版本时记录受测提交和兼容矩阵。
 
 只改 React 源码时，[Tests 工作流](../.github/workflows/test.yml)只判断改动范围并运行 React 任务，涵盖客户端依赖构建、单测、打包和类型检查。改动 TypeScript 客户端或 Vite 插件源码会检查全部三个 TypeScript 包。单独改 Dart 或 Kotlin 源码时运行对应套件。涉及共享代码或无法核实差异时保留完整自动检查。合并后，主线只有在核对通过 PR 成功记录、受测文件树、基线和分支提交后才会复用结果。证据不足时按正常流程选择测试。
 
@@ -1096,6 +1100,8 @@ JavaScript 开发与 SDK 联测的 Node 精确版本由 [`.node-version`](../.no
 
 Dart CI 在[工作流](../.github/workflows/test.yml)中分别锁定最低支持版本 3.13.0 和当前选定的稳定版本 3.13.4，共用同一套 analyze、VM、JavaScript/Wasm 与生成消费者检查。启动时核对实际编译器版本，版本漂移、预览渠道或工具执行失败都阻断，不把浮动 `stable` 当作可复现的验收基线。升级这个精确版本不提高 SDK 的最低要求，也不自动放行编译器变化带来的性能成本。
 
+Dart Web 每个编译目标只编译一次[测试入口](../packages/dart/test/web_suite.dart)。只改其中的用例时，本地运行对应的 VM 测试和 Node 套件。修改 Dart README 会选中示例测试。修改 Dart 共享代码、测试辅助文件或包依赖时，各运行一次完整 VM 套件和 Node 套件。用 `--staged` 核对 Dart 时，临时快照用已有缓存执行 `dart pub get --offline`，缺包则停止。
+
 Go 生成器与生成项目一起升级：数据库查询入口采用 `DB.QueryRows[T]`、`DB.QueryRow[T]`、`DB.QueryScalar[T]` 泛型方法，并保留已有包级调用兼容性，共用唯一实现。现有 `Query[T]`、创建/更新基类和 DataLoader 已复用泛型算法；模型 scanner、字段选择与编解码仍按 Schema 专门生成。`NativeResolver` 保留具体签名，不能改成声明独立类型参数的接口方法。
 
 #### 本地按改动检查
@@ -1105,21 +1111,39 @@ Go 生成器与生成项目一起升级：数据库查询入口采用 `DB.QueryR
 | 命令 | 适用场景 |
 | --- | --- |
 | `./scripts/check --plan` | 先看选了哪些包、原因和准备执行的命令 |
+| `./scripts/check --quick` | 开发时运行新增或改过的 Go 顶层测试和 TypeScript 测试文件。加 `--plan` 可先看选中范围 |
 | `./scripts/check --run '^TestTransactionResultTypes$'` | 调试受影响包中的指定 Go 用例。没有匹配或全部跳过会失败 |
 | `./scripts/check --base "$(git merge-base origin/main HEAD)"` | 检查整个分支，包含已提交的改动 |
+| `./scripts/check --independent --plan` | 预览 CLI、适配器和 Go 横评模块的独立检查。去掉 `--plan` 即可执行 |
 | `./scripts/check --all` | 完整检查 Go 并验证受影响的 SDK |
+
+边写回归测试边用 `--quick`。Go 快测比较当前平台和构建标签下的测试函数，默认对照 HEAD，也支持 `--base` 指定基线和 `--staged` 只读暂存区。每个选中的测试名在包内必须唯一，且至少有一个实际通过的用例。独立的 Go 消费示例和横评模块需要生成配套文件，改动其测试时直接运行 `./scripts/check`。只改 Go 实现、测试辅助函数或夹具时，用 `--run` 指定已有测试。
+
+TypeScript 快测使用本地依赖，运行 `packages/client`、`packages/react` 和 `packages/vite-plugin` 中有改动的 `.test.ts` 和 `.test.tsx` 文件。每个选中的文件至少要有一个用例通过。TypeScript 快测读取工作树，暂存区含 TypeScript 测试改动时会拒绝 `--staged`。提交前用 `./scripts/check` 核对反向依赖、静态检查和相关联测。
 
 只改 Go 测试时选本包。改生产代码会追踪反向依赖、测试导入以及已知的生成代码使用方。无法确定范围时扩大到完整 Go 检查。检查器保留构建标签和并行设置，忽略继承的 Go 用例过滤和源码替换参数。
 
+CLI 或适配器只更新本地 Luxo 模块的 ZIP 校验和时，默认检查会对比变更前后的依赖图，保留独立模块检查。有源码改动时，继续检查受影响的调用方。依赖图无法核实时运行全量 Go 检查。发版时另行核对归档内容。
+
 Go 遍历包时会跳过嵌套的 `go.mod`。新增模块时要登记本地和 CI 检查，运行 `./scripts/check --module-layout` 核对暂存区的模块清单。改动 CLI 或 Go 适配器时，默认检查和提交钩子还会用依赖文件的临时副本，在 `go.work` 之外解析该模块的依赖，发现漏写的声明，不改原文件。
 
-改动横评的 Go 代码或回显样例时，只在临时工作区检查受影响的模块，不启动性能横评。改动 `tests/kotlin-consumer/` 时，通过临时回环端口提供仓库中的 Schema，用离线 Gradle 生成并编译这个消费者。
+受影响的 Go 横评模块在临时工作区运行 vet 和测试。性能横评单独执行。修改共用的准备脚本会检查所有横评模块。只修改 PostgreSQL 横评模型、模板或对应的准备脚本时，仅重新生成和编译样例，无需启动数据库。修改列表编解码模型或模板时，重新生成 Luxo 和 Protobuf 源码，运行编解码往返和窄字段投影测试。修改模型还会核对编译器契约。修改其生成器、共用夹具准备代码或横评模块元数据也会执行这一检查。CI 用 `--base` 检查整次推送或 PR 的改动。浅克隆缺少基准提交时，`--independent` 检查 CLI 及所有已登记的适配器和 Go 横评模块。
+
+改动 `tests/kotlin-consumer/` 时，通过临时回环端口提供仓库中的 Schema，用离线 Gradle 生成并编译这个消费者。
 
 精确指定 `^TestTransactionResultTypes$` 这样的名称时，只在受影响且当前生效的测试文件含该名称的包里执行 vet 和测试。更宽的匹配模式保留全部受影响包。至少有一个实际用例通过，且所属测试组没有跳过，才算通过。提交前用不带参数的命令检查整批改动。
 
 直接修改 SDK 会运行对应的本地检查。Go 改动间接影响客户端互通或编辑器时，计划会列出提示。加 `--all` 可用本机已有工具链一起验证。其他平台、性能和正式包消费仍由 CI 与发行验收覆盖。
 
-符合条件的 Go PR 使用 `go-interop`，保留 Go 和 TypeScript 检查，让生成的 Dart 和 Kotlin 客户端调用真实服务。两个 Dart 版本都验证 VM、JavaScript 和 Wasm，Kotlin 验证两版枚举的直连和网关请求。HTTP、WebSocket、共享编解码、RPC、依赖、夹具、工作流或发行版本变化时扩大范围。
+只改普通 Go 测试、CLI 或语言服务器（`cmd/luxo/`、`cmd/luxo-lsp/` 和 `pkg/lsp/`）时，CI 跳过 SDK 任务。`go-only` 允许同时调整 `scripts/benchrun/` 下的 Go 基准夹具。这类 PR 跳过 SDK 共享夹具测试，仍构建 CLI，生成并测试外部 Go 项目，保留 Go 覆盖率、静态和性能检查。
+
+PR 只修改 CLI 和语言服务器包内的普通 Go 文件时，跳过编译器及运行时竞态检查和模糊测试。改动范围仅扩大到编译器包（`ast`、`semantic`、`parser`、`lexer`、`codegen`、`token` 和 `formatter`）时，保留编译器竞态检查，跳过运行时竞态检查。共享协议、夹具、文档和 CI 改动执行更广的检查。
+
+只修改 [TypeScript](../packages/vite-plugin/src/fixtures/go-consumer.ts.txt) 或 [Dart](../packages/dart/test/fixtures/go_consumer.dart.txt) 的联调模板时，CI 只运行对应 SDK 的检查。本地 `./scripts/check` 只跑读取相应模板的联调用例。增删模板、修改共用协议夹具或同时修改多个 SDK 时仍执行更广的检查。
+
+符合条件的 Go PR 使用 `go-interop`，保留 Go 检查并用生成的客户端调用真实服务。Vite 验证 TypeScript，两个 Dart 版本均验证 VM、JavaScript 和 Wasm，Kotlin 验证两版枚举的直连和网关请求。修改已纳入的 Binary 字段选择、JSON 转换、锁文件契约或五个嵌套 Go 模块的校验和时，两组 Go 竞态检查都保留。修改共享协议夹具、其他传输实现、模块声明、工作流或发行版本时扩大范围。
+
+只修改 `scripts/check` 及其测试时，CI 运行项目规则测试和静态检查。修改 `changed_sdk.py` 时追加 Dart 检查，修改 Kotlin 插件的构建脚本时追加 Kotlin 检查。CI 使用基线提交中的分类规则，修改分类器本身的 PR 会扩大检查范围。
 
 合并时核对被测源码树、两个父提交和实际通过的 SDK 步骤。只修改 SDK 时可直接复用对应测试结果。涉及 Go 的变更仍需匹配的覆盖文件。证据不足时重新执行检查。只有同一 PR 的新提交可以取消其旧检查。
 

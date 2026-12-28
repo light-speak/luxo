@@ -4,6 +4,7 @@ package changes
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -67,6 +69,10 @@ type collector struct {
 }
 
 func readSnapshot(ctx context.Context, input Input, withSources bool) (snapshot, error) {
+	return readSnapshotAgainst(ctx, input, withSources, nil)
+}
+
+func readSnapshotAgainst(ctx context.Context, input Input, withSources bool, base *snapshot) (snapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return snapshot{}, err
 	}
@@ -82,17 +88,38 @@ func readSnapshot(ctx context.Context, input Input, withSources bool) (snapshot,
 	if err != nil {
 		return snapshot{}, err
 	}
-	lf, doc, err := readContracts(content.artifacts)
-	if err != nil {
-		return snapshot{}, err
+	// Both trees are read independently. Share only the already verified pair
+	// within this comparison, never the source, cache policy or file inventory.
+	next := snapshot{revision: rev, files: content.files, sources: content.sources, cache: content.cache}
+	if base != nil && len(content.artifacts) == 2 &&
+		base.files[lockPath] == content.files[lockPath] && base.files[schemaPath] == content.files[schemaPath] {
+		next.lock, next.schema = base.lock, base.schema
+	} else {
+		next.lock, next.schema, err = readContracts(content.artifacts)
+		if err != nil {
+			return snapshot{}, err
+		}
 	}
+	next.revision.Digest = snapshotDigest(content.files)
+	return next, nil
+}
+
+// Keep the v1 byte count, path and lowercase hex digest in canonical order.
+// Reuse a single record buffer rather than boxing paths and hashes per file.
+func snapshotDigest(files map[string][sha256.Size]byte) string {
 	hash := sha256.New()
-	fmt.Fprintln(hash, "luxo-app-preview/v1")
-	for _, path := range slices.Sorted(maps.Keys(content.files)) {
-		fmt.Fprintf(hash, "%d:%s:%x\n", len(path), path, content.files[path])
+	hash.Write([]byte("luxo-app-preview/v1\n"))
+	record := make([]byte, 0, 128)
+	for _, path := range slices.Sorted(maps.Keys(files)) {
+		sum := files[path]
+		record = strconv.AppendInt(record[:0], int64(len(path)), 10)
+		record = append(record, ':')
+		record = append(record, path...)
+		record = append(record, ':')
+		record = hex.AppendEncode(record, sum[:])
+		hash.Write(append(record, '\n'))
 	}
-	rev.Digest = fmt.Sprintf("sha256:%x", hash.Sum(nil))
-	return snapshot{rev, content.files, lf, doc, content.sources, content.cache}, nil
+	return "sha256:" + hex.EncodeToString(hash.Sum(nil))
 }
 
 func readInput(ctx context.Context, dir, revision string, content *collector) (Revision, error) {

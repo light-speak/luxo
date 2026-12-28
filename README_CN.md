@@ -177,7 +177,7 @@ api watchLiveScore(matchId: Int): ScoreEvent @stream @native
 
 Beta.3 的 Go 标签为 `v1.0.0-beta.3`、`cmd/luxo/v1.0.0-beta.3`、`pkg/lux/pg/v1.0.0-beta.3`、`pkg/lux/nats/v1.0.0-beta.3`、`pkg/lux/cache/redis/v1.0.0-beta.3` 和 `pkg/lux/storage/s3/v1.0.0-beta.3`。
 
-当前源码的 Swift 互通测试固定使用 [`e0b82f7027df16ff7820bc48ba645ae7125476ee`](https://github.com/light-speak/luxo-swift/commit/e0b82f7027df16ff7820bc48ba645ae7125476ee)。SDK 和服务端配套使用。锁 v3、LRPC v5 和存量数据的处理步骤见 [Beta.3 升级说明](docs/releases/1.0.0-beta.3.zh.md#从-beta2-升级)。
+当前源码的 Swift 互通测试固定使用 [`06c549997b7805d03b95afc169e77fb50e6d6abe`](https://github.com/light-speak/luxo-swift/commit/06c549997b7805d03b95afc169e77fb50e6d6abe)。SDK 和服务端配套使用。锁 v3、LRPC v5 和存量数据的处理步骤见 [Beta.3 升级说明](docs/releases/1.0.0-beta.3.zh.md#从-beta2-升级)。
 
 </details>
 

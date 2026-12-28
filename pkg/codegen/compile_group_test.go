@@ -257,6 +257,7 @@ func generatedGroupPredicates(receiver goast.Expr, source []byte, positions *tok
 }
 
 func TestGeneratedTypedGroupedQuery(t *testing.T) {
+	preserveDedicatedPostgresFixture(t)
 	runGeneratedFixture(t, typedGroupModels+`
 api summarizeSales(): [SaleSummary] {
  return Sale.groupBy { it.state }.select { SaleSummary {
@@ -343,14 +344,10 @@ import("bytes";"encoding/json";"fmt";"net/http/httptest";"testing"
 "github.com/light-speak/luxo/pkg/lux/api"
 "github.com/light-speak/luxo/pkg/lux/codec"
 "github.com/light-speak/luxo/pkg/lux/pg"
-"github.com/testcontainers/testcontainers-go"
-"github.com/testcontainers/testcontainers-go/modules/postgres"
- "github.com/light-speak/luxo/internal/testutil")
+)
 func newTypedGroupFixture(t testing.TB)(*api.Router,*pg.DB){
  t.Helper()
- container,err:=postgres.Run(t.Context(),testutil.PostgresImage(),postgres.WithDatabase("luxo_test"),postgres.WithUsername("test"),postgres.WithPassword("test"),postgres.BasicWaitStrategies())
- testcontainers.CleanupContainer(t,container);if err!=nil{t.Fatal(err)}
- connection,err:=container.ConnectionString(t.Context(),"sslmode=disable");if err!=nil{t.Fatal(err)}
+ connection:=fixturePostgresConnection(t)
  db,err:=pg.NewDB(t.Context(),connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
  if _,err:=pg.Exec(t.Context(),db,"CREATE TABLE sales(id bigint PRIMARY KEY,state text,points bigint,optional bigint); INSERT INTO sales VALUES(1,'OPEN',4,7),(2,'OPEN',6,3),(3,'CLOSED',9,NULL)");err!=nil{t.Fatal(err)}
  router:=api.NewRouter()

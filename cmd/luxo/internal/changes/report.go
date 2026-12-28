@@ -78,7 +78,7 @@ func Compare(ctx context.Context, base, target Input) (Report, error) {
 	if err != nil {
 		return Report{}, fmt.Errorf("read baseline / 读取基线: %w", err)
 	}
-	after, err := readSnapshot(ctx, target, true)
+	after, err := readSnapshotAgainst(ctx, target, true, &before)
 	if err != nil {
 		return Report{}, fmt.Errorf("read target / 读取目标: %w", err)
 	}
@@ -99,7 +99,9 @@ func compare(before, after snapshot) Report {
 	lockEvidence := report.recordArtifacts("wire_lock", lockPath, "v3 通信契约")
 	schemaEvidence := report.recordArtifacts("public_schema", schemaPath, "公开 Schema")
 	var baseSource, targetSource snapshotSource
-	report.compareLocks(before, after, lockEvidence, &targetSource)
+	if before.files[lockPath] != after.files[lockPath] {
+		report.compareLocks(before, after, lockEvidence, &targetSource)
+	}
 	if before.files[schemaPath] != after.files[schemaPath] {
 		report.compareSchemas(before.schema, after.schema, schemaEvidence)
 	}
@@ -176,7 +178,7 @@ func (r *Report) compareSchemas(before, after *schema.Schema, refs []string) {
 	details := compareFacts(old, next)
 	if len(details) != 0 {
 		r.Changes = append(r.Changes, Change{
-			"sdk-contract", "公开 Schema", "客户端生成元数据变化", "类型用途、公开主键、默认页大小或弃用标记发生变化。",
+			"sdk-contract", "公开 Schema", "客户端生成元数据变化", "类型用途、公开主键、查询构建器、默认页大小或弃用标记发生变化。",
 			"重新生成受影响的客户端并验证调用。", details, refs,
 		})
 	}

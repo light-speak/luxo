@@ -23,8 +23,10 @@ func (g *GeneratorContext) schemaFieldKindName(name string, enums map[string]boo
 	return luxoTypeToSchemaType(name, enums)
 }
 
-func (g *GeneratorContext) sealedPayloadTypeName(name string, enums map[string]bool) string {
-	switch g.schemaFieldKind(name, enums) {
+// The declaration name is independent of its wire kind. In particular,
+// a structure named Enum still needs Type: Model and TypeName: Enum.
+func schemaParamTypeName(kind schema.FieldType, name string) string {
+	switch kind {
 	case schema.FieldModel, schema.FieldEnum, schema.FieldSealed:
 		return name
 	default:
@@ -40,9 +42,10 @@ func (g *GeneratorContext) schemaSealedDeclaration(declaration *ast.SealedDecl, 
 		converted.Name = variant.Name
 		converted.Fields = make([]schema.Param, len(variant.Fields))
 		for fieldIndex, field := range variant.Fields {
+			kind := g.schemaFieldKind(field.Type.Name, enums)
 			converted.Fields[fieldIndex] = schema.Param{
 				ID: g.modelFieldID(declaration.Name+"."+variant.Name, field.Name), Name: field.Name,
-				Type: g.schemaFieldKind(field.Type.Name, enums), TypeName: g.sealedPayloadTypeName(field.Type.Name, enums),
+				Type: kind, TypeName: schemaParamTypeName(kind, field.Type.Name),
 				Nullable: field.Type.Nullable, IsList: field.Type.IsList, HasDefault: field.Default != nil, Description: field.Doc,
 			}
 		}
@@ -66,7 +69,8 @@ func (g *GeneratorContext) writeSealedRegistration(b *strings.Builder, declarati
 	for _, variant := range declaration.Variants {
 		fmt.Fprintf(b, "{ID:%d,Name:%q,Fields:[]schema.Param{\n", g.modelFieldID(declaration.Name, variant.Name), variant.Name)
 		for _, field := range variant.Fields {
-			fmt.Fprintf(b, "{ID:%d,Name:%q,Type:schema.%s,TypeName:%q,Nullable:%v,IsList:%v,HasDefault:%v,Description:%q},\n", g.modelFieldID(declaration.Name+"."+variant.Name, field.Name), field.Name, g.schemaFieldKindName(field.Type.Name, enums), g.sealedPayloadTypeName(field.Type.Name, enums), field.Type.Nullable, field.Type.IsList, field.Default != nil, field.Doc)
+			typeName := schemaParamTypeName(g.schemaFieldKind(field.Type.Name, enums), field.Type.Name)
+			fmt.Fprintf(b, "{ID:%d,Name:%q,Type:schema.%s,TypeName:%q,Nullable:%v,IsList:%v,HasDefault:%v,Description:%q},\n", g.modelFieldID(declaration.Name+"."+variant.Name, field.Name), field.Name, g.schemaFieldKindName(field.Type.Name, enums), typeName, field.Type.Nullable, field.Type.IsList, field.Default != nil, field.Doc)
 		}
 		b.WriteString("}},\n")
 	}

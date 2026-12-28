@@ -10,6 +10,54 @@ import (
 
 // ========== Scope & Lookup Tests ==========
 
+func TestScopeLookupBindingPreservesNarrowing(t *testing.T) {
+	root := NewScope()
+	original := &Symbol{Name: "value", Kind: SymParam}
+	root.Define(original)
+	narrowed := &ResolvedType{Kind: TypeInt, Name: "Int"}
+	root.Narrow(original.Name, narrowed)
+
+	child := root.Child()
+	blocked := child.Child()
+	blocked.Narrow(original.Name, nil)
+	shadowed := child.Child()
+	local := &Symbol{Name: original.Name, Kind: SymVariable}
+	shadowed.Define(local)
+	localView := shadowed.Child()
+	localView.Narrow(local.Name, narrowed)
+	missingBinding := child.Child()
+	missingBinding.symbols = map[string]*Symbol{original.Name: nil}
+	bareNarrowing := NewScope()
+	bareNarrowing.Narrow(original.Name, narrowed)
+
+	for _, test := range []struct {
+		name     string
+		scope    *Scope
+		binding  *Symbol
+		narrowed *ResolvedType
+	}{
+		{"ordinary", shadowed.Child(), local, nil},
+		{"own narrowing", root, original, narrowed},
+		{"inherited narrowing", child.Child(), original, narrowed},
+		{"cleared narrowing", blocked.Child(), original, nil},
+		{"local narrowing", localView, local, narrowed},
+		{"empty local binding", missingBinding, original, nil},
+		{"narrowing without binding", bareNarrowing, nil, narrowed},
+		{"no binding", NewScope(), nil, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			original.Used, local.Used = false, false
+			binding, view := test.scope.lookupBinding(original.Name)
+			if binding != test.binding || view != test.narrowed {
+				t.Fatalf("lookup = (%p, %p), want (%p, %p)", binding, view, test.binding, test.narrowed)
+			}
+			if original.Used != (test.binding == original) || local.Used != (test.binding == local) {
+				t.Fatalf("usage marked on the wrong binding: original=%v local=%v", original.Used, local.Used)
+			}
+		})
+	}
+}
+
 func TestScopeAllSymbolsListsOnlyLocalBindings(t *testing.T) {
 	parent := NewScope()
 	parent.Define(&Symbol{Name: "parent", Kind: SymVariable})
@@ -461,6 +509,7 @@ func TestEditDistanceShortNamesDoNotAllocate(t *testing.T) {
 
 func TestEditDistanceMatchesMatrix(t *testing.T) {
 	words := []string{"", "a", "b", "aa", "ab", "ba", "bb", "aba", "aab", "baa", "abcd", "dcba",
+		"Usre", "User", "UserX", "Uesr", "Uer", "bcda",
 		"UserProfile", "UserProfiel", "é", "É", "用户", "用戶", "\x00", "\xff"}
 	for _, left := range words {
 		for _, right := range words {
@@ -615,6 +664,31 @@ func TestSymbolKindString(t *testing.T) {
 		got := tt.kind.String()
 		if got != tt.want {
 			t.Errorf("SymbolKind(%d).String() = %q, want %q", tt.kind, got, tt.want)
+		}
+	}
+}
+
+func TestClosestSpellingStopsOnlyOnExactMatch(t *testing.T) {
+	match := closestSpelling{target: "User", distance: 3}
+	for _, item := range []struct {
+		input string
+		want  string
+		exact bool
+	}{
+		{"UserSuffix", "", false},
+		{"Use", "Use", false},
+		{"Usor", "Use", false},
+		{"User", "User", true},
+	} {
+		if exact := match.consider(item.input); exact != item.exact || match.name != item.want {
+			t.Fatalf("after %q: got %q, exact=%v, want %q, exact=%v", item.input, match.name, exact, item.want, item.exact)
+		}
+	}
+	a := New()
+	a.scope.Define(&Symbol{Name: "Balance", Kind: SymVariable})
+	for _, name := range []string{"Balance", "Boolean"} {
+		if got := a.findClosest(name); got != name {
+			t.Fatalf("name %q: got %q", name, got)
 		}
 	}
 }

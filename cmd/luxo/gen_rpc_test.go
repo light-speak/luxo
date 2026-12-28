@@ -343,6 +343,15 @@ func TestRPCDeploymentSeparatesServiceAndSystemExecutables(t *testing.T) {
 		t.Fatal(err)
 	}
 	buildContractEntries(t, "app", "gateway", "modules", "services", "v2")
+	for _, entry := range []string{"app", "gateway", "service-app", "service-gateway", "service-modules", "service-services", "service-v2"} {
+		info, err := os.Stat(rpcContractEntryPath(entry))
+		if err != nil {
+			t.Fatalf("missing compiled entry %s: %v", entry, err)
+		}
+		if !info.Mode().IsRegular() {
+			t.Fatalf("compiled entry %s is not a regular file: %v", entry, info.Mode())
+		}
+	}
 	if err := verifyRPCFiles(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -350,10 +359,81 @@ func TestRPCDeploymentSeparatesServiceAndSystemExecutables(t *testing.T) {
 
 func buildContractEntries(t *testing.T, services ...string) {
 	t.Helper()
-	buildContractEntry(t, "app", "lucis/app")
-	buildContractEntry(t, "gateway", "lucis/gateway")
+	const buildDir = ".contract-build"
+	if err := os.Mkdir(buildDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	type entry struct{ source, target string }
+	batch := []entry{{"lucis/app", "app"}, {"lucis/gateway", "gateway"}}
+	var separate []entry
 	for _, name := range services {
-		buildContractEntry(t, "service-"+name, codegen.ModuleEntryDirectory(name))
+		source := codegen.ModuleEntryDirectory(name)
+		item := entry{source, "service-" + name}
+		// Reserved service names can collide with system entries, and Go can
+		// derive a different executable name for a major-version directory.
+		if source != "lucis/"+name || strings.HasPrefix(name, "v") {
+			separate = append(separate, item)
+		} else {
+			batch = append(batch, item)
+		}
+	}
+	args := []string{"build", "-o", buildDir}
+	for _, item := range batch {
+		args = append(args, "./"+item.source)
+	}
+	cmd := exec.CommandContext(t.Context(), "go", args...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build generated entries: %v\n%s", err, out)
+	}
+	if err := os.Mkdir("bin", 0755); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(buildDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	for _, item := range batch {
+		publishContractEntry(t, root, item.source, item.target)
+	}
+	for _, item := range separate {
+		buildContractEntry(t, item.target, item.source)
+	}
+}
+
+func publishContractEntry(t *testing.T, root *os.Root, source, target string) {
+	t.Helper()
+	// Go names a directory build for the target, which can differ from the test host.
+	name, err := rpcArtifactPath(root, filepath.Base(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(root.Name(), name), rpcContractEntryPath(target)); err != nil {
+		t.Fatalf("publish built %s: %v", target, err)
+	}
+}
+
+func TestPublishContractEntryUsesTargetSuffix(t *testing.T) {
+	for _, name := range []string{"catalog", "catalog.exe"} {
+		t.Run(name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			if err := os.Mkdir("bin", 0755); err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0600); err != nil {
+				t.Fatal(err)
+			}
+			root, err := os.OpenRoot(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			publishContractEntry(t, root, "lucis/catalog", "service-catalog")
+			if data, err := os.ReadFile(rpcContractEntryPath("service-catalog")); err != nil || string(data) != name {
+				t.Fatalf("published %q: %q, %v", name, data, err)
+			}
+		})
 	}
 }
 

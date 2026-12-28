@@ -13,14 +13,14 @@ func TestListBenchmarkInputsMatchesSeparateQueries(t *testing.T) {
 	files := map[string]string{
 		"go.mod":                         "module example.com/scope\n\ngo 1.27.4\n",
 		"go.work":                        "go 1.27.4\n\nuse (\n .\n ./pkg/lux/cache/redis\n)\n",
-		"pkg/shared/shared.go":           "package shared\n",
+		"pkg/shared/shared.go":           "package shared\nimport _ \"embed\"\n//go:embed testdata/production_test.go\nvar production string\n",
 		"pkg/helper/helper.go":           "package helper\n",
-		"pkg/helper/helper_test.go":      "package helper\nimport _ \"example.com/scope/pkg/helpertarget\"\n",
+		"pkg/helper/helper_test.go":      "package helper\nimport (_ \"example.com/scope/pkg/helpertarget\"; _ \"embed\")\n//go:embed testdata/helper_test.go\nvar fixture string\n",
 		"pkg/helpertarget/target.go":     "package helpertarget\n",
 		"pkg/copied/copied.go":           "package copied\nimport _ \"example.com/scope/pkg/first\"\n",
 		"pkg/first/first.go":             "package first\nimport _ \"example.com/scope/pkg/shared\"\n",
 		"pkg/first/first_test.go":        "package first\nimport _ \"example.com/scope/pkg/helper\"\n",
-		"pkg/first/external_test.go":     "package first_test\nimport _ \"example.com/scope/pkg/copied\"\n",
+		"pkg/first/external_test.go":     "package first_test\nimport (_ \"example.com/scope/pkg/copied\"; _ \"embed\")\n//go:embed testdata/external.txt\nvar fixture string\n",
 		"pkg/onlyexternal/prod.go":       "package onlyexternal\n",
 		"pkg/onlyexternal/prod_test.go":  "package onlyexternal_test\nimport _ \"example.com/scope/pkg/helper\"\n",
 		"pkg/testonly/bench_test.go":     "package testonly\nimport _ \"example.com/scope/pkg/shared\"\n",
@@ -29,6 +29,10 @@ func TestListBenchmarkInputsMatchesSeparateQueries(t *testing.T) {
 		"pkg/lux/cache/redis/go.mod":     "module example.com/scope/pkg/lux/cache/redis\n\ngo 1.27.4\n",
 		"pkg/lux/cache/redis/redis.go":   "package redis\nimport _ \"embed\"\n//go:embed config.txt\nvar config string\n",
 		"pkg/lux/cache/redis/config.txt": "fixture",
+
+		"pkg/shared/testdata/production_test.go": "embedded production data",
+		"pkg/helper/testdata/helper_test.go":     "embedded internal test data",
+		"pkg/first/testdata/external.txt":        "embedded external test data",
 	}
 	for name, contents := range files {
 		writeBenchmarkInputFixture(t, root, name, contents)
@@ -57,6 +61,14 @@ func TestListBenchmarkInputsMatchesSeparateQueries(t *testing.T) {
 		!containsString(got["pkg/testonly"], "pkg/shared/shared.go") ||
 		!containsString(got["pkg/lux/cache"], "pkg/lux/cache/redis/config.txt") {
 		t.Fatalf("unexpected fixture scopes: %v", got)
+	}
+	if !containsString(got["pkg/helper"], "pkg/helper/testdata/helper_test.go") ||
+		!containsString(got["pkg/first"], "pkg/first/testdata/external.txt") ||
+		!containsString(got["pkg/second"], "pkg/shared/testdata/production_test.go") ||
+		containsString(got["pkg/first"], "pkg/helper/testdata/helper_test.go") ||
+		containsString(got["pkg/second"], "pkg/first/testdata/external.txt") ||
+		containsString(got["pkg/first"], "pkg/first/external_test.go") {
+		t.Fatalf("unexpected embedded inputs: %v", got)
 	}
 	selected, err := listBenchmarkInputs(root, packages)
 	if err != nil || !reflect.DeepEqual(selected, got) {

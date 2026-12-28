@@ -59,7 +59,7 @@ func (a *Analyzer) checkTransactionCall(call *ast.CallExpr, scope *Scope, value 
 func (a *Analyzer) checkTransactionBlock(body *ast.Block, scope *Scope, pos token.Position, value bool) *ResolvedType {
 	captureScope, captureInTransaction := a.queryCaptureScope, a.queryCaptureInTransaction
 	depth, expected := a.loopDepth, a.expectedReturn
-	child := scope.Child()
+	child := a.takeQueryScope(scope)
 	a.queryCaptureScope, a.queryCaptureInTransaction = child, true
 	a.loopDepth, a.expectedReturn = 0, a.voidResultType()
 	if value {
@@ -68,6 +68,7 @@ func (a *Analyzer) checkTransactionBlock(body *ast.Block, scope *Scope, pos toke
 	result := a.checkBlockTail(body, child, value, value)
 	a.queryCaptureScope, a.queryCaptureInTransaction = captureScope, captureInTransaction
 	a.loopDepth, a.expectedReturn = depth, expected
+	a.releaseQueryScope(child)
 	if !value {
 		return a.voidResultType()
 	}

@@ -25,6 +25,10 @@ void main(List<String> args) {
 ''';
 
 void main() {
+  final launcher = CliKernelFixture('bin/build.dart', 'dart-launcher-');
+  setUpAll(launcher.prepare);
+  tearDownAll(launcher.close);
+
   for (final aot in [false, true]) {
     final mode = aot ? 'AOT' : 'JIT';
     for (final source in _compilerFailures.entries) {
@@ -38,7 +42,7 @@ void main() {
           final launched = await Process.run(
             Platform.resolvedExecutable,
             [
-              File('bin/build.dart').absolute.path,
+              launcher.kernelPath,
               '--project',
               fixture.root.path,
               '--entry',
@@ -71,18 +75,23 @@ void main() {
       );
     }
     test('launcher $mode preserves a literal escaped entry and cwd', () async {
-      await _testLauncher(
-        aot: aot,
-        entry: _literalEntry,
-        sources: {'lib/$_literalEntry': _entrySource},
-        expected: 'literal|fixture asset|--option 中文 %',
-        runtimeArgs: ['--option', '中文 %'],
-      );
+      // Keep both source launches and verify the kernel's JIT path as well.
+      for (final path in [launcher.source, if (!aot) launcher.kernelPath]) {
+        await _testLauncher(
+          aot: aot,
+          launcher: path,
+          entry: _literalEntry,
+          sources: {'lib/$_literalEntry': _entrySource},
+          expected: 'literal|fixture asset|--option 中文 %',
+          runtimeArgs: ['--option', '中文 %'],
+        );
+      }
     }, timeout: _launcherTimeout);
 
     test('launcher $mode guards a selected marked entry', () async {
       await _testLauncher(
         aot: aot,
+        launcher: launcher.kernelPath,
         entry: _markedEntry,
         sources: {
           'lib/$_ordinaryEntry': "void main() => print('ordinary');",
@@ -110,6 +119,7 @@ void main() {
         () async {
           await _testLauncher(
             aot: aot,
+            launcher: launcher.kernelPath,
             entry: 'main.g.dart',
             sources: {
               'lib/main.g.dart':
@@ -131,6 +141,7 @@ void main() {
 
 Future<void> _testLauncher({
   required bool aot,
+  required String launcher,
   required String entry,
   required Map<String, String> sources,
   required String expected,
@@ -151,7 +162,7 @@ Future<void> _testLauncher({
   final artifact = File('${fixture.root.path}/$_output');
   // The fixture prints UTF-8 on every host.
   final launched = await Process.run(Platform.resolvedExecutable, [
-    File('bin/build.dart').absolute.path,
+    launcher,
     '--project',
     fixture.root.path,
     '--entry',

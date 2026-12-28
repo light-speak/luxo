@@ -25,7 +25,7 @@ func receiverName(name string) string {
 }
 
 func validateStableIDs(ids StableIDs) error {
-	if _, err := wire.ValidateSpace("apis", ids.APIs, func(id int) int { return id }, codec.MaxAPIID); err != nil {
+	if _, err := wire.ValidateSpace("apis", ids.APIs, func(id int) int { return id }, codec.MaxAPIID, nil); err != nil {
 		return err
 	}
 	for _, group := range []struct {
@@ -41,7 +41,7 @@ func validateStableIDs(ids StableIDs) error {
 			if name == "" {
 				return fmt.Errorf("stable IDs %s has an empty declaration name", group.name)
 			}
-			if _, err := wire.ValidateSpace(name, assigned, func(id int) int { return id }, group.limit); err != nil {
+			if _, err := wire.ValidateSpace(name, assigned, func(id int) int { return id }, group.limit, nil); err != nil {
 				return fmt.Errorf("%s: %w", group.name, err)
 			}
 		}
@@ -50,12 +50,8 @@ func validateStableIDs(ids StableIDs) error {
 }
 
 // Formal generation requires IDs for every emitted API and active parameter.
-func (g *GeneratorContext) validateRegisteredParameters(result *semantic.Result, enums map[string]bool) error {
-	return g.validateRegisteredParametersWithIndex(result, enums, g.schemaModels(result.Files))
-}
-
-func (g *GeneratorContext) validateRegisteredParametersWithIndex(result *semantic.Result, enums map[string]bool, models map[string]*ast.ModelDecl) error {
-	for _, api := range g.collectSchemaAPIsWithIndex(result, enums, models) {
+func (g *GeneratorContext) validateAPIIDs(apis []schemaAPIInfo) error {
+	for _, api := range apis {
 		if g.apiID(api.name) == 0 {
 			return fmt.Errorf("API %s has no stable ID", api.name)
 		}

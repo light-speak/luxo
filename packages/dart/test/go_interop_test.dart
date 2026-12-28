@@ -8,7 +8,7 @@ import 'dart:io';
 import 'package:luxo_client/src/codegen.dart';
 import 'package:test/test.dart';
 
-enum _ConsumerScenario { complete, enumUpgrade, renewal, decimals }
+enum _ConsumerScenario { complete, enumUpgrade, renewal }
 
 void main() {
   final fixtures = _GoFixtures();
@@ -39,11 +39,6 @@ void main() {
   test(
     'generated WS renewal through gateway runs on Dart VM, JS and Wasm',
     () => _verifyConsumer(fixtures, true, scenario: _ConsumerScenario.renewal),
-    timeout: const Timeout(Duration(minutes: 5)),
-  );
-  test(
-    'generated Decimal arrays preserve compact exponents through gateway on VM, JS and Wasm',
-    () => _verifyConsumer(fixtures, true, scenario: _ConsumerScenario.decimals),
     timeout: const Timeout(Duration(minutes: 5)),
   );
 }
@@ -114,8 +109,25 @@ Future<void> _verifyConsumer(
           key: 'sdk-interop',
           outDir: generated.path,
         );
-        _writeConsumer(core, generated, endpoint, scenario: scenario);
-        await _verifyPlatforms(generated);
+        Future<void> verify(String? decimalEndpoint) async {
+          _writeConsumer(
+            core,
+            generated,
+            endpoint,
+            gateway: gateway,
+            scenario: scenario,
+            decimalEndpoint: decimalEndpoint,
+          );
+          await _verifyPlatforms(generated);
+        }
+
+        if (gateway && scenario == _ConsumerScenario.complete) {
+          // Share the generated Dart suite while keeping the named Decimal
+          // cases on their own gateway and backend.
+          await _withDeployment(binary, true, verify);
+        } else {
+          await verify(null);
+        }
       });
     } finally {
       _removeOwnedDirectory(generated, root);
@@ -264,7 +276,9 @@ void _writeConsumer(
   Directory core,
   Directory output,
   String endpoint, {
+  bool gateway = false,
   _ConsumerScenario scenario = _ConsumerScenario.complete,
+  String? decimalEndpoint,
 }) {
   final fixture = jsonDecode(
     File('${core.path}/pkg/lux/codec/testdata/protocol-v1.json')
@@ -284,16 +298,34 @@ void _writeConsumer(
   );
   File('test/fixtures/go_consumer.dart.txt')
       .copySync('${output.path}/interop_cases.dart');
+  final renewalRegistrations = switch (scenario) {
+    _ConsumerScenario.complete => gateway ? 0 : 1,
+    _ConsumerScenario.renewal => 1,
+    _ => null,
+  };
   File('${output.path}/consumer_test.dart').writeAsStringSync(
-    "import 'interop_cases.dart' as cases;\n"
-    'void main() {\n'
-    '${switch (scenario) {
-      _ConsumerScenario.renewal => '  cases.registerGeneratedWSRenewalTests();',
-      _ConsumerScenario.enumUpgrade => '  cases.registerEnumUpgradeTests();',
-      _ConsumerScenario.decimals => '  cases.registerGeneratedDecimalTests();',
-      _ConsumerScenario.complete => '  cases.registerSuccessAndStreamTests();\n  cases.registerErrorTests();',
-    }}\n'
-    '}\n',
+    [
+      "import 'interop_cases.dart' as cases;",
+      'void main() {',
+      switch (scenario) {
+        _ConsumerScenario.renewal =>
+          '  cases.registerGeneratedWSRenewalTests();',
+        _ConsumerScenario.enumUpgrade => '  cases.registerEnumUpgradeTests();',
+        _ConsumerScenario.complete => [
+          if (!gateway) '  cases.registerGeneratedWSRenewalTests();',
+          '  cases.registerSuccessAndStreamTests();',
+          '  cases.registerErrorTests();',
+          if (decimalEndpoint != null)
+            '  cases.registerGeneratedDecimalTests(${jsonEncode(decimalEndpoint)});',
+        ].join('\n'),
+      },
+      if (renewalRegistrations != null)
+        '  cases.verifyGeneratedWSRenewalRegistrations($renewalRegistrations);',
+      if (scenario == _ConsumerScenario.complete)
+        '  cases.verifyGeneratedDecimalRegistrations(${gateway ? 4 : 0});',
+      '}',
+      '',
+    ].join('\n'),
   );
 }
 

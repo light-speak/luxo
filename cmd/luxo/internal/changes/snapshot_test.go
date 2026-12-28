@@ -208,3 +208,44 @@ func TestSnapshotReadReturnsPermissionFailures(t *testing.T) {
 		t.Fatalf("lost unreadable input error: %v", err)
 	}
 }
+
+func TestSnapshotDigestMatchesVersionOne(t *testing.T) {
+	paths := []string{"go.mod", "origin/a.luxo", "origin/b.luxo", "origin/目录:" + strings.Repeat("x", 360) + ".luxo"}
+	files := make(map[string][sha256.Size]byte)
+	want := sha256.New()
+	fmt.Fprintln(want, "luxo-app-preview/v1")
+	for _, path := range paths {
+		files[path] = sha256.Sum256([]byte(path))
+		fmt.Fprintf(want, "%d:%s:%x\n", len(path), path, files[path])
+	}
+	if got, expected := snapshotDigest(files), fmt.Sprintf("sha256:%x", want.Sum(nil)); got != expected {
+		t.Fatalf("digest changed from %s to %s", expected, got)
+	}
+}
+
+func TestSnapshotReusesOnlyAValidatedContractPair(t *testing.T) {
+	input := Input{Directory: changesProject(t, oldFixture())}
+	base, err := readSnapshot(t.Context(), input, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const path = "origin/shop.luxo"
+	writeArtifact(t, input.Directory, path, "api listOrders(limit: Int = 20): Int { return limit + 1 }")
+	next, err := readSnapshotAgainst(t.Context(), input, true, &base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.lock != base.lock || next.schema != base.schema {
+		t.Fatal("unchanged validated contract pair decoded twice")
+	}
+	if next.revision.Digest == base.revision.Digest || next.sources[path] == base.sources[path] {
+		t.Fatal("source-only change was lost")
+	}
+	for _, changed := range []string{schemaPath, lockPath} {
+		other := Input{Directory: changesProject(t, oldFixture())}
+		writeArtifact(t, other.Directory, changed, "{}")
+		if _, err := readSnapshotAgainst(t.Context(), other, true, &base); err == nil {
+			t.Fatalf("ignored invalid %s", changed)
+		}
+	}
+}
