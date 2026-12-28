@@ -181,6 +181,40 @@ func TestCIScopeRequiresOrdinaryFilesWithKnownConsumers(t *testing.T) {
 	}
 }
 
+func TestCIRaceScopeRequiresKnownSourceDirectories(t *testing.T) {
+	const object = " 0123456789abcdef0123456789abcdef01234567"
+	for _, test := range []struct {
+		name, files, want string
+	}{
+		{"CLI and language server", "cmd/luxo/internal/changes/contracts.go cmd/luxo-lsp/main.go pkg/lsp/completion.go", "go-only none"},
+		{"compiler test", "pkg/semantic/analyzer_test.go", "go-only compiler"},
+		{"CLI and compiler sources", "cmd/luxo/gen.go pkg/ast/ast.go pkg/semantic/analyzer.go pkg/parser/parser.go pkg/lexer/lexer.go pkg/codegen/codegen.go pkg/token/token.go pkg/formatter/formatter.go", "go-interop compiler"},
+		{"compiler then CLI", "pkg/lexer/lexer.go cmd/luxo/gen.go", "go-interop compiler"},
+		{"runtime test and CLI", "pkg/lux/queue/memory_test.go cmd/luxo/gen.go", "go-only"},
+		{"unknown test and compiler", "internal/other/other_test.go pkg/lexer/lexer.go", "go-interop"},
+		{"CLI and benchrun", "cmd/luxo/gen.go scripts/benchrun/sealed_fixture.go", "go-only"},
+		{"CLI and docs", "cmd/luxo/gen.go README.md", "go-interop"},
+		{"compiler embeds a Go fixture", "pkg/codegen/testdata/encryption/contract_test.go", "full"},
+		{"Go fixture beside CLI", "cmd/luxo/fixtures/input.go", "go-only"},
+		{"protocol file", "pkg/codegen/wire.go", "full"},
+		{"workflow", ".github/workflows/test.yml cmd/luxo/gen.go", "full"},
+		{"proof checker", "scripts/verified_merge.py cmd/luxo/gen.go", "full"},
+		{"module file", "cmd/luxo/go.mod", "full"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var changes strings.Builder
+			for _, name := range strings.Fields(test.files) {
+				changes.WriteString(":100644 100644" + object + object + " M\x00" + name + "\x00")
+			}
+			command := exec.CommandContext(t.Context(), "bash", "classify-ci-scope.sh", "--with-race")
+			command.Stdin = strings.NewReader(changes.String())
+			if output, err := command.CombinedOutput(); err != nil || string(output) != test.want+"\n" {
+				t.Fatalf("race scope = %q, %v, want %q", output, err, test.want)
+			}
+		})
+	}
+}
+
 func TestCIScopeRunsProductChecksForUnclassifiedRevisions(t *testing.T) {
 	job := readQualityWorkflow(t).Jobs["pr-test-scope"]
 	if job.If != "" || len(job.Steps) != 2 {
@@ -240,6 +274,7 @@ func runCIScopeWorkflowStep(t *testing.T, step, adjustment string) string {
 	fixture.tool(t, "python3", `
   [ "${MATCH:-}" = 1 ] && [ "$1" = -I ] && [ "$2" = scripts/verified_merge.py ] || exit 1
   [ -z "${REQUIRE_SCOPE:-}" ] || [ "${CI_TEST_SCOPE:-}" = "$REQUIRE_SCOPE" ] || exit 1
+  [ -z "${REQUIRE_RACE_SCOPE:-}" ] || [ "${CI_RACE_SCOPE:-}" = "$REQUIRE_RACE_SCOPE" ] || exit 1
   printf '42 %s-7-%s\n' "${PROOF_TYPE:-coverage}" "$ACTUAL_HEAD_SHA"`, false)
 	fixture.tool(t, "bash", "exec /bin/bash \"$@\"", false)
 	fixture.tool(t, "git", `
@@ -251,6 +286,7 @@ case "$1" in
   show)
     [ "${MISSING_HELPER:-}" != 1 ] || exit 128
     [ "$2" = "$ACTUAL_BASE_SHA:scripts/classify-ci-scope.sh" ] || exit 2
+    if [ -n "${CLASSIFIER_OUTPUT:-}" ]; then printf '%s\n' 'printf "%s\n" "$CLASSIFIER_OUTPUT"'; exit 0; fi
     /bin/cat trusted-classifier.sh ;;
   diff)
     printf ':100644 100644 %s %s M\000%s\000' "$ACTUAL_BASE_SHA" "$ACTUAL_HEAD_SHA" "$DIFF_PATH"
@@ -270,6 +306,27 @@ export DIFF_PATH=scripts/benchplan/inventory.go
 		t.Fatalf("scope resolver failed: %v\n%s\n%s", err, output, log)
 	}
 	return readQualityFile(t, string(fixture)+"/output")
+}
+
+func TestCIRaceScopeWorkflowFallsBackWithoutTrustedEvidence(t *testing.T) {
+	step := readQualityWorkflow(t).Jobs["pr-test-scope"].Steps[1]
+	const push = "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=cmd/luxo/gen.go\n"
+	for _, test := range []struct{ name, adjustment, want string }{
+		{"old classifier", "export CLASSIFIER_OUTPUT=go-only\n", "kind=go-only\nts=skip\ndart=skip\nkotlin=skip\n"},
+		{"unrecognized plan", "export CLASSIFIER_OUTPUT='go-interop none'\n", "kind=full\n"},
+		{"extra output", "export CLASSIFIER_OUTPUT='go-only none extra'\n", "kind=full\n"},
+		{"incomplete CLI diff", "export DIFF_PATH=cmd/luxo/gen.go DIFF_FAILED=1\n", "kind=full\n"},
+		{"push without proof", push, "kind=full\n"},
+		{"push with unmatched proof", push + "export MATCH=1 REQUIRE_RACE_SCOPE=compiler\n", "kind=full\n"},
+		{"push with matching proof", push + "export MATCH=1 REQUIRE_RACE_SCOPE=none\n",
+			"kind=verified-merge\nproof=42 coverage-7-cccccccccccccccccccccccccccccccccccccccc\ngo=skip\nlint=skip\nperformance=skip\nts=skip\ndart=skip\nkotlin=skip\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := runCIScopeWorkflowStep(t, step.Run, test.adjustment); got != test.want {
+				t.Fatalf("classification output = %q, want %q", got, test.want)
+			}
+		})
+	}
 }
 
 func TestCISelectsOnlyIndependentChecks(t *testing.T) {
@@ -294,10 +351,12 @@ func TestCISelectsOnlyIndependentChecks(t *testing.T) {
 		{"benchmark/compare/stage_release.py", "comparison-only", "go performance ts dart kotlin"},
 		{"go.work.sum", "full", ""},
 		{"scripts/setup-modules.sh", "full", ""},
-		{"pkg/lsp/server.go", "go-only", "ts dart kotlin"},
-		{"cmd/luxo/gen.go", "go-only", "ts dart kotlin"},
-		{"pkg/codegen/query_test.go", "go-only", "ts dart kotlin"},
-		{"pkg/codegen/query.go", "go-interop", ""},
+		{"pkg/lsp/server.go", "go-only", "ts dart kotlin compiler_race runtime_race fuzz"},
+		{"cmd/luxo/gen.go", "go-only", "ts dart kotlin compiler_race runtime_race fuzz"},
+		{"pkg/codegen/query_test.go", "go-only", "ts dart kotlin runtime_race"},
+		{"pkg/lexer/lexer.go", "go-interop", "runtime_race"},
+		{"pkg/lux/queue/memory_test.go", "go-only", "ts dart kotlin"},
+		{"pkg/codegen/query.go", "go-interop", "runtime_race"},
 		{"pkg/lux/api/protocol.go", "full", ""},
 		{"scripts/classify-ci-scope.sh", "full", ""},
 		{".github/workflows/test.yml", "full", ""},
@@ -321,7 +380,11 @@ func TestCISelectsOnlyIndependentChecks(t *testing.T) {
 		"sdk-ts": "ts", "sdk-dart": "dart", "sdk-kotlin": "kotlin",
 	} {
 		job := workflow.Jobs[name]
-		if job.Needs.Value != "pr-test-scope" || job.ContinueOnError || job.If != "${{ !cancelled() && github.event_name != 'workflow_dispatch' && "+scopeGuard(group)+" }}" {
+		guard := scopeGuard(group)
+		if extra := map[string]string{"race": "compiler_race", "runtime-race": "runtime_race", "fuzz": "fuzz"}[name]; extra != "" {
+			guard += " && " + scopeGuard(extra)
+		}
+		if job.Needs.Value != "pr-test-scope" || job.ContinueOnError || job.If != "${{ !cancelled() && github.event_name != 'workflow_dispatch' && "+guard+" }}" {
 			t.Errorf("%s must run unless its scope was explicitly excluded", name)
 		}
 	}

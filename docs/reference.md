@@ -1241,7 +1241,9 @@ For an exact name such as `^TestTransactionResultTypes$`, the checker narrows ve
 
 Direct SDK edits run their local checks. If a Go change affects client interoperability or the editor indirectly, the plan lists those checks. Use `--all` to run them locally with the installed toolchains. CI and release checks cover other platforms, performance and packaged consumers.
 
-CI skips the SDK jobs for Go changes confined to ordinary tests, the CLI and the language server (`cmd/luxo/`, `cmd/luxo-lsp/` and `pkg/lsp/`). This `go-only` scope allows companion Go fixtures under `scripts/benchrun/`. Go coverage, race tests, generated and external Go consumers, lint and performance checks still run.
+CI skips the SDK jobs for Go changes confined to ordinary tests, the CLI and the language server (`cmd/luxo/`, `cmd/luxo-lsp/` and `pkg/lsp/`). This `go-only` scope allows companion Go fixtures under `scripts/benchrun/`. These PRs skip the shared SDK fixture suite. They still build the CLI, generate and test an external Go project, and run Go coverage, lint and the performance checks.
+
+Pull requests confined to ordinary Go files in the CLI and language server packages skip compiler and runtime race tests and fuzzing. A pull request confined to those packages and the compiler packages (`ast`, `semantic`, `parser`, `lexer`, `codegen`, `token` and `formatter`) runs the compiler race checks and skips runtime race tests. Shared protocol paths, fixtures, documentation and CI changes keep the wider checks.
 
 Edits to the [TypeScript](../packages/vite-plugin/src/fixtures/go-consumer.ts.txt) or [Dart](../packages/dart/test/fixtures/go_consumer.dart.txt) consumer template alone run that SDK’s CI checks. Locally, `./scripts/check` runs the interop suite that reads each changed template. Adding or deleting a template, editing a shared wire fixture or mixing SDKs keeps the wider checks.
 

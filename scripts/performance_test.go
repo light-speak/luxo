@@ -52,6 +52,94 @@ func TestPerformanceDiscoversRunnablePackagesOutsideTestdata(t *testing.T) {
 	}
 }
 
+func TestPerformanceScopeProbesBenchmarkToolChangesWithoutSampling(t *testing.T) {
+	script := performanceStep(t, "performance-scope", "Select affected benchmark packages")
+	// Feed the selection result directly into the workflow's decision. Discovery
+	// and the planner have their own tests and need not run for every path.
+	start := strings.Index(script, "if [[ -s .tmp/benchmark-packages.txt ]]")
+	if start < 0 {
+		t.Fatal("missing benchmark scope decision")
+	}
+	for _, test := range []struct {
+		path     string
+		selected bool
+		probe    bool
+	}{
+		{path: "scripts/benchrun/main.go", probe: true},
+		{path: "scripts/benchplan/verify.go", probe: true},
+		{path: "scripts/benchscope/module.go", probe: true},
+		{path: "scripts/benchscope/module_test.go"},
+		{path: "internal/benchlayout/profile.go", probe: true},
+		{path: "scripts/setup-modules.sh", probe: true},
+		{path: ".github/workflows/test.yml", probe: true},
+		{path: "scripts/benchrun/main_test.go"},
+		{path: "docs/benchmarks/notes.md"},
+		{path: "scripts/benchrun/main.go", selected: true},
+	} {
+		t.Run(fmt.Sprintf("%s/selected=%t", test.path, test.selected), func(t *testing.T) {
+			fixture := newQualityFixture(t)
+			fixture.write(t, ".tmp/changed-files.txt", test.path+"\n")
+			if test.selected {
+				fixture.write(t, ".tmp/benchmark-packages.txt", "pkg/lux/pg\n")
+			}
+			prefix := "set -euo pipefail\nexport PATH=/usr/bin:/bin GITHUB_EVENT_NAME=pull_request GITHUB_OUTPUT=.tmp/outputs\n"
+			output, _, err := fixture.run(t, prefix+script[start:])
+			if err != nil {
+				t.Fatalf("scope: %v\n%s", err, output)
+			}
+			result := readQualityFile(t, filepath.Join(string(fixture), ".tmp/outputs"))
+			if !strings.Contains(result, fmt.Sprintf("run=%t\n", test.selected)) ||
+				strings.Contains(result, "probe=true\n") != test.probe {
+				t.Fatalf("unexpected scope outputs: %q", result)
+			}
+		})
+	}
+}
+
+func TestPerformanceToolProbeReplaysOnlyItsPlan(t *testing.T) {
+	fixture := newQualityFixture(t)
+	fixture.write(t, ".tmp/benchmark-packages.txt", "")
+	fixture.write(t, ".tmp/bin/benchrun", `#!/bin/sh
+set -eu
+printf 'benchrun %s\n' "$*" >> "$QUALITY_LOG"
+case "$1" in
+  performance-profile) printf 'profile-v1\n' ;;
+  isolation-profile)
+    printf 'pg-duration-write-reject\t^BenchmarkDurationWriteReject$\n'
+    printf 'pg-database-binding\t^BenchmarkDBBinding$\n'
+    ;;
+  run-performance) printf 'probe benchmark evidence\n' ;;
+esac
+`)
+	fixture.tool(t, "go", `set -eu
+case "$3" in
+  --normalize) /bin/cat "$4" > "$5" ;;
+  --verify-profile-inventory|--verify-profile-batch) ;;
+  --pr)
+    test "$(/bin/cat "$4")" = pkg/lux/pg
+    /bin/mkdir -p "$6"
+    printf 'pkg/lux/pg\tpg-duration-write-reject\t^(BenchmarkDurationWriteReject)$\n' > "$6/shard-01.tsv"
+    printf '{}\n' > "$6/shard-01.json"
+    printf '{"include":[{"shard":"01"}]}\n'
+    ;;
+  --verify) test -s "$5" && test -s "$6" ;;
+  *) exit 42 ;;
+esac`, false)
+	prefix := "export PATH=$PATH:/usr/bin:/bin GITHUB_EVENT_NAME=pull_request GITHUB_OUTPUT=.tmp/outputs RUN_ATTEMPT=1 PERFORMANCE_PROBE=true\n: > \"$GITHUB_OUTPUT\"\n"
+	output, log, err := fixture.run(t, prefix+performanceStep(t, "performance-scope", "Discover and plan benchmark batches"))
+	if err != nil {
+		t.Fatalf("probe: %v\n%s\n%s", err, output, log)
+	}
+	if strings.Contains(log, "pg-database-binding") ||
+		strings.Count(log, "-test.bench=^(BenchmarkDurationWriteReject)$ -test.benchmem -test.benchtime=1x -test.count=10") != 2 ||
+		!strings.Contains(log, "./scripts/benchplan --verify ") {
+		t.Fatalf("probe did not verify both sides of the single planned profile:\n%s", log)
+	}
+	if result := readQualityFile(t, filepath.Join(string(fixture), ".tmp/outputs")); result != "" {
+		t.Fatalf("probe published an ordinary sampling matrix: %q", result)
+	}
+}
+
 func TestPerformanceCIKeepsSamplingAndEvidenceGates(t *testing.T) {
 	workflow := readQualityWorkflow(t)
 	job := workflow.Jobs["performance-samples"]

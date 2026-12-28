@@ -1127,7 +1127,9 @@ Go 遍历包时会跳过嵌套的 `go.mod`。新增模块时要登记本地和 C
 
 直接修改 SDK 会运行对应的本地检查。Go 改动间接影响客户端互通或编辑器时，计划会列出提示。加 `--all` 可用本机已有工具链一起验证。其他平台、性能和正式包消费仍由 CI 与发行验收覆盖。
 
-只改普通 Go 测试、CLI 或语言服务器（`cmd/luxo/`、`cmd/luxo-lsp/` 和 `pkg/lsp/`）时，CI 跳过 SDK 任务。`go-only` 允许同时调整 `scripts/benchrun/` 下的 Go 基准夹具。保留 Go 覆盖率、竞态、生成代码与外部 Go 消费、静态和性能检查。
+只改普通 Go 测试、CLI 或语言服务器（`cmd/luxo/`、`cmd/luxo-lsp/` 和 `pkg/lsp/`）时，CI 跳过 SDK 任务。`go-only` 允许同时调整 `scripts/benchrun/` 下的 Go 基准夹具。这类 PR 跳过 SDK 共享夹具测试，仍构建 CLI，生成并测试外部 Go 项目，保留 Go 覆盖率、静态和性能检查。
+
+PR 只修改 CLI 和语言服务器包内的普通 Go 文件时，跳过编译器及运行时竞态检查和模糊测试。改动范围仅扩大到编译器包（`ast`、`semantic`、`parser`、`lexer`、`codegen`、`token` 和 `formatter`）时，保留编译器竞态检查，跳过运行时竞态检查。共享协议、夹具、文档和 CI 改动执行更广的检查。
 
 只修改 [TypeScript](../packages/vite-plugin/src/fixtures/go-consumer.ts.txt) 或 [Dart](../packages/dart/test/fixtures/go_consumer.dart.txt) 的联调模板时，CI 只运行对应 SDK 的检查。本地 `./scripts/check` 只跑读取相应模板的联调用例。增删模板、修改共用协议夹具或同时修改多个 SDK 时仍执行更广的检查。
 

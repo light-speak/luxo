@@ -18,6 +18,9 @@ typescript="^packages/(client|react|vite-plugin)/src/$source_name\\.tsx?$"
 dart="^packages/dart/(bin|lib|test)/$source_name\\.dart$"
 kotlin="^packages/kotlin/(gradle-plugin/)?src/$source_name\\.kt$"
 backend="^(pkg|cmd|internal)/$source_name\\.go$"
+race_file='[A-Za-z0-9][A-Za-z0-9_.-]*\.go$'
+race_cli="^(cmd/luxo(/internal/changes)?|cmd/luxo-lsp|pkg/lsp)/$race_file"
+race_compiler="^pkg/(ast|semantic|parser|lexer|codegen|token|formatter)/$race_file"
 shared_transport='^pkg/(lockfile|lux/(api|codec|errors|h2transport|luvia|rpc|schema|selection))/'
 wire_generator='^pkg/codegen/(read|write|handler|param_|stream|gateway_|.*(binary|codec|rpc|schema|wire))'
 go_source=false
@@ -25,6 +28,7 @@ go_only=true
 interop_allowed=true
 docs=false
 benchmarks=false
+race_scope=none
 scope=
 header=
 while IFS= read -r -d '' header; do
@@ -84,6 +88,13 @@ while IFS= read -r -d '' header; do
       *_test.go|cmd/luxo/*|cmd/luxo-lsp/*|pkg/lsp/*) ;;
       *) go_only=false ;;
     esac
+    if [[ ! "$changed_path" =~ $race_cli ]]; then
+      if [[ ! "$changed_path" =~ $race_compiler ]]; then
+        race_scope=all
+      elif [[ "$race_scope" == none ]]; then
+        race_scope=compiler
+      fi
+    fi
     continue
   else
     full_scope
@@ -110,4 +121,10 @@ elif [[ "$benchmarks" == true && "$docs" == false ]]; then
 else
   full_scope
 fi
-printf '%s\n' "$scope"
+# Restrict race savings to ordinary files in the audited CLI and compiler packages.
+if [[ "${1:-}" == --with-race && ( "$scope" == go-only || "$scope" == go-interop ) &&
+      "$docs" == false && "$benchmarks" == false && "$race_scope" != all ]]; then
+  printf '%s %s\n' "$scope" "$race_scope"
+else
+  printf '%s\n' "$scope"
+fi

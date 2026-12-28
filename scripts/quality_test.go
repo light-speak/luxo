@@ -465,6 +465,39 @@ func checkTemurinDownload(t *testing.T, script, filename string) {
 	}
 }
 
+func TestCIGoCacheInputsMatchTheBuild(t *testing.T) {
+	workflow := readQualityWorkflow(t)
+	const fixtures = "go.sum pkg/lux/pg/go.mod pkg/lux/nats/go.mod"
+	for job, inputs := range map[string]string{
+		"go-coverage":      "go.sum cmd/luxo/go.mod pkg/lux/pg/go.mod pkg/lux/nats/go.mod pkg/lux/cache/redis/go.mod pkg/lux/storage/s3/go.mod .tmp/minio-source/go.sum",
+		"race":             fixtures + " scripts/test-codegen-shard.sh",
+		"codegen-coverage": fixtures, "external-go-consumer": fixtures,
+		"sdk-ts": fixtures, "sdk-dart": fixtures, "sdk-kotlin": fixtures,
+	} {
+		count, minio := 0, false
+		for _, step := range workflow.Jobs[job].Steps {
+			if step.Name == "Checkout pinned MinIO source" && step.With["path"] == ".tmp/minio-source" {
+				minio = true
+			}
+			if !strings.HasPrefix(step.Uses, "actions/setup-go@") {
+				continue
+			}
+			count++
+			if job == "go-coverage" && !minio {
+				t.Error("MinIO dependencies must be present before the cache key is computed")
+			}
+			paths := step.With["cache-dependency-path"]
+			if strings.Join(strings.Fields(paths), " ") != inputs ||
+				step.With["cache"] == "false" || step.With["go-version-file"] != "go.mod" {
+				t.Errorf("%s cache inputs = %q, want %q", job, paths, inputs)
+			}
+		}
+		if count != 1 {
+			t.Errorf("%s has %d Go setup steps", job, count)
+		}
+	}
+}
+
 func TestCIExecutesSharedInteropFixtureSuiteOnce(t *testing.T) {
 	workflow := readQualityWorkflow(t)
 	found := 0
@@ -475,14 +508,24 @@ func TestCIExecutesSharedInteropFixtureSuiteOnce(t *testing.T) {
 			}
 			found++
 			if jobName != "external-go-consumer" || job.ContinueOnError || job.If != workflow.Jobs["go-coverage"].If ||
-				step.If != "" || step.ContinueOnError ||
-				strings.TrimSpace(step.Run) != "mkdir -p .tmp\ngo test ./tests/sdk-interop/... -count=1" {
-				t.Errorf("shared Go fixture suite must run as a required Linux check, got %s: %s", jobName, step.Run)
+				step.If != "${{ github.event_name != 'pull_request' || needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.kind != 'go-only' }}" ||
+				step.ContinueOnError ||
+				strings.TrimSpace(step.Run) != "go test ./tests/sdk-interop/... -count=1" {
+				t.Errorf("only a proven Go-only PR can skip the shared Go fixture suite, got %s: %s", jobName, step.Run)
 			}
 		}
 	}
 	if found != 1 {
 		t.Errorf("expected one shared Go fixture suite, got %d", found)
+	}
+	build := performanceStep(t, "external-go-consumer", "Build Luxo CLI")
+	if strings.TrimSpace(build) != "mkdir -p .tmp\ngo build -o .tmp/luxo ./cmd/luxo" {
+		t.Error("the external project needs the CLI even when the interop suite is skipped")
+	}
+	for _, step := range workflow.Jobs["external-go-consumer"].Steps {
+		if (step.Name == "Build Luxo CLI" || step.Name == "Generate and compile an external project") && step.If != "" {
+			t.Error("external Go project checks must run on Go-only PRs")
+		}
 	}
 	for _, stepName := range []string{"Vet", "Build"} {
 		found := false
