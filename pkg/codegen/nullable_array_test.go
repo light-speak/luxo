@@ -127,6 +127,13 @@ func runGeneratedProtocolPackage(t *testing.T, source, assertions string, legacy
 
 func writeProtocolFixture(t *testing.T, source, assertions string) string {
 	t.Helper()
+	dir := newGeneratedFixtureDir(t)
+	writeProtocolFixtureFiles(t, dir, source, assertions)
+	return dir
+}
+
+func newGeneratedFixtureDir(t *testing.T) string {
+	t.Helper()
 	root, err := filepath.Abs("../../.tmp")
 	if err != nil {
 		t.Fatal(err)
@@ -143,6 +150,11 @@ func writeProtocolFixture(t *testing.T, source, assertions string) string {
 			t.Error(err)
 		}
 	})
+	return dir
+}
+
+func writeProtocolFixtureFiles(t *testing.T, dir, source, assertions string) {
+	t.Helper()
 	files := map[string]string{"model.gen.go": source, "wire_test.go": assertions, "helpers_test.go": protocolJSONAssertions}
 	usesPostgresContainerFallback := strings.Contains(assertions, "fixturePostgresConnection(")
 	if strings.Contains(assertions, "LUXO_TEST_DATABASE_URL") || usesPostgresContainerFallback {
@@ -156,7 +168,6 @@ func writeProtocolFixture(t *testing.T, source, assertions string) string {
 			t.Fatal(err)
 		}
 	}
-	return dir
 }
 
 func TestGeneratedPostgresFixtureIsolation(t *testing.T) {

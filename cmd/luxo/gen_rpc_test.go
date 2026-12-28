@@ -343,6 +343,15 @@ func TestRPCDeploymentSeparatesServiceAndSystemExecutables(t *testing.T) {
 		t.Fatal(err)
 	}
 	buildContractEntries(t, "app", "gateway", "modules", "services", "v2")
+	for _, entry := range []string{"app", "gateway", "service-app", "service-gateway", "service-modules", "service-services", "service-v2"} {
+		info, err := os.Stat(rpcContractEntryPath(entry))
+		if err != nil {
+			t.Fatalf("missing compiled entry %s: %v", entry, err)
+		}
+		if !info.Mode().IsRegular() {
+			t.Fatalf("compiled entry %s is not a regular file: %v", entry, info.Mode())
+		}
+	}
 	if err := verifyRPCFiles(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -350,10 +359,43 @@ func TestRPCDeploymentSeparatesServiceAndSystemExecutables(t *testing.T) {
 
 func buildContractEntries(t *testing.T, services ...string) {
 	t.Helper()
-	buildContractEntry(t, "app", "lucis/app")
-	buildContractEntry(t, "gateway", "lucis/gateway")
+	const buildDir = ".contract-build"
+	if err := os.Mkdir(buildDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	type entry struct{ source, target string }
+	batch := []entry{{"lucis/app", "app"}, {"lucis/gateway", "gateway"}}
+	var separate []entry
 	for _, name := range services {
-		buildContractEntry(t, "service-"+name, codegen.ModuleEntryDirectory(name))
+		source := codegen.ModuleEntryDirectory(name)
+		item := entry{source, "service-" + name}
+		// Reserved service names can collide with system entries, and Go can
+		// derive a different executable name for a major-version directory.
+		if source != "lucis/"+name || strings.HasPrefix(name, "v") {
+			separate = append(separate, item)
+		} else {
+			batch = append(batch, item)
+		}
+	}
+	args := []string{"build", "-o", buildDir}
+	for _, item := range batch {
+		args = append(args, "./"+item.source)
+	}
+	cmd := exec.CommandContext(t.Context(), "go", args...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build generated entries: %v\n%s", err, out)
+	}
+	if err := os.Mkdir("bin", 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range batch {
+		basename := filepath.Base(rpcContractEntryPath(filepath.Base(item.source)))
+		if err := os.Rename(filepath.Join(buildDir, basename), rpcContractEntryPath(item.target)); err != nil {
+			t.Fatalf("publish built %s: %v", item.target, err)
+		}
+	}
+	for _, item := range separate {
+		buildContractEntry(t, item.target, item.source)
 	}
 }
 
