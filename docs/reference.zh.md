@@ -608,11 +608,24 @@ api readArticle(id: Int): Article? {
 
 准备一个正在运行的 PostgreSQL 实例。
 
-Beta.3 的模块标签可用时，按以下命令安装。未打标签时，[从源码构建 CLI](../.agents/skills/luxo/references/quick-start.md#find-a-matching-cli) 并跳过 `go install`，在新建的 `my-app` 内[绑定本地核心与 PostgreSQL 模块](../.agents/skills/luxo/references/quick-start.md#run-a-new-application) 后再执行 `go mod tidy`。
+Beta.3 的模块标签可用时，按以下命令安装。未打标签时，[从源码构建 CLI](../.agents/skills/luxo/references/quick-start.md#find-a-matching-cli) 并跳过下面的安装代码块，在新建的 `my-app` 内[绑定本地核心与 PostgreSQL 模块](../.agents/skills/luxo/references/quick-start.md#run-a-new-application) 后再执行 `go mod tidy`。
+
+在 Bash 中安装后，确认版本为 `1.0.0-beta.3` 再创建项目。
 
 ```bash
 go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.3
+luxo_bin="$(go env GOBIN)"
+if [ -z "$luxo_bin" ]; then
+  gopath="$(go env GOPATH)"
+  luxo_bin="${gopath%%:*}/bin"
+fi
+export PATH="$luxo_bin:$PATH"
+luxo --version
+```
 
+在空目录下创建应用。
+
+```bash
 luxo init my-app
 cd my-app
 luxo add user

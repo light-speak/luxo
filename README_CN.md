@@ -45,14 +45,26 @@ SELECT "id", "title" FROM "todos" WHERE "id" = $1 LIMIT $2
 
 ## 快速开始
 
-准备 **64 位 Go 1.27.4+** 和 **PostgreSQL**。将 `GOBIN` 加入 `PATH`，默认是 `$(go env GOPATH)/bin`。
+准备 **64 位 Go 1.27.4+** 和 **PostgreSQL**。
 
-Beta.3 模块标签可用前，可按 [Beta.2 快速开始](https://github.com/light-speak/luxo/blob/v1.0.0-beta.2/README_CN.md#快速开始) 运行，或[从源码构建 CLI](.agents/skills/luxo/references/quick-start.md#find-a-matching-cli)。使用源码时跳过 `go install`，完成第 1 步后在 `demo` 里[绑定本地核心与 PostgreSQL 模块](.agents/skills/luxo/references/quick-start.md#run-a-new-application)。
+Beta.3 模块标签可用前，可按 [Beta.2 快速开始](https://github.com/light-speak/luxo/blob/v1.0.0-beta.2/README_CN.md#快速开始) 运行，或[从源码构建 CLI](.agents/skills/luxo/references/quick-start.md#find-a-matching-cli)。使用源码时跳过下面的安装代码块，完成第 1 步后在 `demo` 里[绑定本地核心与 PostgreSQL 模块](.agents/skills/luxo/references/quick-start.md#run-a-new-application)。
+
+在 Bash 中安装后，确认版本为 `1.0.0-beta.3` 再创建项目。
+
+```bash
+go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.3
+luxo_bin="$(go env GOBIN)"
+if [ -z "$luxo_bin" ]; then
+  gopath="$(go env GOPATH)"
+  luxo_bin="${gopath%%:*}/bin"
+fi
+export PATH="$luxo_bin:$PATH"
+luxo --version
+```
 
 **1. 创建项目，添加任务模块。**
 
 ```bash
-go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.3
 luxo init demo
 cd demo
 luxo add todo

@@ -676,11 +676,24 @@ Event payloads are explicit snapshots. The authenticated example uses the applic
 
 Start with a running PostgreSQL server.
 
-Install Beta.3 from the matching module tags when available. For an untagged checkout, [build the CLI from source](../.agents/skills/luxo/references/quick-start.md#find-a-matching-cli), skip `go install` and [bind the local core and PostgreSQL modules](../.agents/skills/luxo/references/quick-start.md#run-a-new-application) inside `my-app` before running `go mod tidy`.
+Install Beta.3 from the matching module tags when available. For an untagged checkout, [build the CLI from source](../.agents/skills/luxo/references/quick-start.md#find-a-matching-cli), skip the install block below and [bind the local core and PostgreSQL modules](../.agents/skills/luxo/references/quick-start.md#run-a-new-application) inside `my-app` before running `go mod tidy`.
+
+Run this in Bash. Check for `1.0.0-beta.3` before creating the project.
 
 ```bash
 go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.3
+luxo_bin="$(go env GOBIN)"
+if [ -z "$luxo_bin" ]; then
+  gopath="$(go env GOPATH)"
+  luxo_bin="${gopath%%:*}/bin"
+fi
+export PATH="$luxo_bin:$PATH"
+luxo --version
+```
 
+Create an application in a fresh directory.
+
+```bash
 luxo init my-app
 cd my-app
 luxo add user

@@ -61,3 +61,71 @@ func TestNewGenerationStageIdentityPreservesStatError(t *testing.T) {
 type stageIdentityWithoutNativeInfo struct{ os.FileInfo }
 
 func (stageIdentityWithoutNativeInfo) Sys() any { return nil }
+
+func TestGenerationPathIdentityFollowsCurrentDestination(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	if err := os.Mkdir("original", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("original", "current"); err != nil {
+		t.Fatal(err)
+	}
+	expectGenerationPathIdentity(t, "current", "original")
+
+	if err := os.Rename("original", "archived"); err != nil {
+		t.Fatal(err)
+	}
+	_, want := os.Stat("current")
+	_, got := captureGenerationPathIdentity("current")
+	if !errors.Is(want, os.ErrNotExist) || !errors.Is(got, os.ErrNotExist) || got.Error() != want.Error() {
+		t.Fatalf("missing symlink target: got %v, want %v", got, want)
+	}
+
+	if err := os.Mkdir("original", 0700); err != nil {
+		t.Fatal(err)
+	}
+	expectGenerationPathIdentity(t, "current", "original")
+	archived, err := os.Stat("archived")
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := captureGenerationPathIdentity("current")
+	if err != nil || sameGenerationFileIdentity(current, archived) {
+		t.Fatalf("path identity matched the detached destination: %v", err)
+	}
+}
+
+func expectGenerationPathIdentity(t *testing.T, path, target string) {
+	t.Helper()
+	expected, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual, err := captureGenerationPathIdentity(path)
+	if err != nil || !sameGenerationFileIdentity(actual, expected) {
+		t.Fatalf("invalid identity for %s: %v", path, err)
+	}
+}
+
+func TestGenerationPathIdentityAvoidsFileInfoAllocation(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	expected, err := os.Stat(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	allocs := testing.AllocsPerRun(100, func() {
+		identity, err := captureGenerationPathIdentity(".")
+		if err != nil || !sameGenerationFileIdentity(identity, expected) {
+			t.Fatalf("invalid directory identity: %v", err)
+		}
+	})
+	standard := testing.AllocsPerRun(100, func() {
+		info, err := os.Stat(".")
+		if err != nil || !os.SameFile(expected, info) {
+			t.Fatalf("invalid standard stat: %v", err)
+		}
+	})
+	if allocs >= standard {
+		t.Fatalf("pathname identity allocations = %g, want fewer than os.Stat's %g", allocs, standard)
+	}
+}

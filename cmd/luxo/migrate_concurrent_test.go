@@ -107,6 +107,22 @@ func prepareConcurrentMigrationProject(t *testing.T) {
 	}
 }
 
+func withMigrationGenerationLock(ctx context.Context, generate func() error) error {
+	return withMigrationDirectory(ctx, func(_ *os.Root) error { return generate() })
+}
+
+func lockMigrationGeneration(ctx context.Context, root *os.Root, created *bool) (*os.File, error) {
+	var owned os.FileInfo
+	lock, err := lockGenerationPath(ctx, root, migrationGenerationLockPath, &owned)
+	*created = owned != nil
+	return lock.file, err
+}
+
+func migrationGenerationLockCurrent(root *os.Root, file *os.File) (bool, error) {
+	lock := generationLock{file: file}
+	return lock.current(root, migrationGenerationLockPath)
+}
+
 func TestMigrationGenerationLockSerializesAndCleans(t *testing.T) {
 	enterCacheGenerationScratch(t)
 	var group sync.WaitGroup
@@ -133,6 +149,57 @@ func TestMigrationGenerationLockSerializesAndCleans(t *testing.T) {
 	entries, err := os.ReadDir("migrations")
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("lock artifacts remain: %v %v", entries, err)
+	}
+}
+
+func TestGenerationLockChecksCancellationBeforeChartWrite(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	const lock = "chart/.luxo-helm.lock.tmp"
+	checkpoint := generationCancellationCheckpoint{Context: ctx, cancel: cancel, check: func() bool {
+		_, err := os.Lstat(lock)
+		return err == nil
+	}}
+	err := withGenerationLock(checkpoint, lock, func(*os.Root) error {
+		t.Error("cancelled generation wrote a chart")
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("lost cancellation: %v", err)
+	}
+	assertPublicationMissing(t, "chart", lock)
+}
+
+func TestMigrationGenerationLockDoesNotUnlinkNonemptyOwner(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	err := withMigrationDirectory(t.Context(), func(dir *os.Root) error {
+		return dir.WriteFile(filepath.Base(migrationGenerationLockPath), []byte("keep"), 0600)
+	})
+	if err == nil || !strings.Contains(err.Error(), "empty regular file") {
+		t.Fatalf("lock modification not detected: %v", err)
+	}
+	assertPublicationContent(t, migrationGenerationLockPath, "keep")
+}
+
+func TestMigrationGenerationLockRetainsNewOwner(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	var replacement os.FileInfo
+	err := withMigrationDirectory(t.Context(), func(dir *os.Root) error {
+		name := filepath.Base(migrationGenerationLockPath)
+		if err := dir.Remove(name); err != nil {
+			t.Fatal(err)
+		}
+		writeCoverageFile(t, migrationGenerationLockPath, "")
+		var err error
+		replacement, err = dir.Lstat(name)
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "lock changed") {
+		t.Fatalf("missed lock replacement: %v", err)
+	}
+	if current, err := os.Lstat(migrationGenerationLockPath); err != nil || !os.SameFile(current, replacement) {
+		t.Errorf("replaced another owner's lock: %v", err)
 	}
 }
 

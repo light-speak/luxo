@@ -19,7 +19,24 @@ func captureGenerationFileIdentity(file *os.File) (generationFileIdentity, error
 	if err := readGenerationFileStat(file, &info); err != nil {
 		return generationFileIdentity{}, err
 	}
-	return generationFileIdentity{device: uint64(info.Dev), inode: uint64(info.Ino)}, nil
+	return generationIdentityFromStat(&info), nil
+}
+
+// Observe the current pathname with the same link following and retry as os.Stat.
+func captureGenerationPathIdentity(path string) (generationFileIdentity, error) {
+	var info syscall.Stat_t
+	var err error = syscall.EINTR
+	for err == syscall.EINTR {
+		err = syscall.Stat(path, &info)
+	}
+	if err != nil {
+		return generationFileIdentity{}, &os.PathError{Op: "stat", Path: path, Err: err}
+	}
+	return generationIdentityFromStat(&info), nil
+}
+
+func generationIdentityFromStat(info *syscall.Stat_t) generationFileIdentity {
+	return generationFileIdentity{device: uint64(info.Dev), inode: uint64(info.Ino)}
 }
 
 func captureGenerationGuardMetadata(file *os.File) (generationFileIdentity, bool, error) {
@@ -27,7 +44,7 @@ func captureGenerationGuardMetadata(file *os.File) (generationFileIdentity, bool
 	if err := readGenerationFileStat(file, &info); err != nil {
 		return generationFileIdentity{}, false, err
 	}
-	identity := generationFileIdentity{device: uint64(info.Dev), inode: uint64(info.Ino)}
+	identity := generationIdentityFromStat(&info)
 	// Match FileInfo's regular-file predicate, which marks the known special types.
 	switch info.Mode & syscall.S_IFMT {
 	case syscall.S_IFBLK, syscall.S_IFCHR, syscall.S_IFDIR, syscall.S_IFIFO, syscall.S_IFLNK, syscall.S_IFSOCK:

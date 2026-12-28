@@ -15,6 +15,28 @@ import (
 
 func pgDialect() lux.Dialect { return pg.Dialect{} }
 
+func TestUnmarshalStateUsesTheSameChecksAsLoadState(t *testing.T) {
+	for _, data := range []string{"", "null", "{}", `{"models":{"Bad":null}}`, `{"models":{"Probe":{"table":"probes","columns":{}}}}`} {
+		t.Run(data, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "state.json")
+			if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			fromFile, fileErr := LoadState(path)
+			state, err := UnmarshalState([]byte(data))
+			if fileErr != nil {
+				if state != nil || err == nil || err.Error() != fileErr.Error() {
+					t.Fatalf("invalid state: decoded=%v error=%v file error=%v", state, err, fileErr)
+				}
+				return
+			}
+			if err != nil || state.Models == nil || len(state.Models) != len(fromFile.Models) {
+				t.Fatalf("decoded state=%v error=%v file state=%v", state, err, fromFile)
+			}
+		})
+	}
+}
+
 func TestIntAutoMigration(t *testing.T) {
 	for _, sample := range []struct {
 		field, sql string

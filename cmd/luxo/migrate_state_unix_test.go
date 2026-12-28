@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"testing"
 
+	pgdialect "github.com/light-speak/luxo/pkg/lux/dialect/pg"
 	"github.com/spf13/cobra"
 )
 
@@ -161,6 +162,278 @@ func invokeMigrationStateCommand(kind string) error {
 		return runMigrateDiff(command, []string{"repeat"})
 	}
 	return runMigrateSquash(command, nil)
+}
+
+func TestMigrationGenerationLockRejectsDanglingDirectory(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	if err := os.Symlink("absent", "migrations"); err != nil {
+		t.Fatal(err)
+	}
+	// Bound retries without waiting on a wall-clock deadline.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	bounded := &cliTestCheckpoint{Context: ctx, at: 8, reached: cancel}
+	err := withMigrationDirectory(bounded, func(*os.Root) error {
+		t.Fatal("unexpected generation through a dangling directory")
+		return nil
+	})
+	if !errors.Is(err, os.ErrNotExist) || ctx.Err() != nil {
+		t.Fatalf("expected a missing directory before cancellation, got %v", err)
+	}
+	if link, err := os.Readlink("migrations"); err != nil || link != "absent" {
+		t.Fatalf("directory link changed: %q (%v)", link, err)
+	}
+	assertPublicationMissing(t, "absent")
+}
+
+func TestMigrationDirectoryReplacementAbortsPublication(t *testing.T) {
+	for _, action := range []string{"diff", "squash"} {
+		t.Run(action, func(t *testing.T) {
+			enterCacheGenerationScratch(t)
+			t.Setenv("DATABASE_DRIVER", "pg")
+			const empty = "{\"models\":{}}\n"
+			writeCoverageFile(t, "origin/main.luxo", "model Probe @noTime { id: Int @id }")
+			writeCoverageFile(t, "migrations/.state.json", empty)
+			// The last cancellation checkpoint runs under the acquired lock.
+			ctx := &cliTestCheckpoint{Context: t.Context(), at: 3, reached: func() {
+				if _, err := os.Stat(migrationGenerationLockPath); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename("migrations", "original"); err != nil {
+					t.Fatal(err)
+				}
+				writeCoverageFile(t, "migrations/.state.json", empty)
+				writeCoverageFile(t, migrationGenerationLockPath, "")
+			}}
+			command := &cobra.Command{}
+			command.SetContext(ctx)
+			_, err := captureCLIResponse(t, func() error {
+				if action == "diff" {
+					return runMigrateDiff(command, []string{"sample"})
+				}
+				return runMigrateSquash(command, nil)
+			})
+			if err == nil || !strings.Contains(err.Error(), "generation lock changed") {
+				t.Errorf("did not reject switched migration directory: %v", err)
+			}
+			for dir, count := range map[string]int{"original": 1, "migrations": 2} {
+				assertPublicationContent(t, filepath.Join(dir, ".state.json"), empty)
+				entries, err := os.ReadDir(dir)
+				if err != nil || len(entries) != count {
+					t.Errorf("%s was changed: %v (%v)", dir, entries, err)
+				}
+			}
+			assertPublicationContent(t, migrationGenerationLockPath, "")
+		})
+	}
+}
+
+func TestMigrationDirectoryCleanupKeepsReplacement(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	err := withMigrationDirectory(t.Context(), func(_ *os.Root) error {
+		if err := os.Rename("migrations", "original"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir("migrations", 0700); err != nil {
+			t.Fatal(err)
+		}
+		return context.Canceled
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("lost generation failure: %v", err)
+	}
+	if fi, err := os.Lstat("migrations"); err != nil || !fi.IsDir() {
+		t.Fatalf("rollback removed another directory: %v", err)
+	}
+	assertPublicationMissing(t, "original/.luxo-migrate.lock")
+}
+
+func TestMigrationDirectoryGoneDoesNotResetSequence(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	writeCoverageFile(t, "migrations/001_existing.sql", "-- keep")
+	err := withMigrationDirectory(t.Context(), func(dir *os.Root) error {
+		state, _, err := loadMigrationState(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename("migrations", "original"); err != nil {
+			t.Fatal(err)
+		}
+		if err := state.checkDirectory(); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("missing directory accepted: %v", err)
+		}
+		_, err = writeMigrationFileAt(dir, nil, nil, "next", pgdialect.Dialect{})
+		return err
+	})
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("lost missing directory error: %v", err)
+	}
+	entries, err := os.ReadDir("original")
+	if err != nil || len(entries) != 1 {
+		t.Errorf("wrote SQL into detached directory: %v %v", entries, err)
+	}
+}
+
+func TestMigrationStateRefusesUnavailableMetadata(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	writeCoverageFile(t, "migrations/.state.json", `{"models":{}}`)
+	dir, err := os.OpenRoot("migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	for _, path := range []string{"migrations/.state.json", "migrations"} {
+		if err := os.Chmod(path, 0200); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := loadMigrationState(dir)
+		if restoreErr := os.Chmod(path, 0700); restoreErr != nil {
+			t.Fatal(restoreErr)
+		}
+		if !errors.Is(err, os.ErrPermission) {
+			t.Errorf("unreadable %s accepted: %v", path, err)
+		}
+	}
+	if err := dir.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := loadMigrationState(dir); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("closed migration root accepted: %v", err)
+	}
+	if _, err := readMigrationDirectory(dir); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("directory listing lost the closed handle: %v", err)
+	}
+}
+
+func TestMigrationDirectoryListingKeepsIdentity(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	writeCoverageFile(t, "migrations/001_keep.sql", "-- keep")
+	err := withMigrationDirectory(t.Context(), func(dir *os.Root) error {
+		substituteMigrationDirectory(t)
+		_, err := readMigrationDirectory(dir)
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "directory changed") {
+		t.Fatalf("detached directory used for sequence: %v", err)
+	}
+	assertPublicationContent(t, "original/001_keep.sql", "-- keep")
+	assertPublicationMissing(t, "original/.luxo-migrate.lock")
+}
+
+func TestMigrationStateRejectsUnlinkedDestination(t *testing.T) {
+	target, _ := prepareMigrationStateSymlink(t, "external")
+	err := withMigrationDirectory(t.Context(), func(dir *os.Root) error {
+		state, current, err := loadMigrationState(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = state.publish(current, func() (string, error) {
+			if err := dir.Remove(".state.json"); err != nil {
+				t.Fatal(err)
+			}
+			writeCoverageFile(t, "migrations/next.sql", "-- next")
+			return "migrations/next.sql", nil
+		})
+		return err
+	})
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("removed link did not abort publication: %v", err)
+	}
+	assertPublicationContent(t, target, "{\"models\":{}}\n")
+	assertPublicationMissing(t, "migrations/next.sql", "migrations/.state.json", migrationGenerationLockPath)
+}
+
+func TestMigrationLockDoesNotReleaseAReplacementFile(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	err := withGenerationFile(t.Context(), migrationGenerationLockPath, func(root *os.Root, lock generationLock) error {
+		if err := os.Rename("migrations", "original"); err != nil {
+			t.Fatal(err)
+		}
+		writeCoverageFile(t, "migrations", "external")
+		return runLockedMigration(t.Context(), root, lock, func(*os.Root) error {
+			t.Error("replacement file admitted generation")
+			return nil
+		})
+	})
+	if err == nil {
+		t.Fatal("lost directory open error")
+	}
+	assertPublicationContent(t, "migrations", "external")
+	assertPublicationContent(t, "original/.luxo-migrate.lock", "")
+}
+
+func TestMigrationLockReleasesAfterDirectoryOpenFailure(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	if err := os.Mkdir("migrations", 0333); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod("migrations", 0700)
+	err := withMigrationDirectory(t.Context(), func(*os.Root) error {
+		t.Error("unreadable directory admitted generation")
+		return nil
+	})
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("lost unreadable directory error: %v", err)
+	}
+	assertPublicationMissing(t, migrationGenerationLockPath)
+}
+
+func TestMigrationStateDoesNotFollowAReplacedDirectory(t *testing.T) {
+	for _, phase := range []string{"read", "write", "commit"} {
+		t.Run(phase, func(t *testing.T) {
+			original, _ := prepareMigrationStateSymlink(t, "external")
+			const initial = "{\"models\":{}}\n"
+			const other = "{\"models\":{}}"
+			writeCoverageFile(t, "other.json", other)
+			replace := func(at string) {
+				if phase != at {
+					return
+				}
+				substituteMigrationDirectory(t)
+			}
+			err := withMigrationDirectory(t.Context(), func(dir *os.Root) error {
+				replace("read")
+				state, current, err := loadMigrationState(dir)
+				if err != nil {
+					return err
+				}
+				if phase == "read" {
+					t.Error("loaded state through a detached directory")
+				}
+				replace("write")
+				_, err = state.publish(current, func() (string, error) {
+					if phase == "write" {
+						t.Error("started writing SQL through a detached directory")
+					}
+					replace("commit")
+					if err := dir.WriteFile("probe.sql", []byte("-- probe"), 0600); err != nil {
+						return "", err
+					}
+					return "migrations/probe.sql", nil
+				})
+				return err
+			})
+			if err == nil {
+				t.Fatal("published migration with a detached directory")
+			}
+			assertPublicationContent(t, original, initial)
+			assertPublicationContent(t, "other.json", other)
+			assertPublicationMissing(t, "migrations/probe.sql", "original/probe.sql", "original/.luxo-migrate.lock")
+		})
+	}
+}
+
+func substituteMigrationDirectory(t *testing.T) {
+	t.Helper()
+	if err := os.Rename("migrations", "original"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir("migrations", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../other.json", "migrations/.state.json"); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestMigrationSquashCollisionPrecedesReadonlyMigrationDirectory(t *testing.T) {

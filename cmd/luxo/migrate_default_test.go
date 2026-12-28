@@ -13,11 +13,81 @@ import (
 	"time"
 
 	"github.com/light-speak/luxo/pkg/codegen"
+	"github.com/light-speak/luxo/pkg/lux"
 	pgdialect "github.com/light-speak/luxo/pkg/lux/dialect/pg"
 	"github.com/light-speak/luxo/pkg/lux/pg"
 	"github.com/light-speak/luxo/pkg/lux/pg/migrate"
 	"github.com/spf13/cobra"
 )
+
+// Exercise individual SQL writers without timing lock acquisition in their benchmarks.
+func standaloneMigrationOutput(write func(*os.Root) (string, error)) (string, error) {
+	root, err := os.OpenRoot(".")
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	dir, err := root.OpenRoot("migrations")
+	if errors.Is(err, os.ErrNotExist) {
+		return testMigrationOutputWithLock(write)
+	}
+	if err != nil {
+		return "", err
+	}
+	defer dir.Close()
+	return write(dir)
+}
+
+func testMigrationOutputWithLock(write func(*os.Root) (string, error)) (string, error) {
+	var path string
+	err := withMigrationDirectory(context.Background(), func(dir *os.Root) error {
+		var err error
+		path, err = write(dir)
+		return err
+	})
+	return path, err
+}
+
+func writeMigrationFile(ops []codegen.DiffOp, desired *codegen.SchemaState, name string, dialect lux.Dialect) (string, error) {
+	// The standalone writer measures the original unlocked sequence lookup
+	// before opening an output root. Transaction benchmarks include the
+	// directory pin and identity checks performed by the actual CLI.
+	output, err := numberedMigration(name, nextMigrationSeq)
+	if err != nil {
+		return "", err
+	}
+	return writeMigrationOutput(ops, desired, dialect, output)
+}
+
+func writeMigrationOutput(ops []codegen.DiffOp, desired *codegen.SchemaState, dialect lux.Dialect, output migrationOutput) (string, error) {
+	return standaloneMigrationOutput(func(dir *os.Root) (string, error) {
+		return writeMigrationOutputAt(dir, ops, desired, dialect, output)
+	})
+}
+
+func writeInitialMigration(desired *codegen.SchemaState, dialect lux.Dialect, output migrationOutput) (string, error) {
+	return testMigrationOutputWithLock(func(dir *os.Root) (string, error) {
+		return writeInitialMigrationAt(dir, desired, dialect, output)
+	})
+}
+
+func writeMigrationWithState(desired *codegen.SchemaState, writeSQL func() (string, error)) (string, error) {
+	return testMigrationOutputWithLock(func(dir *os.Root) (string, error) {
+		state, _, err := loadMigrationState(dir)
+		if err != nil {
+			return "", err
+		}
+		return state.publish(desired, writeSQL)
+	})
+}
+
+func nextMigrationSeq() (int, error) {
+	entries, err := os.ReadDir("migrations")
+	if errors.Is(err, os.ErrNotExist) {
+		return migrationSequence(nil, nil)
+	}
+	return migrationSequence(entries, err)
+}
 
 func TestMigrationNameCannotEscapeOutputDirectory(t *testing.T) {
 	enterCacheGenerationScratch(t)
@@ -27,6 +97,9 @@ func TestMigrationNameCannotEscapeOutputDirectory(t *testing.T) {
 	path, err := writeMigrationFile(nil, nil, "../../../victim", pgdialect.Dialect{})
 	if err == nil || path != "" {
 		t.Errorf("migration name escaped output directory: path=%q error=%v", path, err)
+	}
+	if path, err := writeMigrationFileAt(nil, nil, nil, "../victim", pgdialect.Dialect{}); err == nil || path != "" {
+		t.Errorf("invalid name reached directory lookup: path=%q error=%v", path, err)
 	}
 	if data, err := os.ReadFile("victim.sql"); err != nil || string(data) != "keep existing SQL\n" {
 		t.Errorf("migration name overwrote another SQL file: content=%q error=%v", data, err)
@@ -329,6 +402,28 @@ func TestMigrationOutputRootAndFilenameErrors(t *testing.T) {
 	})
 }
 
+func TestMigrationCommandsPreserveOccupiedDirectoryName(t *testing.T) {
+	for _, action := range []string{"diff", "squash"} {
+		t.Run(action, func(t *testing.T) {
+			enterCacheGenerationScratch(t)
+			t.Setenv("DATABASE_DRIVER", "pg")
+			writeCoverageFile(t, "origin/main.luxo", "model Probe @noTime { id: Int @id }")
+			writeCoverageFile(t, "migrations", "keep")
+			before := addProjectSnapshot(t)
+			output, err := captureCLIResponse(t, func() error {
+				if action == "diff" {
+					return runMigrateDiff(nil, []string{"test"})
+				}
+				return runMigrateSquash(nil, nil)
+			})
+			if err == nil || output != "" || !strings.Contains(err.Error(), "migrations") {
+				t.Errorf("missing directory diagnostic: %q %v", output, err)
+			}
+			assertAddProjectSnapshot(t, before)
+		})
+	}
+}
+
 func TestMigrationCLISetupFailuresPreserveProject(t *testing.T) {
 	for _, command := range []struct {
 		name   string
@@ -508,7 +603,7 @@ func prepareMigrationStateTargetFailure(t *testing.T, mode string) {
 			t.Fatal(err)
 		}
 	case "state_readonly":
-		if err := os.WriteFile("migrations/.state.json", []byte("keep\n"), 0400); err != nil {
+		if err := os.WriteFile("migrations/.state.json", []byte(`{"models":{}}`), 0400); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -542,6 +637,78 @@ func TestMigrationStatePreservesSymlinkTargets(t *testing.T) {
 			assertMigrationStateSymlink(t, target, link, kind)
 		})
 	}
+}
+
+func TestMigrationStateFollowsDirectoryLinksBeforeParentTraversal(t *testing.T) {
+	for _, op := range []string{"diff", "squash"} {
+		for _, kind := range []string{"relative", "absolute", "dangling", "missing_parent", "trailing_separator"} {
+			t.Run(op+"/"+kind, func(t *testing.T) {
+				target, link := prepareMigrationStateTraversal(t, kind)
+				_, err := captureCLIResponse(t, func() error {
+					if op == "diff" {
+						return runMigrateDiff(nil, []string{"probe"})
+					}
+					return runMigrateSquash(nil, nil)
+				})
+				if data, readErr := os.ReadFile("state.json"); readErr != nil || string(data) != "untouched" {
+					t.Fatalf("state published to the lexically cleaned path: %q %v", data, readErr)
+				}
+				if kind == "missing_parent" || kind == "trailing_separator" {
+					if err == nil {
+						t.Fatal("accepted an invalid state link")
+					}
+					files, readErr := os.ReadDir("migrations")
+					if readErr != nil || len(files) != 1 || files[0].Name() != ".state.json" {
+						t.Fatalf("unexpected migration files after failure: %v %v", files, readErr)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertMigrationStateSymlink(t, target, link, kind)
+				same, err := os.Stat("migrations/.state.json")
+				want, targetErr := os.Stat(target)
+				if err != nil || targetErr != nil || !os.SameFile(same, want) {
+					t.Fatalf("state no longer points to the updated file: %v %v", err, targetErr)
+				}
+			})
+		}
+	}
+}
+
+func prepareMigrationStateTraversal(t *testing.T, kind string) (string, string) {
+	t.Helper()
+	target, _ := prepareMigrationStateSymlink(t, kind)
+	if err := os.Remove("migrations/.state.json"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir("../shared/deep", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../shared/deep", "alias"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("state.json", []byte("untouched"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := "../alias/../state.json"
+	switch kind {
+	case "absolute":
+		dir, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		link = dir + "/alias/../state.json"
+	case "missing_parent":
+		link = "../missing/../state.json"
+	case "trailing_separator":
+		link = "../absent/"
+	}
+	if err := os.Symlink(link, "migrations/.state.json"); err != nil {
+		t.Fatal(err)
+	}
+	return target, link
 }
 
 func prepareMigrationStateSymlink(t *testing.T, kind string) (string, string) {
@@ -700,6 +867,66 @@ func TestMigrationStateRenameFailureRemovesSQL(t *testing.T) {
 	after := addProjectSnapshot(t)
 	if len(after) != 3 || after["migrations/.state.json"] != "directory" {
 		t.Fatalf("failed commit left SQL/staging or deleted another actor's directory: %v", after)
+	}
+}
+
+func TestMigrationStateRejectsConcurrentReplacement(t *testing.T) {
+	for _, change := range []string{"new", "existing", "linked_target", "link", "link_chain", "removed"} {
+		t.Run(change, func(t *testing.T) {
+			const original = "{\"models\":{}}\n"
+			const incoming = "{\"models\":{\"New\":{\"table\":\"new\",\"columns\":{}}}}"
+			const path = "migrations/.state.json"
+			target := path
+			switch change {
+			case "new", "existing", "removed":
+				enterCacheGenerationScratch(t)
+				if change != "new" {
+					writeCoverageFile(t, path, original)
+				}
+			case "link_chain":
+				target, _ = prepareMigrationStateSymlink(t, "chain")
+			default:
+				target, _ = prepareMigrationStateSymlink(t, "external")
+			}
+			writeCoverageFile(t, "incoming.json", incoming)
+			_, err := writeMigrationWithState(&codegen.SchemaState{}, func() (string, error) {
+				switch change {
+				case "link", "link_chain":
+					alias := path
+					if change == "link_chain" {
+						alias = "../shared/alias.json"
+					}
+					if err := os.Remove(alias); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(filepath.Join(mustWorkingDirectory(t), "incoming.json"), alias); err != nil {
+						t.Fatal(err)
+					}
+				case "removed":
+					if err := os.Remove(target); err != nil {
+						t.Fatal(err)
+					}
+				default:
+					if err := os.Rename("incoming.json", target); err != nil {
+						t.Fatal(err)
+					}
+				}
+				writeCoverageFile(t, "migrations/next.sql", "-- next")
+				return "migrations/next.sql", nil
+			})
+			if err == nil || !strings.Contains(err.Error(), "state changed") {
+				t.Errorf("replaced state was accepted: %v", err)
+			}
+			assertPublicationMissing(t, "migrations/next.sql", migrationGenerationLockPath)
+			if change == "removed" {
+				assertPublicationMissing(t, path)
+			} else {
+				assertPublicationContent(t, path, incoming)
+			}
+			if change == "link" || change == "link_chain" {
+				assertPublicationContent(t, target, original)
+			}
+		})
 	}
 }
 
