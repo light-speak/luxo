@@ -64,7 +64,7 @@ func changed(path string, pair [2]string) ([]string, error) {
 		}
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Recv != nil || !isTest(fn.Name.Name) {
+			if !ok || fn.Recv != nil || !isTest(fn) {
 				continue
 			}
 			name := fn.Name.Name
@@ -97,8 +97,20 @@ func buildContext(file *ast.File) []string {
 	return context
 }
 
-func isTest(name string) bool {
-	suffix, ok := strings.CutPrefix(name, "Test")
+func isTest(fn *ast.FuncDecl) bool {
+	// TestMain(*testing.T) is runnable. Only the *testing.M form
+	// sets up the test runner, including aliased and dot imports.
+	if fn.Name.Name == "TestMain" && len(fn.Type.Params.List) == 1 {
+		if ptr, ok := fn.Type.Params.List[0].Type.(*ast.StarExpr); ok {
+			switch t := ptr.X.(type) {
+			case *ast.Ident:
+				return t.Name != "M"
+			case *ast.SelectorExpr:
+				return t.Sel.Name != "M"
+			}
+		}
+	}
+	suffix, ok := strings.CutPrefix(fn.Name.Name, "Test")
 	r, _ := utf8.DecodeRuneInString(suffix)
-	return ok && name != "TestMain" && !unicode.IsLower(r)
+	return ok && !unicode.IsLower(r)
 }

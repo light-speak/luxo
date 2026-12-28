@@ -1224,7 +1224,7 @@ From the core checkout, run `./scripts/check` with Python 3.9+, the project Go t
 | `./scripts/check --base "$(git merge-base origin/main HEAD)"` | Include changes already committed on the branch. |
 | `./scripts/check --all` | Run full Go checks plus affected SDK checks. |
 
-Use `--quick` while editing a regression test. It compares declarations with HEAD or `--base`, respects the active Go build tags and accepts `--staged` for the index. It requires a passing test or subtest under each selected name. For edits confined to production code, test helpers or fixtures, choose an existing test with `--run`. Run `./scripts/check` before submitting to cover dependencies, static checks and integration tests.
+Use `--quick` while editing a regression test. It compares declarations with HEAD or `--base`, respects the active Go build tags and accepts `--staged` for the index. It requires a passing test or subtest under each selected name. Names must be unique within the package. For tests in the standalone Go consumer or comparison modules, use `./scripts/check` to prepare their generated inputs. For edits confined to production code, test helpers or fixtures, choose an existing test with `--run`. Run `./scripts/check` before submitting to cover dependencies, static checks and integration tests.
 
 A change to a Go test selects its package. Production changes also select reverse dependencies, test imports and known consumers of generated code. Unrecognized paths expand to full Go checks. The checker keeps build tags and parallelism and ignores inherited Go test filters and source overlays.
 

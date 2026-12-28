@@ -54,6 +54,24 @@ func TestChanged(t *testing.T) {
 	}
 }
 
+func TestMainIsOnlyAHookWithTheRunnerParameter(t *testing.T) {
+	for _, tc := range []struct {
+		arg  string
+		want bool
+	}{
+		{"t *testing.T", true}, {"*test.T", true}, {"*T", true},
+		{"runner *testing.M", false}, {"*M", false},
+		// Leave malformed signatures to the Go test driver.
+		{"", true}, {"v int", true}, {"v *[]M", true},
+	} {
+		src := "package a\nfunc TestMain(" + tc.arg + ") {}"
+		names, err := changed("main_test.go", [2]string{"", src})
+		if err != nil || (strings.Join(names, ",") == "TestMain") != tc.want {
+			t.Fatalf("TestMain(%s) selected %v, error %v", tc.arg, names, err)
+		}
+	}
+}
+
 func TestChangedBuildContext(t *testing.T) {
 	const test = "package a\nfunc TestActive() {}"
 	for _, tc := range []struct {

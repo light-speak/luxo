@@ -7,7 +7,8 @@ import urllib.request
 
 SHA = re.compile("[0-9a-f]{40}")
 DART = {"sdk-dart (3.13.0)", "sdk-dart (3.13.4)"}
-TYPESCRIPT = {"sdk-ts (client)", "sdk-ts (react)", "sdk-ts (vite-plugin)"}
+VITE = "sdk-ts (vite-plugin)"
+TYPESCRIPT = {"sdk-ts (client)", "sdk-ts (react)", VITE}
 SDK_SCOPES = {"react-only": {"sdk-ts (react)"}, "typescript-only": TYPESCRIPT,
               "dart-only": DART, "kotlin-only": {"sdk-kotlin"}}
 
@@ -44,7 +45,8 @@ def required_checks_passed(jobs, scope):
         expected.update({"test", "go-coverage", "codegen-coverage", "lint", "fuzz",
                          "runtime-race", "external-go-consumer", "performance-scope", "performance",
                          "race (0)", "race (1)", "race (2)", "race (3)"})
-        sdk = TYPESCRIPT | DART | {"sdk-kotlin"}
+        typescript = {VITE} if scope == "go-interop" else TYPESCRIPT
+        sdk = typescript | DART | {"sdk-kotlin"}
     by_name = {job["name"]: job for job in jobs}
     if len(by_name) != len(jobs):
         return False

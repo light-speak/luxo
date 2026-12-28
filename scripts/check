@@ -215,24 +215,29 @@ def focused_tests(pattern, packages, plan, expected=()):
     exact = EXACT_TEST.fullmatch(pattern)
     requested = exact[1] if exact else None
     results = {}
-    ambiguous = set()
+    ambiguous, failed = set(), set()
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True) as process:
         for line in process.stdout:
             event = json.loads(line)
             name = event.get("Test")
+            # A package's TestMain can override the process exit status.
+            if event["Action"] == "fail":
+                failed.add(name or event["Package"])
             if name and event["Action"] in {"pass", "skip"} and (
                 requested is None or name.partition("/")[0] == requested
             ):
                 key = (event["Package"], name)
                 # An internal and an external test can share a top-level
                 # name. Neither result can establish which edit passed.
-                if "/" not in name and key in results:
+                if expected and "/" not in name and key in results:
                     ambiguous.add(name)
                 results[key] = event["Action"]
             if event.get("Output"):
                 print(event["Output"], end="")
         if process.wait():
             raise subprocess.CalledProcessError(process.returncode, cmd)
+    if failed:
+        raise ValueError("Go reported failed tests: " + ", ".join(sorted(failed)))
     if ambiguous:
         raise ValueError("Ambiguous Go test names in the same package: " + ", ".join(sorted(ambiguous)))
     passed = passing_tests(results)
@@ -548,6 +553,9 @@ def check(args, scratch):
     sys.path[0] = str(Path.cwd() / "scripts")
     go, docs, scripts, modules, full = classify(names, args.all)
     if args.quick:
+        outside = sorted(f for f in names.difference(go) if f.endswith("_test.go") and Path(f).is_file())
+        if outside:
+            raise ValueError("Use ./scripts/check to prepare tests outside the Go workspace: " + ", ".join(outside))
         return quick_tests(args, scratch, go, base)
     if args.run and not go:
         raise ValueError("--run requires changed Go files")

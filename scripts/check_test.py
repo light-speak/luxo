@@ -268,6 +268,42 @@ func TestSkipped(t *testing.T) { t.Skip("requires a real service") }
         self.write("pkg/a/a_test.go", code.replace("{}", "{ t.Skip() }"))
         self.assertIn("Ambiguous", self.check("--quick", fail=True))
 
+    def test_quick_rejects_failures_hidden_by_a_successful_process(self):
+        self.write("pkg/a/a_test.go", 'package a\nimport ("os"; "testing")\n'
+                   'func TestMain(m *testing.M) { m.Run(); os.Exit(0) }\n'
+                   'func TestBoth(t *testing.T) { t.Fatal("hidden failure") }\n')
+        self.write("pkg/a/external_test.go", 'package a_test\nimport "testing"\nfunc TestBoth(t *testing.T) {}\n')
+        output = self.check("--quick", fail=True)
+        self.assertIn("hidden failure", output)
+        self.assertIn("TestBoth", output)
+
+    def test_manual_run_allows_passing_internal_and_external_names(self):
+        code = 'package a\n\nimport "testing"\n\nfunc TestBoth(t *testing.T) {}\n'
+        self.write("pkg/a/a_test.go", code)
+        self.write("pkg/a/external_test.go", code.replace("package a", "package a_test"))
+        self.assertEqual(self.check("--run", "^TestBoth$").count("--- PASS: TestBoth"), 2)
+        self.assertIn("Ambiguous", self.check("--quick", fail=True))
+
+    def test_quick_refuses_to_omit_independent_test_files(self):
+        code = 'package a\nimport "testing"\nfunc TestControl(t *testing.T) {}\n'
+        self.write("pkg/a/a_test.go", code)
+        for directory in ("tests/go-consumer", "benchmark/compare"):
+            with self.subTest(directory=directory):
+                self.write(directory + "/go.mod", "module example.org/independent\n\ngo 1.23\n")
+                name = directory + "/probe_test.go"
+                self.write(name, code.replace("{}", '{ t.Fatal("independent") }'))
+                output = self.check("--quick", fail=True)
+                self.assertIn(name, output)
+                self.assertIn("./scripts/check", output)
+                self.assertNotIn("=== RUN", output)
+                (self.root / name).unlink()
+
+    def test_quick_runs_an_ordinary_test_named_main(self):
+        self.write("pkg/a/a_test.go", 'package a\nimport std "testing"\n'
+                   'func TestControl(t *std.T) {}\n'
+                   'func TestMain(t *std.T) { t.Fatal("main is a test") }\n')
+        self.assertIn("main is a test", self.check("--quick", fail=True))
+
     def test_quick_includes_tests_when_a_build_constraint_changes(self):
         code = 'package a\n\nimport "testing"\n\nfunc TestEnabled(t *testing.T) {}\n'
         self.write("pkg/a/guard_test.go", "//go:build ignore\n\n" + code)
