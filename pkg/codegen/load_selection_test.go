@@ -388,6 +388,7 @@ api lookup(): [Product] { return nestedStored().filter { it.secret > 0 } }`)
 }
 
 func TestGeneratedQueryClosurePrivateDemand(t *testing.T) {
+	preserveDedicatedPostgresFixture(t)
 	runGeneratedFixture(t, `model Product @noTime { id: Int @id name: String secret: Int @hidden }
 fn nestedStored(): [Product] { return [1].map { number -> Product.first() ?: throw error.NotFound } }
 api lookup(): [Product] { return nestedStored().filter { it.secret > 0 } }`, queryClosurePrivateAssertions,
@@ -395,10 +396,9 @@ api lookup(): [Product] { return nestedStored().filter { it.secret > 0 } }`, que
 }
 
 const queryClosurePrivateAssertions = `package generated
-import("bytes";"encoding/json";"errors";"net";"net/http/httptest";"testing";"github.com/light-speak/luxo/internal/testutil";"github.com/light-speak/luxo/pkg/lux/api";luxerrors "github.com/light-speak/luxo/pkg/lux/errors";"github.com/light-speak/luxo/pkg/lux/pg";"github.com/light-speak/luxo/pkg/lux/rpc";"github.com/light-speak/luxo/pkg/lux/schema";"github.com/light-speak/luxo/pkg/lux/selection";"github.com/testcontainers/testcontainers-go";"github.com/testcontainers/testcontainers-go/modules/postgres")
+import("bytes";"encoding/json";"errors";"net";"net/http/httptest";"testing";"github.com/light-speak/luxo/pkg/lux/api";luxerrors "github.com/light-speak/luxo/pkg/lux/errors";"github.com/light-speak/luxo/pkg/lux/pg";"github.com/light-speak/luxo/pkg/lux/rpc";"github.com/light-speak/luxo/pkg/lux/schema";"github.com/light-speak/luxo/pkg/lux/selection")
 func TestClosurePrivate(t *testing.T){
- container,err:=postgres.Run(t.Context(),testutil.PostgresImage(),postgres.WithDatabase("luxo_test"),postgres.WithUsername("test"),postgres.WithPassword("test"),postgres.BasicWaitStrategies());testcontainers.CleanupContainer(t,container);if err!=nil{t.Fatal(err)}
- connection,err:=container.ConnectionString(t.Context(),"sslmode=disable");if err!=nil{t.Fatal(err)};db,err:=pg.NewDB(t.Context(),connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
+ connection:=fixturePostgresConnection(t);db,err:=pg.NewDB(t.Context(),connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
  if _,err:=pg.Exec(t.Context(),db,"CREATE TABLE products(id bigint PRIMARY KEY,name text,secret bigint);INSERT INTO products VALUES(1,'wanted',7)");err!=nil{t.Fatal(err)}
  app:=NewFromDB(db);router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)};if err:=RegisterHandlers(router,app);err!=nil{t.Fatal(err)};if err:=router.Prepare();err!=nil{t.Fatal(err)}
  fields:=[]*selection.Field{{Name:"name"}};mask,err:=schema.SelectToFieldMask(fields,router.Schema.Models["Product"],router.Schema);if err!=nil{t.Fatal(err)}
