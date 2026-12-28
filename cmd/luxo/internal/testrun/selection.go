@@ -25,11 +25,12 @@ type Selection struct {
 }
 
 type testPackage struct {
-	Dir          string
-	ImportPath   string
-	TestGoFiles  []string
-	XTestGoFiles []string
-	Error        *struct{ Err string }
+	Dir            string
+	ImportPath     string
+	TestGoFiles    []string
+	XTestGoFiles   []string
+	IgnoredGoFiles []string
+	Error          *struct{ Err string }
 }
 
 // Select uses the active files reported by go list so build tags, platforms and
@@ -72,9 +73,9 @@ func Select(listing []byte, name string) (Selection, error) {
 	return selection, nil
 }
 
-// A broken package may have an incomplete file list. Ignore it only when its
-// directory cannot declare the requested test. Go still checks dependencies
-// when building the selected packages.
+// A broken package may have an incomplete file list. Search its directory,
+// except for files Go explicitly excluded from this build. Go still checks
+// dependencies when building the selected packages.
 func (pkg testPackage) excludesTest(name string) bool {
 	if name == "" || pkg.Dir == "" {
 		return false
@@ -84,13 +85,15 @@ func (pkg testPackage) excludesTest(name string) bool {
 		return false
 	}
 	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), "_test.go") {
+		// Go omits files starting with . or _ even from IgnoredGoFiles.
+		file := entry.Name()
+		if !strings.HasSuffix(file, "_test.go") || file[0] == '.' || file[0] == '_' || slices.Contains(pkg.IgnoredGoFiles, file) {
 			continue
 		}
 		if !entry.Type().IsRegular() {
 			return false
 		}
-		src, err := os.ReadFile(filepath.Join(pkg.Dir, entry.Name()))
+		src, err := os.ReadFile(filepath.Join(pkg.Dir, file))
 		if err != nil || bytes.Contains(src, []byte(name)) {
 			return false
 		}

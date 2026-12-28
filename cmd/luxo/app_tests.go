@@ -116,7 +116,7 @@ func runAppTests(ctx context.Context, name string, generate bool, log io.Writer)
 }
 
 func appTestSelection(ctx context.Context, name string, log io.Writer) (testrun.Selection, error) {
-	args := []string{"-json=Dir,ImportPath,TestGoFiles,XTestGoFiles,Error", "./..."}
+	args := []string{"-json=Dir,ImportPath,TestGoFiles,XTestGoFiles,IgnoredGoFiles,Error", "./..."}
 	if name != "" {
 		args = append([]string{"-e"}, args...)
 	}

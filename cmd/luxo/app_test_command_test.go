@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -369,6 +370,37 @@ func TestPrice(t *testing.T) {}
 	if out, _, err := executeAppTests(t, "--json", "TestPrice"); err == nil ||
 		!strings.Contains(out, `"status":"incomplete"`) || !strings.Contains(out, "found packages") {
 		t.Errorf("same name in invalid package: %v / %s", err, out)
+	}
+}
+
+func TestAppTestFocusIgnoresInactiveTestsInBrokenPackage(t *testing.T) {
+	writeAppTestProject(t)
+	t.Setenv("GOFLAGS", "")
+	const test = "package one\nimport \"testing\"\nfunc TestPrice(t *testing.T) {}\n"
+	writeCoverageFile(t, "one/app_test.go", test)
+	writeCoverageFile(t, "other/one.go", "package one\n")
+	writeCoverageFile(t, "other/two.go", "package two\n")
+	if _, _, err := generateProject(t.Context(), io.Discard, generationOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	platform := "windows"
+	if runtime.GOOS == platform {
+		platform = "linux"
+	}
+	const tag = "luxo_app_test_other"
+	writeCoverageFile(t, "other/platform_"+platform+"_test.go", test)
+	writeCoverageFile(t, "other/_ignored_test.go", test)
+	writeCoverageFile(t, "other/.ignored_test.go", test)
+	writeCoverageFile(t, "other/tagged_test.go", "//go:build "+tag+"\n\n"+test)
+	out, log, err := executeAppTests(t, "--json", "TestPrice")
+	if err != nil || !strings.Contains(out, "one/TestPrice") {
+		t.Fatalf("inactive tests blocked the focused run: %v / %s / %s", err, out, log)
+	}
+	t.Setenv("GOFLAGS", "-tags="+tag)
+	if out, _, err := executeAppTests(t, "--json", "TestPrice"); err == nil ||
+		!strings.Contains(out, `"status":"incomplete"`) || !strings.Contains(out, "found packages") {
+		t.Errorf("active same-name test in the broken package was ignored: %v / %s", err, out)
 	}
 }
 

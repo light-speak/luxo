@@ -819,7 +819,7 @@ luxo test TestGreeting --json    # Check generated files, then run the test
 luxo test                        # Check generated files and run the module suite
 ```
 
-Stale generated files stop the run. `--gen` opts into the usual generation and lock checks. Neither mode runs `go mod tidy`. Start in the directory containing the application's `go.mod`. Tests ignore parent workspaces, follow Go's automatic vendor selection and preserve your private module settings. Run nested modules separately.
+Stale generated files stop the run. `--gen` opts into the usual generation and lock checks. Neither mode runs `go mod tidy`. Start in the directory containing the application's `go.mod`. Tests ignore parent workspaces, follow Go's automatic vendor selection and preserve your private module settings. Run `luxo test` separately in each nested Luxo application. For a Go-only nested module, run `GOWORK=off go test ./...` from the directory containing that module's `go.mod`.
 
 Luxo uses `go list` to discover active tests in the current module. With an exact name, only packages declaring that test run. Omitting the name checks `./...`. Tests in dependencies never count toward the application's result.
 
