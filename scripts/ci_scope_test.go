@@ -13,6 +13,8 @@ func TestCIScopeRequiresOrdinaryFilesWithKnownConsumers(t *testing.T) {
 		return ":" + mode + object + object + " " + status + "\x00" + path + "\x00"
 	}
 	modified := func(path string) string { return record("100644 100644", "M", path) }
+	const dartFixture = "packages/dart/test/fixtures/go_consumer.dart.txt"
+	const viteFixture = "packages/vite-plugin/src/fixtures/go-consumer.ts.txt"
 	benchmarkFiles := modified("scripts/benchplan/inventory.go") + modified("scripts/performance_test.go")
 	transportBenchmarkFiles := modified("internal/benchlayout/layout_test.go") +
 		modified("internal/benchlayout/profile.go") +
@@ -32,6 +34,33 @@ func TestCIScopeRequiresOrdinaryFilesWithKnownConsumers(t *testing.T) {
 		{"benchmark layout tests", modified("internal/benchlayout/layout_test.go"), "benchmark-only"},
 		{"benchmark profiles", modified("internal/benchlayout/profile.go"), "benchmark-only"},
 		{"HTTP transport benchmark tools", transportBenchmarkFiles, "benchmark-only"},
+		{"comparison Go sources", modified("benchmark/compare/cmd/generate/main.go") + modified("benchmark/compare/postgres/gqlgen-pg/handler.go"), "comparison-only"},
+		{"comparison embedded schema", modified("benchmark/compare/postgres/gqlgen-pg/schema.graphqls"), "comparison-only"},
+		{"comparison echo fixture", modified("benchmark/compare/fixture/echo.luxo"), "comparison-only"},
+		{"comparison list fixture deletion", record("100644 000000", "D", "benchmark/compare/fixture/list/rows.luxo"), "comparison-only"},
+		{"comparison list codec template", modified("benchmark/compare/fixture/list/compare_test.go.txt"), "comparison-only"},
+		{"comparison list narrow template deletion", record("100644 000000", "D", "benchmark/compare/fixture/list/narrow_test.go.txt"), "comparison-only"},
+		{"unknown comparison list template", modified("benchmark/compare/fixture/list/unrelated.go.txt"), "full"},
+		{"comparison Go source added", record("000000 100644", "A", "benchmark/compare/microservices/kitex/new.go"), "comparison-only"},
+		{"comparison Go source deleted", record("100644 000000", "D", "benchmark/compare/postgres/contract/old.go"), "comparison-only"},
+		{"comparison plus core module", modified("benchmark/compare/cmd/generate/main.go") + modified("pkg/lux/pg/db.go"), "full"},
+		{"comparison plus Go workspace", modified("benchmark/compare/cmd/generate/main.go") + modified("go.work"), "full"},
+		{"comparison plus root module", modified("benchmark/compare/cmd/generate/main.go") + modified("go.mod"), "full"},
+		{"comparison plus CI workflow", modified("benchmark/compare/cmd/generate/main.go") + modified(".github/workflows/test.yml"), "full"},
+		{"comparison plus Go fixture", modified("benchmark/compare/cmd/generate/main.go") + modified("tests/go-consumer/origin/account.luxo"), "full"},
+		{"comparison plus core benchmark tool", modified("benchmark/compare/cmd/generate/main.go") + benchmarkFiles, "full"},
+		{"comparison plus SDK", modified("benchmark/compare/cmd/generate/main.go") + modified("packages/dart/lib/src/transport.dart"), "full"},
+		{"comparison metadata", modified("benchmark/compare/go.mod"), "full"},
+		{"comparison unknown module", modified("benchmark/compare/internal/next/go.mod"), "full"},
+		{"comparison staging tooling", modified("benchmark/compare/stage_release.py"), "comparison-only"},
+		{"removed comparison staging tooling", record("100644 000000", "D", "benchmark/compare/stage_release.py"), "comparison-only"},
+		{"comparison container tooling", modified("benchmark/compare/Dockerfile"), "full"},
+		{"comparison public protocol fixture", modified("benchmark/compare/fixture/echo.proto"), "full"},
+		{"comparison SQL fixture", modified("benchmark/compare/fixture/posts.luxo"), "comparison-only"},
+		{"comparison SQL template", modified("benchmark/compare/fixture/posts_test.go.txt"), "comparison-only"},
+		{"comparison SQL runner", modified("benchmark/compare/postgres/contract/check/run.py"), "comparison-only"},
+		{"comparison generated staging output", modified("benchmark/compare/internal/generated/echo.gen.go"), "full"},
+		{"comparison schema changed to a symlink", record("100644 120000", "T", "benchmark/compare/postgres/gqlgen-pg/schema.graphqls"), "full"},
 		{"README and reference edits", modified("README.md") + modified("docs/reference.zh.md"), "docs-only"},
 		{"React hook and test", modified("packages/react/src/use-mutation.ts") + modified("packages/react/src/use-mutation.test.ts"), "react-only"},
 		{"new React source", record("000000 100644", "A", "packages/react/src/feature/view.tsx"), "react-only"},
@@ -40,6 +69,13 @@ func TestCIScopeRequiresOrdinaryFilesWithKnownConsumers(t *testing.T) {
 		{"generator affects consumers", modified("packages/vite-plugin/src/generator.ts"), "typescript-only"},
 		{"mixed TypeScript", modified("packages/react/src/test.ts") + modified("packages/client/src/client.ts"), "typescript-only"},
 		{"Dart SDK", modified("packages/dart/lib/src/transport.dart") + modified("packages/dart/test/transport_test.dart"), "dart-only"},
+		{"Dart consumer", modified(dartFixture) + modified("packages/dart/test/go_interop_test.dart"), "dart-only"},
+		{"Vite consumer", modified(viteFixture), "typescript-only"},
+		{"React plus Vite consumer", modified("packages/react/src/use-query.ts") + modified(viteFixture), "typescript-only"},
+		{"different consumers", modified(dartFixture) + modified(viteFixture), "full"},
+		{"unknown consumer", modified("packages/dart/test/fixtures/other.dart.txt"), "full"},
+		{"removed documented consumer", record("100644 000000", "D", dartFixture), "full"},
+		{"new consumer file", record("000000 100644", "A", viteFixture), "full"},
 		{"Kotlin SDK", modified("packages/kotlin/src/main/kotlin/com/luxo/client/Transport.kt") + modified("packages/kotlin/gradle-plugin/src/main/kotlin/Generate.kt"), "kotlin-only"},
 		{"changed package metadata", modified("packages/react/package.json"), "full"},
 		{"lock", modified("packages/react/pnpm-lock.yaml"), "full"},
@@ -84,7 +120,25 @@ func TestCIScopeRequiresOrdinaryFilesWithKnownConsumers(t *testing.T) {
 		{"Go and benchmark layout", modified("pkg/codegen/model.go") + modified("internal/benchlayout/profile.go"), "full"},
 		{"Go and benchmark plan", modified("scripts/benchplan/inventory.go") + modified("pkg/codegen/model.go"), "full"},
 		{"Go and benchmark docs", modified("docs/benchmarks/native-rpc.md") + modified("pkg/codegen/model.go"), "full"},
-		{"Go test only keeps interop", modified("pkg/semantic/analyzer_test.go"), "go-interop"},
+		{"Go test only", modified("pkg/semantic/analyzer_test.go"), "go-only"},
+		{"tests with benchmark fixture", modified("cmd/luxo/gen_rpc_test.go") + modified("scripts/benchrun/sealed_fixture.go") + record("000000 100644", "A", "pkg/codegen/batch_test.go"), "go-only"},
+		{"removed test", record("100644 000000", "D", "internal/inferred/name_test.go"), "go-only"},
+		{"testdata with test suffix", modified("pkg/codegen/testdata/contract_test.go"), "full"},
+		{"interop fixture", modified("tests/sdk-interop/main_test.go"), "full"},
+		{"transport test and compiler", modified("pkg/lux/api/request_test.go") + modified("pkg/semantic/name.go"), "full"},
+		{"test and SDK", modified("pkg/semantic/name_test.go") + modified("packages/client/src/client.ts"), "full"},
+		{"test and reference", modified("docs/reference.md") + modified("pkg/semantic/name_test.go"), "go-interop"},
+		{"CLI before test", modified("cmd/luxo/gen.go") + modified("cmd/luxo/gen_test.go"), "go-only"},
+		{"CLI internal change", modified("cmd/luxo/internal/changes/contracts.go"), "go-only"},
+		{"language server", modified("cmd/luxo-lsp/main.go") + modified("pkg/lsp/completion.go"), "go-only"},
+		{"CLI with server", modified("cmd/luxo/gen.go") + modified("pkg/lsp/server.go"), "go-only"},
+		{"not the CLI", modified("cmd/luxo-dev/main.go"), "go-interop"},
+		{"not the LSP", modified("pkg/lspgen/emit.go"), "go-interop"},
+		{"shared production before CLI", modified("pkg/semantic/member.go") + modified("cmd/luxo/gen.go"), "go-interop"},
+		{"LSP before shared production", modified("pkg/lsp/server.go") + modified("pkg/lux/pg/db.go"), "go-interop"},
+		{"LSP with SDK", modified("pkg/lsp/server.go") + modified("packages/react/src/index.ts"), "full"},
+		{"CLI with lock", modified("cmd/luxo/gen.go") + modified("pkg/lockfile/lockfile.go"), "full"},
+		{"CLI fixture", modified("cmd/luxo/testdata/example.go"), "full"},
 		{"mixed third party files", benchmarkFiles + modified("README.md") + modified("packages/dart/lib/foo.dart"), "full"},
 		{"Go and SDK test", modified("pkg/codegen/model.go") + modified("packages/dart/test/example_test.dart"), "full"},
 		{"Go and package metadata", modified("pkg/lux/example.go") + modified("packages/kotlin/gradle.properties"), "full"},
@@ -143,9 +197,15 @@ func TestCIScopeRunsProductChecksForUnclassifiedRevisions(t *testing.T) {
 		{"matching benchmark layout", "export DIFF_PATH=internal/benchlayout/profile.go\n", "benchmark-only"},
 		{"trusted React source", "export DIFF_PATH=packages/react/src/use-query.ts\n", "react-only"},
 		{"trusted main push", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 DIFF_PATH=packages/react/src/use-query.ts\n", "react-only"},
+		{"comparison main push needs its own check", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture MATCH=1 DIFF_PATH=benchmark/compare/fixture/echo.luxo\n", "comparison-only"},
+		{"non-contiguous comparison push", "export EVENT_NAME=push EVENT_BASE_SHA=$EVENT_HEAD_SHA ONLY_PARENT=1 DIFF_PATH=benchmark/compare/fixture/echo.luxo\n", "full"},
 		{"identical tested merge", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture MATCH=1\n", "verified-merge"},
 		{"changed CI implementation", "export EVENT_NAME=push ONLY_PARENT=1 CI_READ_TOKEN=fixture MATCH=1 CI_CHANGED=1 DIFF_PATH=.github/workflows/test.yml\n", "full"},
 		{"unknown prior checks", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=pkg/codegen/query.go\n", "full"},
+		{"tests with no merge proof", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=pkg/codegen/query_test.go\n", "full"},
+		{"tools without merge proof", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=pkg/lsp/token.go\n", "full"},
+		{"tested CLI", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=cmd/luxo/gen.go REQUIRE_SCOPE=go-only MATCH=1\n", "verified-merge"},
+		{"tested Go tests", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=pkg/codegen/query_test.go REQUIRE_SCOPE=go-only MATCH=1\n", "verified-merge"},
 		{"eligible tested merge", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=pkg/codegen/query.go REQUIRE_SCOPE=go-interop MATCH=1\n", "verified-merge"},
 		{"wire change rejects interop proof", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=pkg/lux/api/protocol.go REQUIRE_SCOPE=go-interop MATCH=1\n", "full"},
 		{"unrelated SDK proof", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=VERSION REQUIRE_SCOPE=go-interop MATCH=1\n", "full"},
@@ -220,10 +280,23 @@ func TestCISelectsOnlyIndependentChecks(t *testing.T) {
 		{"packages/react/src/use-mutation.ts", "react-only", "go lint performance dart kotlin"},
 		{"packages/client/src/client.ts", "typescript-only", "go lint performance dart kotlin"},
 		{"packages/vite-plugin/src/plugin.ts", "typescript-only", "go lint performance dart kotlin"},
+		{"packages/vite-plugin/src/fixtures/go-consumer.ts.txt", "typescript-only", "go lint performance dart kotlin"},
+		{"packages/dart/test/fixtures/go_consumer.dart.txt", "dart-only", "go lint performance ts kotlin"},
 		{"packages/dart/test/client_test.dart", "dart-only", "go lint performance ts kotlin"},
 		{"packages/kotlin/src/test/Auth.kt", "kotlin-only", "go lint performance ts dart"},
 		{"README_CN.md", "docs-only", "go lint performance ts dart kotlin"},
 		{"scripts/benchgate/report.go", "benchmark-only", "go ts dart kotlin"},
+		{"benchmark/compare/postgres/gqlgen-pg/schema.graphqls", "comparison-only", "go performance ts dart kotlin"},
+		{"benchmark/compare/internal/load/request.go", "comparison-only", "go performance ts dart kotlin"},
+		{"benchmark/compare/postgres/gqlgen-pg/go.mod", "full", ""},
+		{"benchmark/compare/fixture/posts.luxo", "comparison-only", "go performance ts dart kotlin"},
+		{"benchmark/compare/fixture/list/compare_test.go.txt", "comparison-only", "go performance ts dart kotlin"},
+		{"benchmark/compare/stage_release.py", "comparison-only", "go performance ts dart kotlin"},
+		{"go.work.sum", "full", ""},
+		{"scripts/setup-modules.sh", "full", ""},
+		{"pkg/lsp/server.go", "go-only", "ts dart kotlin"},
+		{"cmd/luxo/gen.go", "go-only", "ts dart kotlin"},
+		{"pkg/codegen/query_test.go", "go-only", "ts dart kotlin"},
 		{"pkg/codegen/query.go", "go-interop", ""},
 		{"pkg/lux/api/protocol.go", "full", ""},
 		{"scripts/classify-ci-scope.sh", "full", ""},
@@ -287,8 +360,58 @@ func TestCIGoInteropViteBuildsClientAndRunsTheFullPackageSuite(t *testing.T) {
 	}
 }
 
+func TestCIChecksIndependentChangedModules(t *testing.T) {
+	lint := readQualityWorkflow(t).Jobs["lint"]
+	if lint.Steps[0].With["fetch-depth"] != "2" {
+		t.Fatal("lint must have the tested merge and its first parent without fetching history")
+	}
+	const name = "Check independent Go modules"
+	if run := performanceStep(t, "lint", name); run != `./scripts/check --independent --base "$EVENT_BASE_SHA"` {
+		t.Fatalf("independent module checks = %q", run)
+	}
+	installedComplexityChecker := false
+	for _, step := range lint.Steps {
+		if step.Name == "Install Go complexity checker" {
+			installedComplexityChecker = strings.Contains(step.Run, "go install github.com/fzipp/gocyclo/cmd/gocyclo@")
+		}
+		if step.Name == name {
+			if !installedComplexityChecker {
+				t.Fatal("independent module checks require gocyclo before checking handwritten comparison files")
+			}
+			if step.If != "" || step.Env["EVENT_BASE_SHA"] != "${{ github.event.pull_request.base.sha || github.event.before }}" {
+				t.Fatal("independent module checks must compare with the event baseline, including multi-commit pushes")
+			}
+		}
+	}
+}
+
 func scopeGuard(group string) string {
 	return "(needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs." + group + " != 'skip')"
+}
+
+const coreLintGuard = "${{ needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.kind != 'comparison-only' }}"
+
+func TestCIComparisonOnlyRunsIndependentLint(t *testing.T) {
+	lint := readQualityWorkflow(t).Jobs["lint"]
+	coreSteps := map[string]bool{
+		"Configure local module graph": true, "Vet": true, "Gofmt check": true, "Gocyclo check": true, "Build": true,
+	}
+	if lint.Steps[0].With["ref"] != "${{ github.sha }}" || len(lint.Services) != 0 {
+		t.Fatal("the isolated checks must use the same tested revision and require no services")
+	}
+	for _, step := range lint.Steps {
+		if coreSteps[step.Name] {
+			if step.If != coreLintGuard || step.ContinueOnError {
+				t.Errorf("lint/%s must run unless a successful classification checks only the comparison", step.Name)
+			}
+			delete(coreSteps, step.Name)
+		} else if step.If != "" || step.ContinueOnError {
+			t.Errorf("lint/%s must also run for comparison changes", step.Name)
+		}
+	}
+	if len(coreSteps) != 0 {
+		t.Fatalf("missing core lint steps: %v", coreSteps)
+	}
 }
 
 func TestCIOnlySupersedesOlderRunsOnTheSamePullRequest(t *testing.T) {

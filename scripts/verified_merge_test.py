@@ -129,6 +129,21 @@ class TestVerifiedMerge(unittest.TestCase):
                     self.assertIsNone(interop())
                     step["conclusion"] = "success"
 
+    def test_go_only_needs_all_go_checks_and_cannot_prove_interop(self):
+        def verify(scope):
+            return verified_run(self.records.__getitem__, PUSH, BASE, TREE, scope=scope)
+
+        self.jobs[:] = [job for job in self.jobs if not job["name"].startswith("sdk-")]
+        self.assertEqual(verify("go-only"), f"42 coverage-7-{MERGE}")
+        for scope in ("go-interop", "full", "unknown", "react-only"):
+            self.assertIsNone(verify(scope), scope)
+        for job in self.jobs:
+            job["conclusion"] = "skipped"
+            self.assertIsNone(verify("go-only"), job["name"])
+            job["conclusion"] = "success"
+        self.artifact["expired"] = True
+        self.assertIsNone(verify("go-only"))
+
     def test_go_interop_requires_vite_evidence(self):
         self.jobs[:] = [job for job in self.jobs if job["name"] not in {"sdk-ts (client)", "sdk-ts (react)"}]
         self.assertIsNone(self.result())

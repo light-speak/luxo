@@ -19,6 +19,8 @@ KOTLIN_CONSUMER = "tests/kotlin-consumer"
 SDK_DIRS = tuple(directory + "/" for directory in (CLIENT, DART, KOTLIN, REACT, VITE, VSCODE))
 SDK_RELEASE_FILES = {f"{directory}/{name}" for directory in (CLIENT, REACT, VITE, DART, VSCODE)
                      for name in ("LICENSE", "NOTICE")}
+VITE_CONSUMER = VITE + "/src/fixtures/go-consumer.ts.txt"
+DART_CONSUMER = DART + "/test/fixtures/go_consumer.dart.txt"
 DART_GENERATOR_FIXTURES = {f"{VITE}/src/fixtures/{name}.json" for name in (
     "sealed-generation-shapes", "sealed-model", "closed-generics",
 )}
@@ -56,13 +58,17 @@ def sdk_checks(changed: list[str], *, go_interop=False, go_editor=False) -> list
     def under(directory: str) -> bool:
         return any(path.startswith(directory + "/") for path in paths)
 
+    # Only the real interop suites read these templates. Keep the normal
+    # dependency graph for mixed edits and explicit full checks.
+    templates = not go_interop and not go_editor and paths <= {VITE_CONSUMER, DART_CONSUMER}
     node_config = bool(paths & NODE_CONFIG)
     protocol = bool(paths & PROTOCOL_CORPUS)
     interop = go_interop or any(path.startswith(INTEROP + "/") and not path.startswith(KOTLIN_INTEROP + "/")
                                 for path in paths)
     kotlin_interop = go_interop or under(KOTLIN_INTEROP) or any(path.rpartition("/")[0] == INTEROP for path in paths)
     client_source = node_config or under(CLIENT)
-    vite_source = under(VITE)
+    vite_source = under(VITE) and not templates
+    vite_interop = interop or (templates and VITE_CONSUMER in paths)
     client = client_source or protocol
     vite = client or vite_source
     react = client_source or vite_source or under(REACT)
@@ -70,15 +76,15 @@ def sdk_checks(changed: list[str], *, go_interop=False, go_editor=False) -> list
     checks = []
     if client:
         checks.extend((CLIENT, ["pnpm", name]) for name in ("test", "build", "typecheck"))
-    elif vite or react or interop:
+    elif vite or react or vite_interop:
         checks.append((CLIENT, ["pnpm", "build"]))
     for directory, selected in ((VITE, vite), (REACT, react)):
         if selected:
             checks.extend((directory, ["pnpm", name]) for name in ("test", "build", "typecheck"))
-    if interop and not vite:
+    if vite_interop and not vite:
         checks.append((VITE, ["pnpm", "test", "src/go-consumer.test.ts"]))
 
-    if protocol or under(DART):
+    if protocol or (under(DART) and not templates):
         # Suites compile fixtures and also test deadlines on real sockets.
         # Leave CPU capacity for those subprocesses and keep Windows serial.
         jobs = "2" if sys.platform in {"linux", "darwin"} and (os.cpu_count() or 1) >= 4 else "1"
@@ -94,7 +100,7 @@ def sdk_checks(changed: list[str], *, go_interop=False, go_editor=False) -> list
         tests = []
         if paths & DART_GENERATOR_FIXTURES:
             tests.append("test/codegen_test.dart")
-        if interop:
+        if interop or (templates and DART_CONSUMER in paths):
             tests.append("test/go_interop_test.dart")
         if tests:
             checks.append((DART, [*DART_TEST, "-p", "vm", "-j", "1", *tests]))

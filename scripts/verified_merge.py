@@ -46,7 +46,7 @@ def required_checks_passed(jobs, scope):
                          "runtime-race", "external-go-consumer", "performance-scope", "performance",
                          "race (0)", "race (1)", "race (2)", "race (3)"})
         typescript = {VITE} if scope == "go-interop" else TYPESCRIPT
-        sdk = typescript | DART | {"sdk-kotlin"}
+        sdk = set() if scope == "go-only" else typescript | DART | {"sdk-kotlin"}
     by_name = {job["name"]: job for job in jobs}
     if len(by_name) != len(jobs):
         return False

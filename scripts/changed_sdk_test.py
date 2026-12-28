@@ -63,6 +63,21 @@ class ChangedSDKTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(sdk_checks([path]), expected)
 
+    def test_go_consumer_templates_only_select_their_real_consumers(self):
+        ts = f"{VITE}/src/fixtures/go-consumer.ts.txt"
+        dart = f"{DART}/test/fixtures/go_consumer.dart.txt"
+        ts_tests = [(CLIENT, ["pnpm", "build"]), (VITE, ["pnpm", "test", "src/go-consumer.test.ts"])]
+        dart_tests = [(DART, [*DART_TEST, "-p", "vm", "-j", "1", "test/go_interop_test.dart"])]
+        self.assertEqual(sdk_checks([ts]), ts_tests)
+        self.assertEqual(sdk_checks([dart]), dart_tests)
+        self.assertEqual(sdk_checks([dart, ts]), ts_tests + dart_tests)
+        for template, source in ((ts, f"{VITE}/src/plugin.ts"), (dart, f"{DART}/lib/src/transport.dart")):
+            with self.subTest(template=template):
+                self.assertEqual(sdk_checks([source, template]), sdk_checks([source]))
+                self.assertEqual(sdk_checks([template], go_interop=True),
+                                 sdk_checks([template + ".other"], go_interop=True))
+                self.assertEqual(sdk_checks([template, "README.md"]), sdk_checks([template + ".other"]))
+
     def test_dart_runs_the_full_local_vm_suite(self):
         for platform, cpus, jobs in (("darwin", 8, "2"), ("linux", 4, "2"), ("linux", 2, "1"),
                                      ("win32", 8, "1"), ("darwin", None, "1")):
