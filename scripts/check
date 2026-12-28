@@ -38,7 +38,8 @@ COMPARISON_CONTRACT = COMPARISON_ROOT + "/postgres/contract"
 COMPARISON_LIST_TEMPLATES = {COMPARISON_ROOT + "/fixture/list/" + name for name in (
     "compare_test.go.txt", "narrow_test.go.txt",
 )}
-COMPARISON_LIST_INPUTS = COMPARISON_LIST_TEMPLATES | {COMPARISON_ROOT + "/fixture/list/rows.luxo"}
+COMPARISON_LIST_MODEL = COMPARISON_ROOT + "/fixture/list/rows.luxo"
+COMPARISON_LIST_INPUTS = COMPARISON_LIST_TEMPLATES | {COMPARISON_LIST_MODEL}
 # The comparison compiler, transports and generated echo app. The independent
 # comparison check verifies that these roots cover the compiled fixture.
 COMPARISON_CORE_ROOTS = (
@@ -277,6 +278,16 @@ def uses_benchmark_fixture(changed):
     return False
 
 
+def compiler_benchmark_fixtures(changed):
+    candidates = {path for path in changed if path.endswith("_bench_test.go")}
+    guard = Path("scripts/compiler_benchmark_test.go")
+    if not candidates or not guard.is_file():
+        return set()
+    # The Go test owns the list of literal paths relative to scripts/.
+    paths = re.findall(rb'"\.\./([\w./-]+_bench_test\.go)"', guard.read_bytes())
+    return candidates.intersection(map(os.fsdecode, paths))
+
+
 def static_files(args, files, *, generated=False):
     if files:
         schedule(args, ".", ["sh", "scripts/check-go.sh", "format", *files])
@@ -364,18 +375,20 @@ def check_platform_files(args, names, graph):
         schedule(args, ".", ["go", "vet", *sorted(packages)], GOOS=system, GOARCH=arch)
 
 
-def go_checks(args, scratch, changed, full):
+def go_checks(args, scratch, changed, full, docs, scripts, pinned):
     from changed_go import GENERATED_RUNNERS, select_packages
     graph, ignored, fixtures, test_files = package_graph(workspace(scratch))
     files = ["./" + f for f in changed if f.endswith(".go") and Path(f).is_file()]
     changed = [SPLIT_EMBEDDED_INPUTS.get(name, name) for name in changed]
     check_platform_files(args, (name for name in changed if name in ignored or not Path(name).exists()), graph)
     selected = None
+    needs_benchrun = False
     if ignored.intersection(changed):
         print("Platform-specific sources require CI on the target platform.")
     else:
         selected = select_packages(changed, graph, fixtures)
-        if selected is not None and uses_benchmark_fixture(changed):
+        if selected is not None and not args.static and uses_benchmark_fixture(changed):
+            needs_benchrun = True
             selected.setdefault("scripts/benchrun", "checks the source of a benchmark fixture")
     if full or selected is None:
         if args.run:
@@ -384,6 +397,8 @@ def go_checks(args, scratch, changed, full):
         full_go_checks(args, graph, files)
         return selected
     if args.run:
+        if pinned:
+            selected.setdefault("scripts", "checks frozen compiler benchmark input")
         selected = focused_packages(args.run, selected, test_files)
         if not selected:
             raise ValueError("No matching Go tests completed")
@@ -391,19 +406,29 @@ def go_checks(args, scratch, changed, full):
         print(f"  {directory} — {reason}")
     packages = ["./" + directory for directory in selected]
     static_files(args, files)
+    if pinned and not args.run:
+        script_checks(args, docs, scripts, pinned, selected)
     schedule(args, ".", ["go", "vet", *packages])
     if args.static and any(not f.startswith(tuple(m + "/" for m in MODULES[1:])) for f in changed):
         schedule(args, ".", ["go", "mod", "tidy", "-diff"], GOWORK="off")
     if args.run:
         focused_tests(args, packages)
     elif not args.static:
+        command = ["go", "test", "-vet=off", "-cover", "-timeout=75m"]
+        early = set()
+        if needs_benchrun:
+            early.add("scripts/benchrun")
+        if pinned and "scripts" in selected:
+            early.add("scripts")
+        if early:
+            schedule(args, ".", [*command, "-count=1", *("./" + d for d in sorted(early))])
         # Go's test cache cannot see dependencies read by subprocesses.
         consumers = {"scripts", "scripts/benchrun", *GENERATED_RUNNERS}
         for fresh in (False, True):
-            group = ["./" + d for d in selected if (d in consumers) == fresh]
+            group = ["./" + d for d in selected if d not in early and (d in consumers) == fresh]
             if group:
                 flags = ["-count=1"] if fresh else []
-                schedule(args, ".", ["go", "test", "-vet=off", "-cover", "-timeout=75m", *flags, *group])
+                schedule(args, ".", [*command, *flags, *group])
     return selected
 
 
@@ -429,7 +454,8 @@ def classify(names, full):
             parent = next((d for d in Path(name).parents if (d / "go.mod").is_file()), None)
             if not parent or parent == Path(".") or not Path(name).exists() and name.endswith("/go.mod"):
                 raise ValueError(f"cannot locate the changed benchmark module for {name!r}")
-            modules.add(parent.as_posix())
+            if name != COMPARISON_LIST_MODEL:
+                modules.add(parent.as_posix())
         elif name.startswith((KOTLIN_INTEROP + "/", KOTLIN_CONSUMER + "/")):
             continue
         elif name.endswith(".go") or name in SPLIT_EMBEDDED_INPUTS:
@@ -567,8 +593,7 @@ def check_list_comparison_fixture(args, compare):
                              "google.golang.org/protobuf/cmd/protoc-gen-go"], GOWORK="off")
     schedule(args, compare, ["go", "run", "-mod=readonly", "./cmd/generate-list", "-out", generated,
                              "-plugin", plugin], GOWORK="off")
-    schedule(args, compare, ["go", "test", "-mod=readonly", "-c", "-o", fixture + "/compare.test",
-                             "./" + generated], GOWORK="off")
+    schedule(args, compare, ["go", "test", "-mod=readonly", "-count=1", "./" + generated], GOWORK="off")
 
 
 def independent_checks(args, modules, scratch, names):
@@ -602,6 +627,9 @@ def independent_checks(args, modules, scratch, names):
             schedule(args, compare, ["go", "test", "-mod=readonly", "-c", "-o", ".tmp/posts-fixture/contract.test",
                                      "./.tmp/posts-fixture/generated"], GOWORK="off")
         if list_fixture:
+            if COMPARISON_LIST_MODEL in names and COMPARISON_ROOT not in comparison_modules:
+                schedule(args, compare, ["go", "test", "-mod=readonly", "-count=1", "-run",
+                                         "^TestGenerateListFromTheCompilerContract$", "./cmd/generate-list"], GOWORK="off")
             check_list_comparison_fixture(args, compare)
         if COMPARISON_ROOT in comparison_modules:
             schedule(args, compare, ["go", "run", "-mod=readonly", "./cmd/generate"], GOWORK="off")
@@ -670,6 +698,21 @@ def example_checks(args, scratch, names, checked):
         schedule(args, ".", ["go", "test", "-count=1", "-run", selector, "./" + directory])
 
 
+def script_checks(args, docs, scripts, pinned, checked):
+    if "scripts" in checked:
+        return
+    command = ["go", "test", "./scripts", "-count=1"]
+    if scripts:
+        schedule(args, ".", command, GOWORK="off")
+        return
+    selectors = [DOC_TESTS] if docs else []
+    if pinned:
+        print("  scripts — checks frozen compiler benchmark input in " + ", ".join(sorted(pinned)))
+        selectors.append("^TestCompilerBenchmarksUseFrozenInput$")
+    if selectors:
+        schedule(args, ".", [*command, "-run", "|".join(selectors)], GOWORK="off")
+
+
 def check(args, scratch):
     names = changes(args)
     check_module_layout(names, args.staged)
@@ -677,6 +720,12 @@ def check(args, scratch):
         # Even a clean diff can hide ignored Go sources or generated files.
         source = scratch / "index"
         git("checkout-index", "--all", "--ignore-skip-worktree-bits", f"--prefix={source}/")
+        # Tests that ask Git about the staged tree must not inherit the
+        # caller's index or discover the ignored .tmp/ path in its checkout.
+        for name in git("rev-parse", "--local-env-vars").decode().splitlines():
+            os.environ.pop(name, None)
+        if not args.static and not args.plan:
+            git("init", "--quiet", "--template=", str(source))
         os.chdir(source)
     if not names and not args.all:
         if args.run:
@@ -698,18 +747,16 @@ def check(args, scratch):
     if args.run and not go:
         raise ValueError("--run requires changed Go files")
     check_split_modules(args, scratch, names)
-    affected = go_checks(args, scratch, go, full) if full or go else {}
+    pinned = compiler_benchmark_fixtures(go) if not (full or args.static) else set()
+    affected = go_checks(args, scratch, go, full, docs, scripts, pinned) if full or go else {}
     if args.run:
         return
     independent_checks(args, modules, scratch, names)
     if args.static:
         return
-    if not full and affected is not None and "scripts" not in affected and (scripts or docs):
-        cmd = ["go", "test", "./scripts", "-count=1"]
-        if not scripts:
-            cmd += ["-run", DOC_TESTS]
-        schedule(args, ".", cmd, GOWORK="off")
     if not full and affected is not None:
+        if not pinned:
+            script_checks(args, docs, scripts, pinned, affected)
         example_checks(args, scratch, names, affected)
     sdk_suite(args, scratch, sorted(names), affected)
 

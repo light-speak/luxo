@@ -146,6 +146,38 @@ class CheckTest(unittest.TestCase):
         self.assertNotIn("go test", staged)
         self.assertIn("go mod tidy -diff", staged)
 
+    def test_staged_tests_read_the_snapshot_ignore_rules(self):
+        self.write("scripts/editor_test.go", """package scripts
+
+import (
+	"os/exec"
+	"testing"
+)
+
+func TestPublishedExample(t *testing.T) {
+	cmd := exec.Command("git", "check-ignore", "--no-index", "editors/demo.luxo")
+	cmd.Dir = ".."
+	if out, err := cmd.CombinedOutput(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 {
+		t.Fatalf("example check: %s %v", out, err)
+	}
+}
+""")
+        self.git("add", "scripts")
+        index = self.git("write-tree")
+        # A hook may pass these paths to the checker. They must apply to the
+        # initial checkout only, never to Git commands run by the tests.
+        self.env.update(GIT_DIR=str(self.root / ".git"), GIT_WORK_TREE=str(self.root),
+                        GIT_INDEX_FILE=str(self.root / ".git/index"))
+        self.write(".gitignore", ".tmp/\neditors/\n")
+        self.assertIn("go test ", self.check("--staged"))
+        self.assertEqual(self.git("write-tree"), index)
+        test = "scripts/editor_test.go"
+        self.write(test, (self.root / test).read_text().replace("editors/demo.luxo", ".tmp/demo.luxo"))
+        self.git("add", test)
+        self.write(".gitignore", "editors/\n")
+        self.assertIn("example check: .tmp/demo.luxo", self.check("--staged", fail=True))
+        self.assertEqual(list((self.root / ".tmp").glob("check-*")), [])
+
     def test_default_includes_staged_and_unstaged_and_deduplicates_checks(self):
         self.write("scripts/check_test.py", "# docs\n")
         self.git("add", "scripts/check_test.py")
@@ -483,7 +515,7 @@ class CheckTest(unittest.TestCase):
                         self.assertNotIn("lint.sh", plan)
                     self.write(path, "original\n")
 
-    def test_list_comparison_assets_generate_and_compile_the_fixture(self):
+    def test_list_comparison_assets_generate_and_test_the_fixture(self):
         self.independent_fixture()
         inputs = ("benchmark/compare/fixture/list/rows.luxo", "benchmark/compare/fixture/list/compare_test.go.txt",
                   "benchmark/compare/fixture/list/narrow_test.go.txt")
@@ -505,14 +537,31 @@ class CheckTest(unittest.TestCase):
                                       "google.golang.org/protobuf/cmd/protoc-gen-go", plan)
                         self.assertIn("go run -mod=readonly ./cmd/generate-list -out .tmp/list-fixture/generated "
                                       "-plugin .tmp/list-fixture/protoc-gen-go", plan)
-                        self.assertIn("go test -mod=readonly -c -o .tmp/list-fixture/compare.test "
-                                      "./.tmp/list-fixture/generated", plan)
+                        self.assertEqual(plan.count("go test -mod=readonly -count=1 "
+                                                    "./.tmp/list-fixture/generated"), 1, plan)
                         model_changed = path.endswith("/rows.luxo")
-                        self.assertEqual("go run -mod=readonly ./cmd/generate\n" in plan, model_changed, plan)
-                        self.assertEqual("go test -mod=readonly -vet=off ./..." in plan, model_changed, plan)
+                        self.assertEqual("TestGenerateListFromTheCompilerContract" in plan, model_changed, plan)
+                        self.assertNotIn("go run -mod=readonly ./cmd/generate\n", plan)
+                        self.assertNotIn("go test -mod=readonly -vet=off ./...", plan)
+                        for module in ("gqlgen-pg", "kitex"):
+                            self.assertNotIn(f"/{module}] GOWORK=off go test -mod=readonly", plan)
                         self.assertNotIn("posts-fixture", plan)
                         self.assertNotIn("lint.sh", plan)
                 self.write(path, "original\n")
+
+    def test_list_comparison_model_reuses_the_full_comparison_test_when_selected(self):
+        self.independent_fixture()
+        model = "benchmark/compare/fixture/list/rows.luxo"
+        self.write(model, "original\n")
+        self.git("add", "benchmark/compare")
+        base = self.git("write-tree")
+        self.write(model, "changed\n")
+        self.assertNotIn("stage_release.py", self.check("--base", base, "--static", "--plan"))
+        self.write("benchmark/compare/fixture/echo.luxo", "changed\n")
+        plan = self.check("--base", base, "--plan")
+        self.assertIn("go run -mod=readonly ./cmd/generate-list", plan)
+        self.assertEqual(plan.count("go test -mod=readonly -vet=off ./..."), 1, plan)
+        self.assertNotIn("TestGenerateListFromTheCompilerContract", plan)
 
     def test_list_comparison_checks_only_its_generation_inputs(self):
         self.independent_fixture()
@@ -765,7 +814,7 @@ class CheckTest(unittest.TestCase):
                        "/postgres/contract", "/postgres/gqlgen-pg", "/postgres/gin-gorm", "/postgres/ent-gin"):
             self.write(f"{directory}{suffix}/go.mod", "module fixture.test\n\ngo 1.23\n")
         for suffix, affected, unaffected in (
-            ("fixture/list/rows.luxo", ("compare",), ("gqlgen-pg", "kitex")),
+            ("fixture/echo.luxo", ("compare",), ("gqlgen-pg", "kitex")),
             ("internal/load/request.go", ("compare", "kitex", "kratos"), ("gqlgen-pg",)),
             ("internal/load/request_test.go", ("compare",), ("kitex", "kratos")),
             ("postgres/contract/selection.go", ("compare", "contract", "gqlgen-pg", "ent-gin", "gin-gorm"), ("kitex",)),
@@ -1068,8 +1117,63 @@ sys.exit(int(os.environ.get("KOTLIN_CONSUMER_EXIT", "0")))
         self.git("add", "scripts/benchrun")
         self.git("update-ref", "HEAD", self.git("commit-tree", self.git("write-tree"), "-p", "HEAD", "-m", "runner"))
         self.write("pkg/a/a_test.go", "package a\n")
-        self.assertIn("./scripts/benchrun", self.check("--plan"))
-        self.assertNotIn("./pkg/b", self.check("--plan"))
+        plan = self.check("--plan")
+        tests = [line for line in plan.splitlines() if "go test " in line]
+        self.assertEqual(len(tests), 2, plan)
+        self.assertIn("-count=1 ./scripts/benchrun", tests[0])
+        self.assertIn("./pkg/a", tests[1])
+        self.assertNotIn("./scripts/benchrun", tests[1])
+        self.assertNotIn("./pkg/b", plan)
+        static = self.check("--static", "--plan")
+        self.assertNotIn("./scripts/benchrun", static)
+        self.assertNotIn("go test ", static)
+
+    def test_compiler_benchmark_source_selects_the_existing_frozen_input_test(self):
+        shutil.copy(SCRIPTS / "compiler_benchmark_test.go", self.root / "scripts")
+        fixture = "pkg/semantic/analyzer_bench_test.go"
+        self.write("pkg/semantic/analyzer.go", "package semantic\n")
+        self.write(fixture, "package semantic\n")
+        self.git("add", "scripts", "pkg/semantic")
+        base = self.git("write-tree")
+
+        self.write("pkg/a/analyzer_bench_test.go", "package a\n")
+        self.assertNotIn("TestCompilerBenchmarksUseFrozenInput", self.check("--plan", "--base", base))
+        (self.root / "pkg/a/analyzer_bench_test.go").unlink()
+
+        self.write(fixture, "package semantic\n// changed\n")
+        plan = self.check("--plan", "--base", base)
+        self.assertIn("-run '^TestCompilerBenchmarksUseFrozenInput$'", plan)
+        self.assertLess(plan.index("TestCompilerBenchmarksUseFrozenInput"), plan.index("go vet"), plan)
+        focus = self.check("--run", "^TestCompilerBenchmarksUseFrozenInput$", "--plan", "--base", base)
+        self.assertIn("go vet ./scripts", focus)
+        runs = [line for line in focus.splitlines() if "go test " in line]
+        self.assertEqual(len(runs), 1, focus)
+        self.assertIn("-run '^TestCompilerBenchmarksUseFrozenInput$' ./scripts", runs[0])
+        self.assertNotIn("TestCompilerBenchmarksUseFrozenInput", self.check("--static", "--plan", "--base", base))
+        self.write("unknown.input", "unknown\n")
+        full = self.check("--plan", "--base", base)
+        self.assertIn("lint.sh", full)
+        self.assertNotIn("TestCompilerBenchmarksUseFrozenInput", full)
+        (self.root / "unknown.input").unlink()
+        (self.root / fixture).rename(self.root / "pkg/semantic/renamed_bench_test.go")
+        self.assertIn("-run '^TestCompilerBenchmarksUseFrozenInput$'", self.check("--plan", "--base", base))
+        (self.root / "pkg/semantic/renamed_bench_test.go").unlink()
+        self.assertIn("-run '^TestCompilerBenchmarksUseFrozenInput$'", self.check("--plan", "--base", base))
+
+        self.write("README.md", "updated\n")
+        plan = self.check("--plan", "--base", base)
+        self.assertIn("TestReleaseLicenses", plan)
+        self.assertIn("TestCompilerBenchmarksUseFrozenInput", plan)
+        self.assertEqual(plan.count("go test ./scripts "), 1, plan)
+        for path, content in (("scripts/check_test.py", "# partial tooling change\n"),
+                              ("scripts/example.go", "package scripts\n// changed\n")):
+            with self.subTest(path=path):
+                self.write(path, content)
+                plan = self.check("--plan", "--base", base)
+                tests = [line for line in plan.splitlines() if "go test " in line and "./scripts" in line.split()]
+                self.assertEqual(len(tests), 1, plan)
+                self.assertNotIn("-run", tests[0])
+                (self.root / path).unlink()
 
     def test_test_filename_suffix_does_not_select_the_benchmark_runner(self):
         self.write("scripts/benchrun/linked.go", 'package benchrun\n\nconst fixture = "event_contract_test.go"\n')
