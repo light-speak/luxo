@@ -21,6 +21,7 @@ backend="^(pkg|cmd|internal)/$source_name\\.go$"
 shared_transport='^pkg/(lockfile|lux/(api|codec|errors|h2transport|luvia|rpc|schema|selection))/'
 wire_generator='^pkg/codegen/(read|write|handler|param_|stream|gateway_|.*(binary|codec|rpc|schema|wire))'
 go_source=false
+tests_only=true
 interop_allowed=true
 docs=false
 benchmarks=false
@@ -75,6 +76,7 @@ while IFS= read -r -d '' header; do
       internal/benchlayout/*|internal/wire/*|*/testdata/*) full_scope ;;
     esac
     go_source=true
+    [[ "$changed_path" == *_test.go ]] || tests_only=false
     continue
   else
     full_scope
@@ -88,7 +90,13 @@ if [[ -n "$scope" ]]; then
   [[ "$go_source" == false && "$docs" == false && "$benchmarks" == false ]] || full_scope
 elif [[ "$go_source" == true ]]; then
   [[ "$interop_allowed" == true ]] || full_scope
-  scope=go-interop
+  # Test-only files do not enter the binaries built by the SDK jobs.
+  # Keep wire, embedded data and mixed SDK changes on the wider paths.
+  if [[ "$tests_only" == true && "$docs" == false ]]; then
+    scope=go-tests
+  else
+    scope=go-interop
+  fi
 elif [[ "$docs" == true && "$benchmarks" == false ]]; then
   scope=docs-only
 elif [[ "$benchmarks" == true && "$docs" == false ]]; then

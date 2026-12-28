@@ -1239,6 +1239,8 @@ For an exact name such as `^TestTransactionResultTypes$`, the checker narrows ve
 
 Direct SDK edits run their local checks. If a Go change affects client interoperability or the editor indirectly, the plan lists those checks. Use `--all` to run them locally with the installed toolchains. CI and release checks cover other platforms, performance and packaged consumers.
 
+For changes limited to ordinary Go tests in `pkg/`, `cmd/` or `internal/`, CI keeps Go coverage, race tests, lint and performance checks. The `go-tests` scope skips SDK jobs even if a test fixture in `scripts/benchrun/` changes alongside them. Embedded test data, shared wire paths and SDK fixtures retain wider checks.
+
 For eligible Go pull requests, `go-interop` keeps the Go and TypeScript checks and runs generated Dart and Kotlin clients against real services. The two Dart versions exercise VM, JavaScript and Wasm. Kotlin covers direct and gateway requests with both enum revisions. Changes to HTTP, WebSocket, shared codecs, RPC, dependencies, fixtures, workflows or release versions require broader checks.
 
 On merge, CI verifies the tested tree, both parents and the required SDK steps. SDK-only changes can reuse their own results without a Go coverage archive. Go changes still require the matching coverage files. Missing evidence triggers a new run. Only a newer commit on the same pull request can supersede an earlier run.

@@ -214,9 +214,9 @@ func TestCodegenCoverageRunsInParallelWithTheGoSuite(t *testing.T) {
 	core, codegen, combined := workflow.Jobs["go-coverage"], workflow.Jobs["codegen-coverage"], workflow.Jobs["test"]
 	var dependencies []string
 	if err := combined.Needs.Decode(&dependencies); err != nil ||
-		!slices.Equal(dependencies, []string{"pr-test-scope", "go-coverage", "codegen-coverage"}) ||
+		!slices.Equal(dependencies, []string{"pr-test-scope", "go-coverage", "codegen-coverage", "external-go-consumer"}) ||
 		combined.If != core.If || combined.ContinueOnError {
-		t.Fatalf("test must retain the Go scope and require both coverage jobs: %v (%v)", dependencies, err)
+		t.Fatalf("test must require both coverage jobs and Go interop: %v (%v)", dependencies, err)
 	}
 	if core.Needs.Value != "pr-test-scope" || codegen.Needs.Value != "pr-test-scope" ||
 		core.If == "" || codegen.If != core.If || codegen.RunsOn != "ubuntu-latest" {
@@ -285,7 +285,8 @@ func TestCICoverageRestoresOnlySuccessfulProducerArtifacts(t *testing.T) {
 			continue
 		}
 		for key, value := range map[string]string{
-			"CORE_RESULT": "needs.go-coverage.result", "CODEGEN_RESULT": "needs.codegen-coverage.result",
+			"CONSUMER_RESULT": "needs.external-go-consumer.result",
+			"CORE_RESULT":     "needs.go-coverage.result", "CODEGEN_RESULT": "needs.codegen-coverage.result",
 			"CORE_ARTIFACT": "needs.go-coverage.outputs.artifact", "CODEGEN_ARTIFACT": "needs.codegen-coverage.outputs.artifact",
 		} {
 			if step.Env[key] != "${{ "+value+" }}" {
@@ -296,6 +297,8 @@ func TestCICoverageRestoresOnlySuccessfulProducerArtifacts(t *testing.T) {
 	for _, tc := range []struct{ name, override string }{
 		{"successful producer from first attempt", ""},
 		{"failed producer", "export CODEGEN_RESULT=failure"},
+		{"failed interop", "export CONSUMER_RESULT=failure"},
+		{"skipped interop", "export CONSUMER_RESULT=skipped"},
 		{"missing artifact output", "export CORE_ARTIFACT="},
 		{"wrong run", "export GITHUB_RUN_ID=41"},
 		{"missing adapter profile", "export FIXTURE=missing"},
@@ -307,7 +310,7 @@ func TestCICoverageRestoresOnlySuccessfulProducerArtifacts(t *testing.T) {
 			fixture.tool(t, "gh", fakeCoverageArtifactDownload, false)
 			output, log, err := fixture.run(t, `
 export PATH="$PATH:/usr/bin:/bin" RUNNER_TEMP="$PWD" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=2
-export CORE_RESULT=success CODEGEN_RESULT=success CORE_ARTIFACT=go-coverage-1 CODEGEN_ARTIFACT=codegen-coverage-2
+export CORE_RESULT=success CODEGEN_RESULT=success CONSUMER_RESULT=success CORE_ARTIFACT=go-coverage-1 CODEGEN_ARTIFACT=codegen-coverage-2
 `+tc.override+"\n"+restore)
 			if (err == nil) != (tc.override == "") {
 				t.Fatalf("coverage restore = %v\n%s\n%s", err, output, log)
@@ -471,8 +474,9 @@ func TestCIExecutesSharedInteropFixtureSuiteOnce(t *testing.T) {
 				continue
 			}
 			found++
-			if jobName != "go-coverage" || step.If != "" || step.ContinueOnError ||
-				step.Run != "go test ./tests/sdk-interop/... -count=1" {
+			if jobName != "external-go-consumer" || job.ContinueOnError || job.If != workflow.Jobs["go-coverage"].If ||
+				step.If != "" || step.ContinueOnError ||
+				strings.TrimSpace(step.Run) != "mkdir -p .tmp\ngo test ./tests/sdk-interop/... -count=1" {
 				t.Errorf("shared Go fixture suite must run as a required Linux check, got %s: %s", jobName, step.Run)
 			}
 		}
@@ -1115,7 +1119,7 @@ func TestCoverageCIFailsClosed(t *testing.T) {
 
 func TestCIFuzzScopeUsesOnlyProvenUnchangedPackages(t *testing.T) {
 	job := readQualityWorkflow(t).Jobs["fuzz"]
-	const when = "${{ github.event_name == 'pull_request' && needs.pr-test-scope.result == 'success' && needs.pr-test-scope.outputs.kind == 'go-interop' }}"
+	const when = "${{ github.event_name == 'pull_request' && needs.pr-test-scope.result == 'success' && (needs.pr-test-scope.outputs.kind == 'go-interop' || needs.pr-test-scope.outputs.kind == 'go-tests') }}"
 	var resolver string
 	count := 0
 	for _, step := range job.Steps {

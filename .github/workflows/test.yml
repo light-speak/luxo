@@ -86,7 +86,7 @@ jobs:
                result=$(git diff --raw --no-abbrev --no-renames --no-ext-diff --ignore-submodules=none -z \
                  "$EVENT_BASE_SHA" "$TESTED_SHA" -- | bash -c "$classifier"); then
               case "$result" in
-                docs-only|benchmark-only|comparison-only|react-only|typescript-only|dart-only|kotlin-only|go-interop) kind="$result" ;;
+                docs-only|benchmark-only|comparison-only|react-only|typescript-only|dart-only|kotlin-only|go-interop|go-tests) kind="$result" ;;
               esac
             fi
             proof_type=coverage
@@ -100,7 +100,7 @@ jobs:
                [[ "$proof" =~ ^[1-9][0-9]*\ ${proof_type}-[0-9]+-[0-9a-f]{40}$ ]]; then
               printf 'Tree %s passed the %s checks in PR run %s\n' "$tree" "$kind" "$proof"
               if [[ "$proof_type" == sdk ]]; then kind=verified-sdk; else kind=verified-merge; fi
-            elif [[ "$EVENT_NAME" == push && "$kind" == go-interop ]]; then
+            elif [[ "$EVENT_NAME" == push && ( "$kind" == go-interop || "$kind" == go-tests ) ]]; then
               kind=full
             fi
           fi
@@ -111,6 +111,7 @@ jobs:
             dart-only) skip="go lint performance ts kotlin" ;;
             kotlin-only) skip="go lint performance ts dart" ;;
             docs-only|verified-merge|verified-sdk) skip="go lint performance ts dart kotlin" ;;
+            go-tests) skip="ts dart kotlin" ;;
             benchmark-only) skip="go ts dart kotlin" ;;
             comparison-only) skip="go performance ts dart kotlin" ;;
           esac
@@ -269,9 +270,6 @@ jobs:
       - name: Run CLI module tests
         run: go test ./cmd/luxo/... -v -timeout=5m -count=1
 
-      - name: Check generated Go interoperability fixture
-        run: go test ./tests/sdk-interop/... -count=1
-
       - name: Verify independent adapters against this core revision
         run: |
           go test -race ./pkg/lux/storage/s3/... -coverprofile=s3-coverage.out -count=1 -timeout=120s
@@ -344,7 +342,7 @@ jobs:
       - *coverage_stop_nats
 
   test:
-    needs: [pr-test-scope, go-coverage, codegen-coverage]
+    needs: [pr-test-scope, go-coverage, codegen-coverage, external-go-consumer]
     if: *run_go_tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -360,12 +358,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           CORE_RESULT: ${{ needs.go-coverage.result }}
+          CONSUMER_RESULT: ${{ needs.external-go-consumer.result }}
           CODEGEN_RESULT: ${{ needs.codegen-coverage.result }}
           CORE_ARTIFACT: ${{ needs.go-coverage.outputs.artifact }}
           CODEGEN_ARTIFACT: ${{ needs.codegen-coverage.outputs.artifact }}
         run: |
           set -euo pipefail
-          test "$CORE_RESULT" = success && test "$CODEGEN_RESULT" = success || exit 1
+          test "$CORE_RESULT" = success && test "$CODEGEN_RESULT" = success && test "$CONSUMER_RESULT" = success || exit 1
           # A retry may reuse either successful producer from an earlier attempt of this run.
           [[ "$CORE_ARTIFACT" =~ ^go-coverage-[1-9][0-9]*$ && "$CODEGEN_ARTIFACT" =~ ^codegen-coverage-[1-9][0-9]*$ ]]
           profiles=$(mktemp -d "$RUNNER_TEMP/coverage.XXXXXXXX")
@@ -1119,10 +1118,13 @@ jobs:
       - name: Configure local module graph
         uses: ./.github/actions/setup-modules
 
-      - name: Build Luxo CLI
+      - name: Check generated Go interoperability fixture
         run: |
           mkdir -p .tmp
-          go build -o .tmp/luxo ./cmd/luxo
+          go test ./tests/sdk-interop/... -count=1
+
+      - name: Build Luxo CLI
+        run: go build -o .tmp/luxo ./cmd/luxo
 
       - name: Generate and compile an external project
         run: |
@@ -1149,7 +1151,7 @@ jobs:
 
       - name: Check fuzz dependencies in the tested merge
         id: dependencies
-        if: ${{ github.event_name == 'pull_request' && needs.pr-test-scope.result == 'success' && needs.pr-test-scope.outputs.kind == 'go-interop' }}
+        if: ${{ github.event_name == 'pull_request' && needs.pr-test-scope.result == 'success' && (needs.pr-test-scope.outputs.kind == 'go-interop' || needs.pr-test-scope.outputs.kind == 'go-tests') }}
         run: |
           set -euo pipefail
           # Include the test binary's imports. Missing graph or history leaves
