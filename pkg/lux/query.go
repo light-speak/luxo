@@ -37,7 +37,18 @@ func BuildSelectSQL(table string, fields []string, conds []Condition, orderBy []
 // parameter index so it can follow parameters in an enclosing statement.
 func BuildSelectSQLStartingAt(argIdx int, table string, fields []string, conds []Condition, orderBy []string, limit, offset int) (string, []any) {
 	var b strings.Builder
-	b.Grow(selectPrefixSize(table, fields))
+	size := selectPrefixSize(table, fields)
+	// A window alone has a known minimum width. Include it in the first
+	// allocation without inspecting bindings or evaluating a condition.
+	if len(conds) == 0 && len(orderBy) == 0 {
+		if limit > 0 {
+			size += len(" LIMIT $1")
+		}
+		if offset > 0 {
+			size += len(" OFFSET $1")
+		}
+	}
+	b.Grow(size)
 	if len(fields) == 0 {
 		b.WriteString("SELECT *")
 	} else {
@@ -61,14 +72,20 @@ func AppendSelectFrom(b *strings.Builder, args []any, table string, conds []Cond
 func appendSelectFrom(b *strings.Builder, args []any, argIdx int, table string, conds []Condition, orderBy []string, limit, offset int) []any {
 	b.WriteString(" FROM ")
 	b.WriteString(table)
-	if len(conds) == 0 && len(orderBy) == 0 && limit <= 0 && offset <= 0 {
-		return args
+	if len(conds) == 0 && len(orderBy) == 0 {
+		if limit <= 0 && offset <= 0 {
+			return args
+		}
+		if args == nil && limit > 0 && offset > 0 {
+			args = make([]any, 0, 2)
+		}
+	} else {
+		if args == nil {
+			args = selectBindings(conds, limit, offset)
+		}
+		argIdx, args = appendWhere(b, argIdx, args, conds)
+		appendOrderBy(b, orderBy)
 	}
-	if args == nil {
-		args = selectBindings(conds, limit, offset)
-	}
-	argIdx, args = appendWhere(b, argIdx, args, conds)
-	appendOrderBy(b, orderBy)
 	appendLimitOffset(b, &argIdx, &args, limit, offset)
 
 	return args
