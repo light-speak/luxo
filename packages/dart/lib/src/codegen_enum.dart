@@ -66,9 +66,6 @@ void _validateMemberName(String name, Set<String> names) {
 
 void _validateReturnType(LuxoSchema schema, LuxoAPI api) {
   final type = api.returnType;
-  if (type == 'Enum') {
-    throw FormatException('API ${api.name} requires a named enum return type');
-  }
   if (type == null ||
       (!_isScalar(type) &&
           !schema.enums.containsKey(type) &&

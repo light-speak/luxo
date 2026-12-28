@@ -12,16 +12,23 @@ tool_source='^scripts/bench(gate|plan|run|scope)/[A-Za-z0-9_-]+\.go$'
 layout_source='^internal/benchlayout/(layout|layout_test|profile)\.go$'
 doc_source='^(README(_CN)?\.md|docs/(reference(\.zh)?|benchmarks)\.md|docs/benchmarks/[A-Za-z0-9_-]+\.md|benchmark/compare/README\.md)$'
 source_name='([A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*'
+comparison_go="^benchmark/compare/(cmd|internal|microservices/(benchdriver|kitex|kratos|native)|postgres/(contract|ent-gin|gin-gorm|gqlgen-pg))/$source_name\\.go$"
+comparison_asset='^benchmark/compare/(stage_release\.py|fixture/(echo\.luxo|list/(rows\.luxo|(compare|narrow)_test\.go\.txt)|posts\.luxo|posts_(main|test)\.go\.txt)|postgres/(contract/check/run\.py|gqlgen-pg/schema\.graphqls))$'
 typescript="^packages/(client|react|vite-plugin)/src/$source_name\\.tsx?$"
 dart="^packages/dart/(bin|lib|test)/$source_name\\.dart$"
 kotlin="^packages/kotlin/(gradle-plugin/)?src/$source_name\\.kt$"
 backend="^(pkg|cmd|internal)/$source_name\\.go$"
+race_file='[A-Za-z0-9][A-Za-z0-9_.-]*\.go$'
+race_cli="^(cmd/luxo(/internal/changes)?|cmd/luxo-lsp|pkg/lsp)/$race_file"
+race_compiler="^pkg/(ast|semantic|parser|lexer|codegen|token|formatter)/$race_file"
 shared_transport='^pkg/(lockfile|lux/(api|codec|errors|h2transport|luvia|rpc|schema|selection))/'
 wire_generator='^pkg/codegen/(read|write|handler|param_|stream|gateway_|.*(binary|codec|rpc|schema|wire))'
 go_source=false
+go_only=true
 interop_allowed=true
 docs=false
 benchmarks=false
+race_scope=none
 scope=
 header=
 while IFS= read -r -d '' header; do
@@ -47,7 +54,13 @@ while IFS= read -r -d '' header; do
       *) interop_allowed=false ;;
     esac
     continue
-  elif [[ "$changed_path" =~ $typescript ]]; then
+  elif [[ "$changed_path" =~ $comparison_go || "$changed_path" =~ $comparison_asset ]]; then
+    case "$changed_path" in
+      benchmark/compare/internal/generated/*) full_scope ;;
+    esac
+    file_scope=comparison-only
+  elif [[ "$changed_path" =~ $typescript ||
+          ( "$status" == M && "$changed_path" == packages/vite-plugin/src/fixtures/go-consumer.ts.txt ) ]]; then
     # React tests consume the client and generator. Neither imports React.
     if [[ "$changed_path" == packages/react/* && "$scope" != typescript-only ]]; then
       file_scope=react-only
@@ -55,7 +68,8 @@ while IFS= read -r -d '' header; do
       file_scope=typescript-only
       if [[ "$scope" == react-only ]]; then scope=typescript-only; fi
     fi
-  elif [[ "$changed_path" =~ $dart ]]; then
+  elif [[ "$changed_path" =~ $dart ||
+          ( "$status" == M && "$changed_path" == packages/dart/test/fixtures/go_consumer.dart.txt ) ]]; then
     file_scope=dart-only
   elif [[ "$changed_path" =~ $kotlin ]]; then
     file_scope=kotlin-only
@@ -68,6 +82,19 @@ while IFS= read -r -d '' header; do
       internal/benchlayout/*|internal/wire/*|*/testdata/*) full_scope ;;
     esac
     go_source=true
+    # SDK fixtures use tests/sdk-interop and generated services. They do
+    # not import Go test files, the standalone CLI or the language server.
+    case "$changed_path" in
+      *_test.go|cmd/luxo/*|cmd/luxo-lsp/*|pkg/lsp/*) ;;
+      *) go_only=false ;;
+    esac
+    if [[ ! "$changed_path" =~ $race_cli ]]; then
+      if [[ ! "$changed_path" =~ $race_compiler ]]; then
+        race_scope=all
+      elif [[ "$race_scope" == none ]]; then
+        race_scope=compiler
+      fi
+    fi
     continue
   else
     full_scope
@@ -81,7 +108,12 @@ if [[ -n "$scope" ]]; then
   [[ "$go_source" == false && "$docs" == false && "$benchmarks" == false ]] || full_scope
 elif [[ "$go_source" == true ]]; then
   [[ "$interop_allowed" == true ]] || full_scope
-  scope=go-interop
+  # Keep wire, embedded data and mixed SDK changes on the wider paths.
+  if [[ "$go_only" == true && "$docs" == false ]]; then
+    scope=go-only
+  else
+    scope=go-interop
+  fi
 elif [[ "$docs" == true && "$benchmarks" == false ]]; then
   scope=docs-only
 elif [[ "$benchmarks" == true && "$docs" == false ]]; then
@@ -89,4 +121,10 @@ elif [[ "$benchmarks" == true && "$docs" == false ]]; then
 else
   full_scope
 fi
-printf '%s\n' "$scope"
+# Restrict race savings to ordinary files in the audited CLI and compiler packages.
+if [[ "${1:-}" == --with-race && ( "$scope" == go-only || "$scope" == go-interop ) &&
+      "$docs" == false && "$benchmarks" == false && "$race_scope" != all ]]; then
+  printf '%s %s\n' "$scope" "$race_scope"
+else
+  printf '%s\n' "$scope"
+fi

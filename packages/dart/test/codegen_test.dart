@@ -1643,6 +1643,51 @@ void main() {
     );
   }
 
+  test('declared Enum round trips exact JSON and Binary values', () async {
+    final schema = jsonDecode(
+      r'''{"models":{},"enums":{"Enum":{"name":"Enum","values":["Ready"]}},"apis":{"read":{"id":1,"name":"read","module":"test","returnType":"Enum","params":[{"id":1,"name":"input","type":"Enum","typeName":"Enum"}]}}}''',
+    ) as Map<String, Object?>;
+    await _checkGeneratedConsumer(schema, r'''
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:luxo_client/luxo_client.dart';
+import 'package:test/test.dart';
+import 'types.dart' as types;
+import 'client.dart';
+
+void main() {
+  for (final mode in TransportMode.values) {
+    test('Enum has the declared type in $mode', () async {
+      final input = types.Enum.fromValue('Ready');
+      final transport = HttpTransport('http://localhost/luxo',
+        options: TransportOptions(mode: mode),
+        client: MockClient((request) async {
+          if (mode == TransportMode.binary) {
+            final requestBody = LuxoDecoder(request.bodyBytes);
+            expect(requestBody.readUnsigned(), 1);
+            expect(requestBody.readUnsigned(), 0);
+            expect(requestBody.readUnsigned(), 1);
+            expect(requestBody.readString(), 'Ready');
+            expect(requestBody.readUnsigned(), 0);
+            requestBody.checkComplete();
+            final response = LuxoEncoder()..writeString('future');
+            return http.Response.bytes(response.bytes(), 200,
+              headers: {'content-type': 'application/x-luxo'});
+          }
+          expect((decodeLuxoJSON(request.body) as Map)['input'], 'Ready');
+          return http.Response('{"data":"future"}', 200);
+        }),
+      );
+      addTearDown(transport.close);
+      final types.Enum result = await LuxoClient(transport).read(input: input);
+      expect(result, isA<types.EnumUnknown>());
+      expect(result.rawValue, 'future');
+    });
+  }
+}
+''');
+  });
+
   test('generated input fields do not shadow the Binary encoder', () async {
     final variants = ['Scalar', 'Optional', 'Sequence', 'SequenceItem'];
     final schema = <String, Object?>{
@@ -2106,7 +2151,7 @@ class WsTransport implements Transport {
             'returnList': list,
           },
         },
-      }, 'requires a named enum return type');
+      }, 'has an undeclared return type Enum');
     });
   }
   test('reject enum declaration with a different lookup name', () async {

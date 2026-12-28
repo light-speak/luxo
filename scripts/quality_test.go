@@ -214,9 +214,9 @@ func TestCodegenCoverageRunsInParallelWithTheGoSuite(t *testing.T) {
 	core, codegen, combined := workflow.Jobs["go-coverage"], workflow.Jobs["codegen-coverage"], workflow.Jobs["test"]
 	var dependencies []string
 	if err := combined.Needs.Decode(&dependencies); err != nil ||
-		!slices.Equal(dependencies, []string{"pr-test-scope", "go-coverage", "codegen-coverage"}) ||
+		!slices.Equal(dependencies, []string{"pr-test-scope", "go-coverage", "codegen-coverage", "external-go-consumer"}) ||
 		combined.If != core.If || combined.ContinueOnError {
-		t.Fatalf("test must retain the Go scope and require both coverage jobs: %v (%v)", dependencies, err)
+		t.Fatalf("test must require both coverage jobs and Go interop: %v (%v)", dependencies, err)
 	}
 	if core.Needs.Value != "pr-test-scope" || codegen.Needs.Value != "pr-test-scope" ||
 		core.If == "" || codegen.If != core.If || codegen.RunsOn != "ubuntu-latest" {
@@ -285,7 +285,8 @@ func TestCICoverageRestoresOnlySuccessfulProducerArtifacts(t *testing.T) {
 			continue
 		}
 		for key, value := range map[string]string{
-			"CORE_RESULT": "needs.go-coverage.result", "CODEGEN_RESULT": "needs.codegen-coverage.result",
+			"CONSUMER_RESULT": "needs.external-go-consumer.result",
+			"CORE_RESULT":     "needs.go-coverage.result", "CODEGEN_RESULT": "needs.codegen-coverage.result",
 			"CORE_ARTIFACT": "needs.go-coverage.outputs.artifact", "CODEGEN_ARTIFACT": "needs.codegen-coverage.outputs.artifact",
 		} {
 			if step.Env[key] != "${{ "+value+" }}" {
@@ -296,6 +297,8 @@ func TestCICoverageRestoresOnlySuccessfulProducerArtifacts(t *testing.T) {
 	for _, tc := range []struct{ name, override string }{
 		{"successful producer from first attempt", ""},
 		{"failed producer", "export CODEGEN_RESULT=failure"},
+		{"failed interop", "export CONSUMER_RESULT=failure"},
+		{"skipped interop", "export CONSUMER_RESULT=skipped"},
 		{"missing artifact output", "export CORE_ARTIFACT="},
 		{"wrong run", "export GITHUB_RUN_ID=41"},
 		{"missing adapter profile", "export FIXTURE=missing"},
@@ -307,7 +310,7 @@ func TestCICoverageRestoresOnlySuccessfulProducerArtifacts(t *testing.T) {
 			fixture.tool(t, "gh", fakeCoverageArtifactDownload, false)
 			output, log, err := fixture.run(t, `
 export PATH="$PATH:/usr/bin:/bin" RUNNER_TEMP="$PWD" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=2
-export CORE_RESULT=success CODEGEN_RESULT=success CORE_ARTIFACT=go-coverage-1 CODEGEN_ARTIFACT=codegen-coverage-2
+export CORE_RESULT=success CODEGEN_RESULT=success CONSUMER_RESULT=success CORE_ARTIFACT=go-coverage-1 CODEGEN_ARTIFACT=codegen-coverage-2
 `+tc.override+"\n"+restore)
 			if (err == nil) != (tc.override == "") {
 				t.Fatalf("coverage restore = %v\n%s\n%s", err, output, log)
@@ -462,6 +465,39 @@ func checkTemurinDownload(t *testing.T, script, filename string) {
 	}
 }
 
+func TestCIGoCacheInputsMatchTheBuild(t *testing.T) {
+	workflow := readQualityWorkflow(t)
+	const fixtures = "go.sum pkg/lux/pg/go.mod pkg/lux/nats/go.mod"
+	for job, inputs := range map[string]string{
+		"go-coverage":      "go.sum cmd/luxo/go.mod pkg/lux/pg/go.mod pkg/lux/nats/go.mod pkg/lux/cache/redis/go.mod pkg/lux/storage/s3/go.mod .tmp/minio-source/go.sum",
+		"race":             fixtures + " scripts/test-codegen-shard.sh",
+		"codegen-coverage": fixtures, "external-go-consumer": fixtures,
+		"sdk-ts": fixtures, "sdk-dart": fixtures, "sdk-kotlin": fixtures,
+	} {
+		count, minio := 0, false
+		for _, step := range workflow.Jobs[job].Steps {
+			if step.Name == "Checkout pinned MinIO source" && step.With["path"] == ".tmp/minio-source" {
+				minio = true
+			}
+			if !strings.HasPrefix(step.Uses, "actions/setup-go@") {
+				continue
+			}
+			count++
+			if job == "go-coverage" && !minio {
+				t.Error("MinIO dependencies must be present before the cache key is computed")
+			}
+			paths := step.With["cache-dependency-path"]
+			if strings.Join(strings.Fields(paths), " ") != inputs ||
+				step.With["cache"] == "false" || step.With["go-version-file"] != "go.mod" {
+				t.Errorf("%s cache inputs = %q, want %q", job, paths, inputs)
+			}
+		}
+		if count != 1 {
+			t.Errorf("%s has %d Go setup steps", job, count)
+		}
+	}
+}
+
 func TestCIExecutesSharedInteropFixtureSuiteOnce(t *testing.T) {
 	workflow := readQualityWorkflow(t)
 	found := 0
@@ -471,19 +507,30 @@ func TestCIExecutesSharedInteropFixtureSuiteOnce(t *testing.T) {
 				continue
 			}
 			found++
-			if jobName != "go-coverage" || step.If != "" || step.ContinueOnError ||
-				step.Run != "go test ./tests/sdk-interop/... -count=1" {
-				t.Errorf("shared Go fixture suite must run as a required Linux check, got %s: %s", jobName, step.Run)
+			if jobName != "external-go-consumer" || job.ContinueOnError || job.If != workflow.Jobs["go-coverage"].If ||
+				step.If != "${{ github.event_name != 'pull_request' || needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.kind != 'go-only' }}" ||
+				step.ContinueOnError ||
+				strings.TrimSpace(step.Run) != "go test ./tests/sdk-interop/... -count=1" {
+				t.Errorf("only a proven Go-only PR can skip the shared Go fixture suite, got %s: %s", jobName, step.Run)
 			}
 		}
 	}
 	if found != 1 {
 		t.Errorf("expected one shared Go fixture suite, got %d", found)
 	}
+	build := performanceStep(t, "external-go-consumer", "Build Luxo CLI")
+	if strings.TrimSpace(build) != "mkdir -p .tmp\ngo build -o .tmp/luxo ./cmd/luxo" {
+		t.Error("the external project needs the CLI even when the interop suite is skipped")
+	}
+	for _, step := range workflow.Jobs["external-go-consumer"].Steps {
+		if (step.Name == "Build Luxo CLI" || step.Name == "Generate and compile an external project") && step.If != "" {
+			t.Error("external Go project checks must run on Go-only PRs")
+		}
+	}
 	for _, stepName := range []string{"Vet", "Build"} {
 		found := false
 		for _, step := range workflow.Jobs["lint"].Steps {
-			if step.Name == stepName && step.If == "" && !step.ContinueOnError &&
+			if step.Name == stepName && step.If == coreLintGuard && !step.ContinueOnError &&
 				strings.HasSuffix(step.Run, " ./tests/sdk-interop/...") {
 				found = true
 			}
@@ -498,7 +545,7 @@ func TestCIIndependentModulesHaveOneVetStep(t *testing.T) {
 	workflow := readQualityWorkflow(t)
 	var checked []string
 	for _, step := range workflow.Jobs["lint"].Steps {
-		if step.Name == "Vet" && step.If == "" && !step.ContinueOnError {
+		if step.Name == "Vet" && step.If == coreLintGuard && !step.ContinueOnError {
 			checked = strings.Fields(step.Run)
 		}
 	}
@@ -832,11 +879,11 @@ func TestLocalChangeChecks(t *testing.T) {
 
 func TestCIGoCommandsIncludeInternalPackages(t *testing.T) {
 	workflow := readQualityWorkflow(t)
-	for _, test := range []struct{ job, step, command string }{
-		{"go-coverage", "Run tests with coverage", "go list ./pkg/... ./cmd/... ./scripts/... ./internal/..."},
-		{"lint", "Check Go module layout", "./scripts/check --module-layout"},
-		{"lint", "Vet", "go vet ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/..."},
-		{"lint", "Build", "go build ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/..."},
+	for _, test := range []struct{ job, step, command, condition string }{
+		{"go-coverage", "Run tests with coverage", "go list ./pkg/... ./cmd/... ./scripts/... ./internal/...", ""},
+		{"lint", "Check independent Go modules", "./scripts/check --independent", ""},
+		{"lint", "Vet", "go vet ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/...", coreLintGuard},
+		{"lint", "Build", "go build ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/...", coreLintGuard},
 	} {
 		t.Run(test.step, func(t *testing.T) {
 			found := 0
@@ -845,7 +892,7 @@ func TestCIGoCommandsIncludeInternalPackages(t *testing.T) {
 					continue
 				}
 				found++
-				if !strings.Contains(step.Run, test.command) || step.If != "" || step.ContinueOnError {
+				if !strings.Contains(step.Run, test.command) || step.If != test.condition || step.ContinueOnError {
 					t.Errorf("CI must enforce internal package checks: %s", step.Run)
 				}
 			}
@@ -1111,6 +1158,76 @@ func TestCoverageCIFailsClosed(t *testing.T) {
 	if checked != 2 {
 		t.Fatalf("checked %d coverage steps, want 2", checked)
 	}
+}
+
+func TestCIFuzzScopeUsesOnlyProvenUnchangedPackages(t *testing.T) {
+	job := readQualityWorkflow(t).Jobs["fuzz"]
+	const when = "${{ github.event_name == 'pull_request' && needs.pr-test-scope.result == 'success' && (needs.pr-test-scope.outputs.kind == 'go-interop' || needs.pr-test-scope.outputs.kind == 'go-only') }}"
+	var resolver string
+	count := 0
+	for _, step := range job.Steps {
+		if strings.HasPrefix(step.Uses, "actions/checkout@") && step.With["fetch-depth"] != "2" {
+			t.Fatal("fuzz scope requires the merge's first parent")
+		}
+		if step.ID == "dependencies" {
+			if step.If != when || step.ContinueOnError {
+				t.Fatal("only a verified backend PR can narrow fuzzing")
+			}
+			resolver = step.Run
+		}
+		if target, found := strings.CutPrefix(step.Name, "Fuzz "); found {
+			count++
+			want := "${{ steps.dependencies.outputs." + strings.ToLower(target) + " != 'unchanged' }}"
+			if resolver == "" || step.If != want || step.ContinueOnError {
+				t.Fatalf("missing or invalid fuzz dependency guard for %s", target)
+			}
+		}
+	}
+	if count != 3 {
+		t.Fatalf("expected three fuzz targets, got %d", count)
+	}
+	for _, tc := range []struct{ changed, want string }{
+		{"pkg/codegen", "lexer parser semantic"},
+		{"pkg/lexer", ""},
+		{"pkg/parser", "lexer"},
+		{"pkg/semantic", "lexer parser"},
+		{"internal/shared", "lexer parser"},
+		{"broken-list", ""},
+		{"missing-root", ""},
+		{"unknown-diff", ""},
+	} {
+		t.Run(tc.changed, func(t *testing.T) {
+			got, output, log, err := runFuzzScope(t, resolver, tc.changed)
+			if err != nil || strings.Join(strings.Fields(got), " ") != tc.want {
+				t.Fatalf("unchanged: got %q, want %q, error %v\n%s\n%s", got, tc.want, err, output, log)
+			}
+		})
+	}
+}
+
+func runFuzzScope(t *testing.T, resolver, changed string) (string, string, string, error) {
+	t.Helper()
+	f := newQualityFixture(t)
+	f.tool(t, "go", `
+case "$*" in "list -mod=readonly -deps -test "*) ;; *) exit 42 ;; esac
+[ "$CHANGED" != broken-list ] || exit 1
+[ "$CHANGED" != missing-root ] || { echo "$PWD/irrelevant"; exit 0; }
+echo "$PWD/pkg/lexer"
+case "$*" in
+  *./pkg/semantic) echo "$PWD/pkg/parser"; echo "$PWD/pkg/semantic"; echo "$PWD/internal/shared" ;;
+  *./pkg/parser) echo "$PWD/pkg/parser" ;;
+esac`, false)
+	f.tool(t, "git", `
+[ "$CHANGED" != unknown-diff ] || exit 128
+case "$*" in *"diff "*"HEAD^1 HEAD -- "*) ;; *) exit 2 ;; esac
+for path in "$@"; do
+  [ "$path" != "$PWD/$CHANGED" ] || exit 1
+done
+exit 0`, false)
+	setup := "export GITHUB_OUTPUT=out CHANGED=" + changed + "\n: >out\n"
+	output, log, err := f.run(t, setup+resolver)
+	got := strings.ReplaceAll(readQualityFile(t, string(f)+"/out"), "=unchanged", "")
+	return got, output, log, err
 }
 
 func TestFuzzCIPreservesCommandFailures(t *testing.T) {

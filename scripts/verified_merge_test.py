@@ -26,6 +26,9 @@ class TestVerifiedMerge(unittest.TestCase):
         for job in self.jobs:
             if job["name"].startswith("sdk-ts ("):
                 checks = ["Test and build package", "Type-check SDK package"]
+            elif job["name"] == "external-go-consumer":
+                checks = ["Check generated Go interoperability fixture", "Build Luxo CLI",
+                          "Generate and compile an external project"]
             elif job["name"].startswith("sdk-dart ("):
                 checks = ["Test SDK", "Test JavaScript and Wasm precision and WebSocket adapter"]
             elif job["name"] == "sdk-kotlin":
@@ -129,6 +132,106 @@ class TestVerifiedMerge(unittest.TestCase):
                     self.assertIsNone(interop())
                     step["conclusion"] = "success"
 
+    def test_only_go_only_can_skip_the_shared_fixture(self):
+        def proof(scope):
+            return verified_run(self.records.__getitem__, PUSH, BASE, TREE, scope=scope)
+
+        consumer = next(job for job in self.jobs if job["name"] == "external-go-consumer")
+        steps = consumer["steps"]
+        steps[0]["conclusion"] = "skipped"
+        self.assertEqual(proof("go-only"), f"42 coverage-7-{MERGE}")
+        for scope in ("go-interop", "full"):
+            self.assertIsNone(proof(scope), scope)
+        for index, step in enumerate(steps):
+            saved = step["conclusion"]
+            for status in ("skipped", "failure", "cancelled"):
+                if index == 0 and status == "skipped":
+                    continue
+                step["conclusion"] = status
+                self.assertIsNone(proof("go-only"), step)
+            step["conclusion"] = saved
+            consumer["steps"] = steps[:index] + steps[index + 1:]
+            self.assertIsNone(proof("go-only"), step)
+            consumer["steps"] = steps
+
+        steps.append(dict(steps[0]))
+        self.assertIsNone(proof("go-only"))
+
+    def test_go_only_needs_all_go_checks_and_cannot_prove_interop(self):
+        def verify(scope):
+            return verified_run(self.records.__getitem__, PUSH, BASE, TREE, scope=scope)
+
+        self.jobs[:] = [job for job in self.jobs if not job["name"].startswith("sdk-")]
+        self.assertEqual(verify("go-only"), f"42 coverage-7-{MERGE}")
+        for scope in ("go-interop", "full", "unknown", "react-only"):
+            self.assertIsNone(verify(scope), scope)
+        for job in self.jobs:
+            job["conclusion"] = "skipped"
+            self.assertIsNone(verify("go-only"), job["name"])
+            job["conclusion"] = "success"
+        self.artifact["expired"] = True
+        self.assertIsNone(verify("go-only"))
+
+    def test_go_interop_requires_vite_evidence(self):
+        self.jobs[:] = [job for job in self.jobs if job["name"] not in {"sdk-ts (client)", "sdk-ts (react)"}]
+        self.assertIsNone(self.result())
+
+        def interop():
+            return verified_run(self.records.__getitem__, PUSH, BASE, TREE, scope="go-interop")
+
+        self.assertEqual(interop(), f"42 coverage-7-{MERGE}")
+        vite = next(job for job in self.jobs if job["name"] == "sdk-ts (vite-plugin)")
+        for status in ("failure", "skipped", "cancelled"):
+            vite["conclusion"] = status
+            self.assertIsNone(interop())
+        vite["conclusion"] = "success"
+        for step in vite["steps"]:
+            step["conclusion"] = "skipped"
+            self.assertIsNone(interop(), step["name"])
+            step["conclusion"] = "success"
+        self.jobs.remove(vite)
+        self.assertIsNone(interop())
+
+    def test_compiler_scope_keeps_all_compiler_shards_and_fuzz(self):
+        def verify(scope):
+            return verified_run(self.records.__getitem__, PUSH, BASE, TREE, scope=scope, race_scope="compiler")
+
+        runtime = next(job for job in self.jobs if job["name"] == "runtime-race")
+        runtime["conclusion"] = "skipped"
+        self.assertEqual(verify("go-interop"), f"42 coverage-7-{MERGE}")
+        self.assertIsNone(verify("full"))
+        for job in self.jobs:
+            if job["name"].startswith("race (") or job["name"] in {"fuzz", "test", "external-go-consumer"}:
+                job["conclusion"] = "skipped"
+                self.assertIsNone(verify("go-interop"), job["name"])
+                job["conclusion"] = "success"
+        runtime["conclusion"] = "failure"
+        self.assertIsNone(verify("go-interop"))
+
+    def test_cli_scope_requires_evidence_for_explicit_skips(self):
+        self.jobs[:] = [job for job in self.jobs if not job["name"].startswith("sdk-")]
+        for job in self.jobs:
+            if job["name"].startswith("race (") or job["name"] in {"runtime-race", "fuzz"}:
+                job["conclusion"] = "skipped"
+
+        def verify(scope="go-only", plan="none"):
+            return verified_run(self.records.__getitem__, PUSH, BASE, TREE, scope=scope, race_scope=plan)
+
+        self.assertEqual(verify(), f"42 coverage-7-{MERGE}")
+        for scope, plan in (("go-interop", "none"), ("full", "none"), ("go-only", "all"), ("go-only", "invalid")):
+            self.assertIsNone(verify(scope, plan))
+        for job in self.jobs:
+            if job["conclusion"] == "skipped":
+                job["conclusion"] = "cancelled"
+                self.assertIsNone(verify(), job["name"])
+                job["conclusion"] = "skipped"
+        self.jobs[:] = [job for job in self.jobs if not job["name"].startswith("race (")]
+        self.assertIsNone(verify())
+        self.jobs.append(dict(name="race", conclusion="skipped"))
+        self.assertEqual(verify(), f"42 coverage-7-{MERGE}")
+        self.jobs.append(dict(name="race (0)", conclusion="failure"))
+        self.assertIsNone(verify())
+
     def test_mobile_interop_evidence_is_not_a_full_sdk_run(self):
         for job in self.jobs:
             if job["name"] != "sdk-kotlin" and not job["name"].startswith("sdk-dart ("):
@@ -143,6 +246,8 @@ class TestVerifiedMerge(unittest.TestCase):
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(main(TREE), 0)
                 for job in self.jobs:
+                    if job["name"] in {"sdk-ts (client)", "sdk-ts (react)"}:
+                        continue
                     for step in job.get("steps", []):
                         if step["conclusion"] == "success":
                             step["conclusion"] = "skipped"

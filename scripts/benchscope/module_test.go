@@ -164,6 +164,39 @@ func TestSelectAffectedPackagesVerifiesLocalModuleZipSums(t *testing.T) {
 	}
 }
 
+func TestSelectAffectedPackagesKeepsTestEmbedWithLocalModuleZipSums(t *testing.T) {
+	t.Setenv("GOENV", "off")
+	t.Setenv("GOFLAGS", "")
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOPROXY", "off")
+	root, workspace := scopeTestDirectory(t), generatedScopeWorkspace(t)
+	base, head := filepath.Join(root, "base"), filepath.Join(root, "head")
+	const corpus = "pkg/parser/testdata/compiler-demo-v2.luxo"
+	benchmark := `package parser
+import (_ "embed"; "testing")
+//go:embed testdata/compiler-demo-v2.luxo
+var corpus string
+func BenchmarkParseDemoFileV2(b *testing.B) { b.SetBytes(int64(len(corpus))) }
+`
+	for _, revision := range []struct{ path, zip, content string }{
+		{base, scopeCoreZip, "model First { id: Int }\n"},
+		{head, scopeNewCoreZip, "model Second { id: Int }\n"},
+	} {
+		files := scopeChecksumFiles(workspace, revision.zip, scopePGZip)
+		files["pkg/parser/parser.go"] = "package parser\n"
+		files["pkg/parser/parser_test.go"] = benchmark
+		files["pkg/consumer/consumer.go"] = "package consumer\nimport _ \"" + scopeCoreModule + "/pkg/parser\"\n"
+		files[corpus] = revision.content
+		writeScopeFixtureFiles(t, revision.path, files)
+	}
+	changed := []string{corpus, "pkg/lux/pg/go.sum", "cmd/luxo/go.sum"}
+	packages := []string{"pkg/consumer", "pkg/parser"}
+	got, err := selectAffectedPackages(base, head, changed, packages, listBenchmarkInputs)
+	if want := []string{"pkg/parser"}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("affected = %v, error = %v, want %v", got, err, want)
+	}
+}
+
 func verifyChecksumScope(t *testing.T, base, head string, changed, benchmarks, want []string) {
 	t.Helper()
 	var checked []string

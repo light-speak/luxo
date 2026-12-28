@@ -10,6 +10,54 @@ import (
 
 // ========== Scope & Lookup Tests ==========
 
+func TestScopeLookupBindingPreservesNarrowing(t *testing.T) {
+	root := NewScope()
+	original := &Symbol{Name: "value", Kind: SymParam}
+	root.Define(original)
+	narrowed := &ResolvedType{Kind: TypeInt, Name: "Int"}
+	root.Narrow(original.Name, narrowed)
+
+	child := root.Child()
+	blocked := child.Child()
+	blocked.Narrow(original.Name, nil)
+	shadowed := child.Child()
+	local := &Symbol{Name: original.Name, Kind: SymVariable}
+	shadowed.Define(local)
+	localView := shadowed.Child()
+	localView.Narrow(local.Name, narrowed)
+	missingBinding := child.Child()
+	missingBinding.symbols = map[string]*Symbol{original.Name: nil}
+	bareNarrowing := NewScope()
+	bareNarrowing.Narrow(original.Name, narrowed)
+
+	for _, test := range []struct {
+		name     string
+		scope    *Scope
+		binding  *Symbol
+		narrowed *ResolvedType
+	}{
+		{"ordinary", shadowed.Child(), local, nil},
+		{"own narrowing", root, original, narrowed},
+		{"inherited narrowing", child.Child(), original, narrowed},
+		{"cleared narrowing", blocked.Child(), original, nil},
+		{"local narrowing", localView, local, narrowed},
+		{"empty local binding", missingBinding, original, nil},
+		{"narrowing without binding", bareNarrowing, nil, narrowed},
+		{"no binding", NewScope(), nil, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			original.Used, local.Used = false, false
+			binding, view := test.scope.lookupBinding(original.Name)
+			if binding != test.binding || view != test.narrowed {
+				t.Fatalf("lookup = (%p, %p), want (%p, %p)", binding, view, test.binding, test.narrowed)
+			}
+			if original.Used != (test.binding == original) || local.Used != (test.binding == local) {
+				t.Fatalf("usage marked on the wrong binding: original=%v local=%v", original.Used, local.Used)
+			}
+		})
+	}
+}
+
 func TestScopeAllSymbolsListsOnlyLocalBindings(t *testing.T) {
 	parent := NewScope()
 	parent.Define(&Symbol{Name: "parent", Kind: SymVariable})

@@ -655,6 +655,7 @@ func TestGenerateInferredTopListPropagatesRelationError(t *testing.T) {
 }
 
 func TestGeneratedTopListRelationFailure(t *testing.T) {
+	preserveDedicatedPostgresFixture(t)
 	runGeneratedFixture(t, `
 model User @noTime { id: Int @id
  name: String
@@ -674,17 +675,13 @@ api listUsersByName
 
 const topListRelationAssertions = `package generated
 import("bytes";"encoding/json";"net/http/httptest";"testing"
-"github.com/light-speak/luxo/internal/testutil"
 "github.com/light-speak/luxo/pkg/lux/api"
 "github.com/light-speak/luxo/pkg/lux/codec"
 "github.com/light-speak/luxo/pkg/lux/pg"
 "github.com/light-speak/luxo/pkg/lux/schema"
-"github.com/testcontainers/testcontainers-go"
-"github.com/testcontainers/testcontainers-go/modules/postgres")
+)
 func TestTopListRelationFailure(t *testing.T){
- container,err:=postgres.Run(t.Context(),testutil.PostgresImage(),postgres.WithDatabase("luxo_test"),postgres.WithUsername("test"),postgres.WithPassword("test"),postgres.BasicWaitStrategies())
- testcontainers.CleanupContainer(t,container);if err!=nil{t.Fatal(err)}
- connection,err:=container.ConnectionString(t.Context(),"sslmode=disable");if err!=nil{t.Fatal(err)}
+ connection:=fixturePostgresConnection(t)
  db,err:=pg.NewDB(t.Context(),connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
  if _,err:=pg.Exec(t.Context(),db,"CREATE TABLE users(id bigint PRIMARY KEY,name text); INSERT INTO users VALUES(1,'first'),(2,'second')");err!=nil{t.Fatal(err)}
  for _,apiName:=range []string{"listTop5Users","listTop5UsersByName","listUsersByName"}{for _,binary:=range []bool{false,true}{for _,relation:=range []bool{false,true}{
@@ -1489,6 +1486,7 @@ func TestGenerateInferredHandlerORGroupAllOps(t *testing.T) {
 }
 
 func TestGeneratedInferredBindingNames(t *testing.T) {
+	preserveDedicatedPostgresFixture(t)
 	runGeneratedFixture(t, `
 enum State { Open Closed }
 model Entry @noTime {
@@ -1524,16 +1522,12 @@ api aliasAggregate(ctx: Int): Int {
 
 const inferredBindingAssertions = `package generated
 import("bytes";"encoding/json";"net/http/httptest";"testing"
-"github.com/light-speak/luxo/internal/testutil"
 "github.com/light-speak/luxo/pkg/lux/api"
 "github.com/light-speak/luxo/pkg/lux/codec"
 "github.com/light-speak/luxo/pkg/lux/pg"
-"github.com/testcontainers/testcontainers-go"
-"github.com/testcontainers/testcontainers-go/modules/postgres")
+)
 func TestInferredBindings(t *testing.T){
- container,err:=postgres.Run(t.Context(),testutil.PostgresImage(),postgres.WithDatabase("luxo_test"),postgres.WithUsername("test"),postgres.WithPassword("test"),postgres.BasicWaitStrategies())
- testcontainers.CleanupContainer(t,container);if err!=nil{t.Fatal(err)}
- connection,err:=container.ConnectionString(t.Context(),"sslmode=disable");if err!=nil{t.Fatal(err)}
+ connection:=fixturePostgresConnection(t)
  db,err:=pg.NewDB(t.Context(),connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
  if _,err:=pg.Exec(t.Context(),db,"CREATE TABLE entrys(id bigint PRIMARY KEY,req bigint,conds bigint,or_args bigint,snapshot text); INSERT INTO entrys VALUES(1,42,42,99,'Open'),(2,99,99,42,'Closed')");err!=nil{t.Fatal(err)}
  router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)}

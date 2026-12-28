@@ -100,6 +100,28 @@ func (s *Scope) Lookup(name string) *Symbol {
 	return sym
 }
 
+// Resolve a value binding and its narrowing in the same scope walk.
+func (s *Scope) lookupBinding(name string) (*Symbol, *ResolvedType) {
+	for current := s; current != nil; current = current.parent {
+		if current.narrowed != nil {
+			if narrowed, exists := current.narrowed[name]; exists {
+				// The proof, including a nil invalidation, can belong to a
+				// different scope from the symbol it describes.
+				return current.Lookup(name), narrowed
+			}
+		}
+		if symbol, exists := current.symbols[name]; exists {
+			if symbol == nil {
+				// An incomplete binding blocks the outer narrowing only.
+				return current.Lookup(name), nil
+			}
+			symbol.Used = true
+			return symbol, nil
+		}
+	}
+	return nil, nil
+}
+
 // LookupReadOnly resolves a name through its scope chain without marking usage.
 func (s *Scope) LookupReadOnly(name string) *Symbol {
 	for {

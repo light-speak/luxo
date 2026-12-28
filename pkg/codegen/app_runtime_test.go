@@ -184,11 +184,16 @@ func assertStatelessEntryPackages(t *testing.T, source string, backends EntryBac
 	}
 	writeStatelessFixtureFile(t, dir, "lucis/app/main.go", embedded)
 	writeStatelessFixtureFile(t, dir, "lucis/logic/main.go", cluster["logic"])
-	build := exec.Command("go", "build", "./lucis/...")
-	build.Dir = dir
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("stateless entry build: %v\n%s", err, out)
+	binaries := filepath.Join(dir, "entries")
+	if err := os.Mkdir(binaries, 0o700); err != nil {
+		t.Fatal(err)
 	}
+	flags := []string{"-o", binaries}
+	if os.Getenv("LUXO_TRANSACTION_RACE") == "1" {
+		buildStatelessEntries(t, dir)
+		flags = append(flags, "-race")
+	}
+	buildStatelessEntries(t, dir, flags...)
 	deps := exec.Command("go", "list", "-deps", "./lucis/...")
 	deps.Dir = dir
 	out, err := deps.CombinedOutput()
@@ -201,22 +206,23 @@ func assertStatelessEntryPackages(t *testing.T, source string, backends EntryBac
 		}
 	}
 	for _, target := range []string{"app", "logic"} {
-		t.Run(target, func(t *testing.T) { assertStatelessEntryStarts(t, dir, target, backends, api, value) })
+		t.Run(target, func(t *testing.T) { assertStatelessEntryStarts(t, dir, binaries, target, backends, api, value) })
 	}
 }
 
-func assertStatelessEntryStarts(t *testing.T, dir, target string, backends EntryBackends, api string, value int) {
+func buildStatelessEntries(t *testing.T, dir string, flags ...string) {
 	t.Helper()
-	binary := filepath.Join(dir, "entry-"+target)
-	args := []string{"build", "-o", binary}
-	if os.Getenv("LUXO_TRANSACTION_RACE") == "1" {
-		args = append(args, "-race")
-	}
-	build := exec.Command("go", append(args, "./lucis/"+target)...)
+	args := append([]string{"build"}, flags...)
+	build := exec.CommandContext(t.Context(), "go", append(args, "./lucis/...")...)
 	build.Dir = dir
 	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("entry binary: %v\n%s", err, out)
+		t.Fatalf("stateless entry build: %v\n%s", err, out)
 	}
+}
+
+func assertStatelessEntryStarts(t *testing.T, dir, binaries, target string, backends EntryBackends, api string, value int) {
+	t.Helper()
+	binary := filepath.Join(binaries, target)
 	logPath := filepath.Join(dir, "entry-"+target+".log")
 	log, err := os.Create(logPath)
 	if err != nil {

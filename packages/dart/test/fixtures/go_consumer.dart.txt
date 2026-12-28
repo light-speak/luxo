@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:core' hide Enum;
 import 'dart:typed_data';
 
 import 'package:luxo_client/luxo_client.dart' as sdk;
@@ -842,6 +843,29 @@ void registerSuccessAndStreamTests() {
         test(
           'named enums use scalar and list responses without selection',
           () async {
+            const namedInput = EnumInput(
+              payload: '東京 café',
+              ignored: 'unselected',
+            );
+            final Enum namedRow = await client.echoWireRecord(
+              value: namedInput,
+              select: 'payload',
+            );
+            expect(namedRow.payload.value, namedInput.payload);
+            expect(namedRow.ignored.isSelected, isFalse);
+            final List<Enum> namedRows = await client.echoWireRecords(
+              values: [
+                namedInput,
+                const EnumInput(payload: '', ignored: 'unselected'),
+                namedInput,
+              ],
+              select: 'payload',
+            );
+            expect(
+              namedRows.map((row) => row.payload.value),
+              ['東京 café', '', '東京 café'],
+            );
+            expect(namedRows.every((row) => !row.ignored.isSelected), isTrue);
             for (final value in ['OPEN', 'CLOSED']) {
               final state = FixtureState.fromValue(value);
               expect(await client.echoFixtureState(value: state), state);
