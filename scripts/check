@@ -113,11 +113,9 @@ def check_module_layout(changed, staged):
 
 def changes(args):
     diff = ("diff", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", "--name-only")
-    if args.staged:
-        return paths(*diff, "--cached")
-    others = paths("ls-files", "--others", "--exclude-standard")
-    if args.base is not None:
-        result = subprocess.run(["git", "rev-parse", "--quiet", "--verify", "--end-of-options", args.base + "^{tree}"],
+    if args.base or (args.independent and args.base is not None):
+        quiet = ["--quiet"] if args.independent else []
+        result = subprocess.run(["git", "rev-parse", *quiet, "--verify", "--end-of-options", args.base + "^{tree}"],
                                 stdout=subprocess.PIPE, text=True)
         if result.returncode == 1 and args.independent:
             # A shallow checkout may not contain the previous tip of a multi-commit push.
@@ -125,14 +123,21 @@ def changes(args):
             # Include tracked sources for formatting and complexity checks. The
             # declared manifest list also exposes modules missing from HEAD.
             manifests = {name + "/go.mod" for name in set(MODULES[1:]) | COMPARISON_MODULES}
-            return others | manifests | paths("ls-files", "--cached", COMPARISON_ROOT)
+            others = paths("ls-files", "--others", "--exclude-standard")
+            return others | manifests | paths("ls-files", "--cached", COMPARISON_ROOT), ""
         result.check_returncode()
         base = result.stdout.strip()
-    elif subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD"], stdout=subprocess.DEVNULL).returncode:
-        return others | paths("ls-files", "--cached") | paths(*diff)
     else:
-        base = "HEAD"
-    return others | paths(*diff, base)
+        head = subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD^{tree}"], stdout=subprocess.PIPE)
+        if head.returncode not in (0, 1):
+            head.check_returncode()
+        base = head.stdout.decode().strip()
+    if args.staged:
+        return paths(*diff, "--cached", *([base] if base else [])), base
+    others = paths("ls-files", "--others", "--exclude-standard")
+    if not base:
+        return others | paths("ls-files", "--cached") | paths(*diff), base
+    return others | paths(*diff, base), base
 
 
 def isolate_go_flags():
@@ -187,13 +192,24 @@ def go_package_records(raw):
         yield package
 
 
-def package_graph(patterns):
+def package_graph(patterns, *, tests_only=False):
     fields = ("ImportPath,Dir,Imports,TestImports,XTestImports,IgnoredGoFiles,"
               "EmbedFiles,TestEmbedPatterns,XTestEmbedPatterns,TestGoFiles,XTestGoFiles")
-    raw = subprocess.check_output(["go", "list", "-mod=readonly", "-json=" + fields, *patterns]).decode()
+    flags = []
+    if tests_only:
+        # A literal directory can contain only tests for another platform.
+        # Keep all other package loading errors fatal.
+        fields = "ImportPath,Dir,TestGoFiles,XTestGoFiles,IgnoredGoFiles,Error"
+        flags = ["-e", "-find"]
+    raw = subprocess.check_output(["go", "list", "-mod=readonly", *flags, "-json=" + fields, *patterns]).decode()
     dirs, imports, test_files, ignored = {}, {}, {}, set()
     fixtures, production = {}, set()
     for pkg in go_package_records(raw):
+        if "Error" in pkg:
+            error = pkg["Error"]["Err"]
+            if pkg.get("IgnoredGoFiles") and error.startswith("build constraints exclude all Go files"):
+                continue
+            raise ValueError(error)
         directory = Path(pkg["Dir"]).relative_to(Path.cwd()).as_posix()
         dirs[pkg["ImportPath"]] = directory
         imports[directory] = (pkg.get("Imports", []), pkg.get("TestImports", []) + pkg.get("XTestImports", []))
@@ -216,7 +232,7 @@ def schedule(args, directory, command, **extra):
         subprocess.run(command, cwd=directory, check=True, env={**os.environ, **extra})
 
 
-def completed_leaf(results):
+def passing_tests(results):
     # A skipped group can contain passing children. Conversely, a group with
     # only skipped children reports a successful parent.
     passed, parents = set(), set()
@@ -229,7 +245,7 @@ def completed_leaf(results):
                 action = "skip"
         if action == "pass" and results.get((pkg, name)) == "pass":
             passed.add(key)
-    return bool(passed - parents)
+    return {name.partition('/')[0] for _, name in passed - parents}
 
 
 def focused_packages(pattern, selected, test_files):
@@ -243,28 +259,77 @@ def focused_packages(pattern, selected, test_files):
             if any(name.search((Path(directory) / file).read_bytes()) for file in test_files.get(directory, []))}
 
 
-def focused_tests(args, packages):
-    cmd = ["go", "test", "-vet=off", "-json", "-count=1", "-timeout=75m", "-run", args.run, *packages]
+def focused_tests(pattern, packages, plan, expected=()):
+    cmd = ["go", "test", "-vet=off", "-json", "-count=1", "-timeout=75m", "-run", pattern, *packages]
     print("  Focused tests only:", shlex.join(cmd), flush=True)
-    if args.plan:
+    if plan:
         return
-    exact = EXACT_TEST.fullmatch(args.run)
+    exact = EXACT_TEST.fullmatch(pattern)
     requested = exact[1] if exact else None
     results = {}
+    ambiguous, failed = set(), set()
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True) as process:
         for line in process.stdout:
             event = json.loads(line)
             name = event.get("Test")
+            # A package's TestMain can override the process exit status.
+            if event["Action"] == "fail":
+                failed.add(name or event["Package"])
             if name and event["Action"] in {"pass", "skip"} and (
                 requested is None or name.partition("/")[0] == requested
             ):
-                results[event["Package"], name] = event["Action"]
+                key = (event["Package"], name)
+                # An internal and an external test can share a top-level
+                # name. Neither result can establish which edit passed.
+                if expected and "/" not in name and key in results:
+                    ambiguous.add(name)
+                results[key] = event["Action"]
             if event.get("Output"):
                 print(event["Output"], end="")
         if process.wait():
             raise subprocess.CalledProcessError(process.returncode, cmd)
-    if not completed_leaf(results):
+    if failed:
+        raise ValueError("Go reported failed tests: " + ", ".join(sorted(failed)))
+    if ambiguous:
+        raise ValueError("Ambiguous Go test names in the same package: " + ", ".join(sorted(ambiguous)))
+    passed = passing_tests(results)
+    missing = sorted(set(expected) - passed)
+    if missing:
+        raise ValueError("Changed tests with no passing leaf: " + ", ".join(missing))
+    if not passed:
         raise ValueError("No matching Go tests completed")
+
+
+def quick_tests(args, scratch, changed, base):
+    print("Quick iteration only. Run ./scripts/check for dependency and coverage checks.", flush=True)
+    tests = [f for f in changed if f.endswith("_test.go") and Path(f).is_file()]
+    if tests:
+        workspace(scratch)
+        directories = sorted({f"./{Path(name).parent}" for name in tests})
+        _, _, _, active = package_graph(directories, tests_only=True)
+        tests = [f for f in tests if Path(f).name in active.get(str(Path(f).parent), [])]
+    if not tests:
+        raise ValueError("No changed Go tests for this platform. Select an existing test with --run.")
+
+    previous = set()
+    if base:
+        tracked = git("-C", str(ROOT), "ls-tree", "-rz", "--name-only", base, "--", *tests)
+        previous = {os.fsdecode(name) for name in tracked.split(b"\0") if name}
+    files = {}
+    for f in tests:
+        old = git("-C", str(ROOT), "cat-file", "blob", f"{base}:{f}") if f in previous else b""
+        files[f] = [old.decode(), Path(f).read_bytes().decode()]
+    matches = json.loads(subprocess.check_output(
+        ["go", "run", "-buildvcs=false", "./scripts/testfocus"], input=json.dumps(files).encode()))
+    if not matches:
+        raise ValueError("No changed Go tests. For helpers or source-only edits use --run or ./scripts/check.")
+    groups = {}
+    for path, names in matches.items():
+        groups.setdefault(str(Path(path).parent), set()).update(names)
+    for directory in sorted(groups):
+        names = sorted(groups[directory])
+        selector = "^(" + "|".join(names) + ")$"
+        focused_tests(selector, ["./" + directory], args.plan, names)
 
 
 def uses_benchmark_fixture(changed):
@@ -412,7 +477,7 @@ def go_checks(args, scratch, changed, full, docs, scripts, pinned):
     if args.static and any(not f.startswith(tuple(m + "/" for m in MODULES[1:])) for f in changed):
         schedule(args, ".", ["go", "mod", "tidy", "-diff"], GOWORK="off")
     if args.run:
-        focused_tests(args, packages)
+        focused_tests(args.run, packages, args.plan)
     elif not args.static:
         command = ["go", "test", "-vet=off", "-cover", "-timeout=75m"]
         early = set()
@@ -714,20 +779,21 @@ def script_checks(args, docs, scripts, pinned, checked):
 
 
 def check(args, scratch):
-    names = changes(args)
+    names, base = changes(args)
     check_module_layout(names, args.staged)
     if args.staged and (names or args.all):
         # Even a clean diff can hide ignored Go sources or generated files.
         source = scratch / "index"
         git("checkout-index", "--all", "--ignore-skip-worktree-bits", f"--prefix={source}/")
-        # Tests that ask Git about the staged tree must not inherit the
-        # caller's index or discover the ignored .tmp/ path in its checkout.
+        # Git-aware tests must see the staged ignore rules, not the
+        # enclosing checkout's .tmp/ rule or the parent hook's index.
         for name in git("rev-parse", "--local-env-vars").decode().splitlines():
             os.environ.pop(name, None)
-        if not args.static and not args.plan:
-            git("init", "--quiet", "--template=", str(source))
         os.chdir(source)
+        git("init", "--quiet", "--template=")
     if not names and not args.all:
+        if args.quick:
+            raise ValueError("No changed Go tests.")
         if args.run:
             raise ValueError("--run requires changed Go files")
         print("No changes to check.")
@@ -744,6 +810,11 @@ def check(args, scratch):
         independent_checks(args, comparison, scratch, names)
         return
     go, docs, scripts, modules, full = classify(names, args.all)
+    if args.quick:
+        outside = sorted(f for f in names.difference(go) if f.endswith("_test.go") and Path(f).is_file())
+        if outside:
+            raise ValueError("Use ./scripts/check to prepare tests outside the Go workspace: " + ", ".join(outside))
+        return quick_tests(args, scratch, go, base)
     if args.run and not go:
         raise ValueError("--run requires changed Go files")
     check_split_modules(args, scratch, names)
@@ -772,9 +843,12 @@ def main():
     parser.add_argument("--static", action="store_true", help="only run Go static checks")
     parser.add_argument("--all", action="store_true", help="run full Go checks and affected SDK checks")
     parser.add_argument("--plan", action="store_true", help="print checks without executing them")
+    parser.add_argument("--quick", action="store_true", help="only run new and edited Go tests for iteration")
     parser.add_argument("--run", help="top-level Go test regexp for iteration only")
     args = parser.parse_args()
-    if args.independent and (args.staged or args.module_layout or args.static or args.all or args.run is not None):
+    if args.quick and (args.run is not None or args.static or args.all or args.module_layout):
+        parser.error("--quick cannot be combined with --run, --static, --all or --module-layout")
+    if args.independent and (args.staged or args.module_layout or args.static or args.all or args.quick or args.run is not None):
         parser.error("--independent takes only --base and --plan")
     if args.module_layout and (args.run is not None or args.static or args.all):
         parser.error("--module-layout cannot be combined with --run, --static or --all")

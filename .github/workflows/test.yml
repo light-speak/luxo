@@ -698,6 +698,7 @@ jobs:
           go-version-file: go.mod
 
       - name: Test performance gate
+        if: ${{ !(github.event_name == 'pull_request' && needs.pr-test-scope.result == 'success' && needs.pr-test-scope.outputs.kind == 'benchmark-only') }}
         run: GOWORK=off go test ./scripts/benchgate ./scripts/benchscope ./scripts/benchplan ./scripts/benchrun ./internal/benchlayout -count=1
 
       - name: Select affected benchmark packages
@@ -1076,11 +1077,17 @@ jobs:
             .tmp/benchmark-confirmation-expected.json
 
   performance:
-    needs: [pr-test-scope, performance-scope, performance-samples]
+    needs: [pr-test-scope, project-checks, performance-scope, performance-samples]
     if: always() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.performance != 'skip')))
     runs-on: ubuntu-latest
     permissions: {}
     steps:
+      - name: Require benchmark tooling tests
+        if: ${{ github.event_name == 'pull_request' && needs.pr-test-scope.result == 'success' && needs.pr-test-scope.outputs.kind == 'benchmark-only' }}
+        env:
+          PROJECT_CHECKS_RESULT: ${{ needs.project-checks.result }}
+        run: test "${PROJECT_CHECKS_RESULT}" = success
+
       - name: Require every selected benchmark batch
         env:
           SCOPE_RESULT: ${{ needs.performance-scope.result }}
@@ -1133,11 +1140,33 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 2
           persist-credentials: false
 
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+
+      - name: Check fuzz dependencies in the tested merge
+        id: dependencies
+        if: ${{ github.event_name == 'pull_request' && needs.pr-test-scope.result == 'success' && needs.pr-test-scope.outputs.kind == 'go-interop' }}
+        run: |
+          set -euo pipefail
+          # Include the test binary's imports. Missing graph or history leaves
+          # the output unset, so the corresponding fuzz target still runs.
+          for target in lexer parser semantic; do
+            graph=$(go list -mod=readonly -deps -test -f '{{if and .Module .Module.Main}}{{.Dir}}{{end}}' "./pkg/$target") || continue
+            inputs=()
+            root=false
+            while IFS= read -r dir; do
+              [[ -n "$dir" ]] || continue
+              inputs+=("$dir")
+              if [[ "$dir" == "$PWD/pkg/$target" ]]; then root=true; fi
+            done <<< "$graph"
+            if [[ "$root" == true ]] && git --literal-pathspecs diff --quiet --no-ext-diff --no-renames HEAD^1 HEAD -- "${inputs[@]}"; then
+              echo "$target=unchanged" >> "$GITHUB_OUTPUT"
+            fi
+          done
 
       - name: Prepare fuzz diagnostics
         run: |
@@ -1147,16 +1176,19 @@ jobs:
           go env GOOS GOARCH >> .tmp/fuzz/toolchain.txt
 
       - name: Fuzz Lexer
+        if: ${{ steps.dependencies.outputs.lexer != 'unchanged' }}
         run: |
           set -euo pipefail
           go test ./pkg/lexer/ -run='^$' -fuzz='^FuzzLexer$' -fuzztime=2000000x -parallel=4 -timeout=180s 2>&1 | tee .tmp/fuzz/lexer.log
 
       - name: Fuzz Parser
+        if: ${{ steps.dependencies.outputs.parser != 'unchanged' }}
         run: |
           set -euo pipefail
           go test ./pkg/parser/ -run='^$' -fuzz='^FuzzParser$' -fuzztime=2000000x -parallel=4 -timeout=180s 2>&1 | tee .tmp/fuzz/parser.log
 
       - name: Fuzz Semantic
+        if: ${{ steps.dependencies.outputs.semantic != 'unchanged' }}
         run: |
           set -euo pipefail
           go test ./pkg/semantic/ -run='^$' -fuzz='^FuzzAnalyzer$' -fuzztime=2000000x -parallel=4 -timeout=180s 2>&1 | tee .tmp/fuzz/semantic.log
@@ -1181,7 +1213,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: ${{ fromJSON(needs.pr-test-scope.result == 'success' && needs.pr-test-scope.outputs.kind == 'react-only' && '["react"]' || '["client","react","vite-plugin"]') }}
+        package: ${{ fromJSON(needs.pr-test-scope.result == 'success' && (needs.pr-test-scope.outputs.kind == 'react-only' && '["react"]' || github.event_name == 'pull_request' && needs.pr-test-scope.outputs.kind == 'go-interop' && '["vite-plugin"]') || '["client","react","vite-plugin"]') }}
     steps:
       - uses: actions/checkout@v7
         with:

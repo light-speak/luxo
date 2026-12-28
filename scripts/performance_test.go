@@ -100,11 +100,20 @@ func TestPerformanceLayoutUsesTheSameManualChoiceForPlanningAndSampling(t *testi
 }
 
 func TestPerformanceSummaryFailsClosed(t *testing.T) {
-	job := readQualityWorkflow(t).Jobs["performance"]
-	scope := readQualityWorkflow(t).Jobs["performance-scope"]
+	workflow := readQualityWorkflow(t)
+	job := workflow.Jobs["performance"]
+	scope := workflow.Jobs["performance-scope"]
 	event := "(github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && " + scopeGuard("performance") + "))"
-	if scope.If != "${{ !cancelled() && "+event+" }}" || scope.Needs.Value != "pr-test-scope" || job.If != "always() && "+event || len(job.Needs.Content) != 3 {
-		t.Fatal("stable performance check must aggregate both jobs even after failure")
+	if scope.If != "${{ !cancelled() && "+event+" }}" || scope.Needs.Value != "pr-test-scope" || job.If != "always() && "+event {
+		t.Fatal("stable performance check must aggregate its jobs even after failure")
+	}
+	wantNeeds := "pr-test-scope,project-checks,performance-scope,performance-samples"
+	var needs []string
+	for _, node := range job.Needs.Content {
+		needs = append(needs, node.Value)
+	}
+	if strings.Join(needs, ",") != wantNeeds {
+		t.Fatalf("performance must wait for the benchmark tooling and samples, got %v", needs)
 	}
 	script := performanceStep(t, "performance", "Require every selected benchmark batch")
 	for _, test := range []struct {
@@ -122,6 +131,34 @@ func TestPerformanceSummaryFailsClosed(t *testing.T) {
 		output, _, err := fixture.run(t, prefix+script)
 		if (err == nil) != test.pass {
 			t.Errorf("%+v: err=%v output=%s", test, err, output)
+		}
+	}
+}
+
+func TestPerformanceReusesBenchmarkToolTestsOnlyOnScopedPullRequests(t *testing.T) {
+	workflow := readQualityWorkflow(t)
+	const inProjectChecks = "github.event_name == 'pull_request' && needs.pr-test-scope.result == 'success' && needs.pr-test-scope.outputs.kind == 'benchmark-only'"
+	const inPerformanceScope = "${{ !(" + inProjectChecks + ") }}"
+	for _, step := range workflow.Jobs["performance-scope"].Steps {
+		if step.Name == "Test performance gate" && step.If != inPerformanceScope {
+			t.Errorf("benchmark tools may be delegated only on benchmark-only PRs, got %q", step.If)
+		}
+	}
+	performanceStep(t, "performance-scope", "Test performance gate")
+
+	const stepName = "Require benchmark tooling tests"
+	for _, step := range workflow.Jobs["performance"].Steps {
+		if step.Name == stepName && (step.If != "${{ "+inProjectChecks+" }}" || step.Env["PROJECT_CHECKS_RESULT"] != "${{ needs.project-checks.result }}") {
+			t.Errorf("performance must require the delegated test job on the same PRs, got %q and %v", step.If, step.Env)
+		}
+	}
+	script := performanceStep(t, "performance", stepName)
+	for _, result := range []string{"success", "failure", "cancelled", "skipped", ""} {
+		fixture := newQualityFixture(t)
+		prefix := "export PROJECT_CHECKS_RESULT=" + shellQualityQuote(result) + "\n"
+		output, _, err := fixture.run(t, prefix+script)
+		if (err == nil) != (result == "success") {
+			t.Errorf("project-checks result %q: err=%v output=%s", result, err, output)
 		}
 	}
 }

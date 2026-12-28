@@ -18,6 +18,10 @@ func (g *GeneratorContext) generateHandlerFile(result *semantic.Result, packageN
 	return source
 }
 
+func (g *GeneratorContext) validateRegisteredParameters(result *semantic.Result, enums map[string]bool) error {
+	return g.validateAPIIDs(g.collectSchemaAPIs(result, enums))
+}
+
 func mustNewGenerator(tb testing.TB, config GeneratorConfig) *GeneratorContext {
 	tb.Helper()
 	generator, err := NewGenerator(config)
@@ -51,7 +55,10 @@ func generateSourceFragments(result *semantic.Result, packageName string, driver
 		soft = softModels[0]
 	}
 	models, inferredAPIs := collectInferredAPIs(result)
-	generated, err := generator.generateSources(result, packageName, generator.allEnums(collectEnums(result)), soft, models, inferredAPIs)
+	generator = generator.withWireDeclarations(result)
+	enums := generator.allEnums(collectEnums(result))
+	registration := generator.planSchemaRegistration(result, enums, models)
+	generated, err := generator.generateSources(result, packageName, enums, soft, models, inferredAPIs, registration)
 	if err != nil {
 		return nil, err
 	}

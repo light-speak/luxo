@@ -1105,10 +1105,13 @@ Go 生成器与生成项目一起升级：数据库查询入口采用 `DB.QueryR
 | 命令 | 适用场景 |
 | --- | --- |
 | `./scripts/check --plan` | 先看选了哪些包、原因和准备执行的命令 |
+| `./scripts/check --quick` | 开发时只跑新增或改过的 Go 顶层测试。加 `--plan` 可先看名称 |
 | `./scripts/check --run '^TestTransactionResultTypes$'` | 调试受影响包中的指定 Go 用例。没有匹配或全部跳过会失败 |
 | `./scripts/check --base "$(git merge-base origin/main HEAD)"` | 检查整个分支，包含已提交的改动 |
 | `./scripts/check --independent --plan` | 预览 CLI、适配器和 Go 横评模块的独立检查。去掉 `--plan` 即可执行 |
 | `./scripts/check --all` | 完整检查 Go 并验证受影响的 SDK |
+
+边写回归测试边用 `--quick`。它比较当前平台和构建标签下的测试函数，默认对照 HEAD，也支持 `--base` 指定基线和 `--staged` 只读暂存区。每个选中的测试都要有实际通过的用例。包内同名测试无法区分，快测会报错。独立的 Go 消费示例和横评模块需要生成配套文件，改动其测试时直接运行 `./scripts/check`。只改实现、测试辅助函数或夹具时，用 `--run` 指定已有测试。提交前用 `./scripts/check` 核对反向依赖、静态检查和相关联测。
 
 只改 Go 测试时选本包。改生产代码会追踪反向依赖、测试导入以及已知的生成代码使用方。无法确定范围时扩大到完整 Go 检查。检查器保留构建标签和并行设置，忽略继承的 Go 用例过滤和源码替换参数。
 
