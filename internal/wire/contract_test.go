@@ -2,6 +2,7 @@ package wire
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 	"unsafe"
 
@@ -128,24 +129,47 @@ func TestIDsSkipRetiredSpacesAndKeepEmptyDeclarations(t *testing.T) {
 	}
 }
 
+func TestValidateSpaceChecksAllDeclarationsBeforeIdentifierErrors(t *testing.T) {
+	invalid := map[string]int{"a": -1, "b": 0, "c": 11}
+	id := func(i int) int { return i }
+	metadata := errors.New("bad metadata")
+	for _, want := range []error{nil, metadata} {
+		seen := map[string]bool{}
+		check := func(name string, value int) error {
+			if v, ok := invalid[name]; !ok || v != value || seen[name] {
+				t.Fatalf("unexpected declaration %q=%d", name, value)
+			}
+			seen[name] = true
+			if len(seen) == len(invalid) {
+				return want
+			}
+			return nil
+		}
+		n, err := ValidateSpace("test", invalid, id, 10, check)
+		if n != 0 || len(seen) != len(invalid) || err == nil || (want != nil && !errors.Is(err, want)) {
+			t.Fatalf("max=%d checked=%v error=%v, expected metadata error %v or the invalid ID", n, seen, err, want)
+		}
+	}
+}
+
 func TestValidateSpace(t *testing.T) {
 	id := func(i int) int { return i }
-	for _, v := range []map[string]int{{"": 1}, {"a": -1}, {"a": 11}, {"a": 1, "b": 1}} {
-		if _, err := ValidateSpace("test", v, id, 10); err == nil {
+	for _, v := range []map[string]int{{"": 1}, {"a": -1}, {"a": 0, "b": -1}, {"a": 11}, {"a": 1, "b": 1}} {
+		if _, err := ValidateSpace("test", v, id, 10, nil); err == nil {
 			t.Error(v)
 		}
 	}
-	if n, err := ValidateSpace("test", map[string]int{"a": 10, "b": 2}, id, 10); err != nil || n != 10 {
+	if n, err := ValidateSpace("test", map[string]int{"a": 10, "b": 2}, id, 10, nil); err != nil || n != 10 {
 		t.Fatal(n, err)
 	}
 	const maxID = 1<<31 - 1
 	all := map[string]int{"first": 1, "word": 64, "next": 65, "last": 256, "spill": 257, "sparse": maxID}
-	if n, err := ValidateSpace("test", all, id, maxID); err != nil || n != maxID {
+	if n, err := ValidateSpace("test", all, id, maxID, nil); err != nil || n != maxID {
 		t.Fatal(n, err)
 	}
 	for _, i := range []int{1, 64, 65, 256, 257, maxID} {
 		all["duplicate"] = i
-		if _, err := ValidateSpace("test", all, id, maxID); err == nil {
+		if _, err := ValidateSpace("test", all, id, maxID, nil); err == nil {
 			t.Fatal("missed duplicate", i)
 		}
 	}

@@ -1,16 +1,36 @@
 package changes
 
 import (
+	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/internal/wire"
 	"github.com/light-speak/luxo/pkg/lockfile"
 	"github.com/light-speak/luxo/pkg/lux/schema"
 )
+
+// Field and Param contain no nested Field or Param values. Their contents
+// use the default decoding methods and inherit the decoder's strict options.
+var schemaMemberDefaults = json.JoinOptions(json.WithUnmarshalers(nil))
+
+// The zero value of FieldType is a valid Int. Use an invalid sentinel only
+// while reading a release artifact so an absent "type" cannot become an Int.
+var schemaMemberTypes = json.WithUnmarshalers(json.JoinUnmarshalers(
+	json.UnmarshalFromFunc(func(in *jsontext.Decoder, field *schema.Field) error {
+		field.Type = -1
+		return json.UnmarshalDecode(in, field, schemaMemberDefaults)
+	}),
+	json.UnmarshalFromFunc(func(in *jsontext.Decoder, param *schema.Param) error {
+		param.Type = -1
+		return json.UnmarshalDecode(in, param, schemaMemberDefaults)
+	}),
+))
 
 func readContracts(artifacts map[string][]byte) (*lockfile.LockFile, *schema.Schema, error) {
 	for _, path := range []string{lockPath, schemaPath} {
@@ -23,7 +43,7 @@ func readContracts(artifacts map[string][]byte) (*lockfile.LockFile, *schema.Sch
 		return nil, nil, err
 	}
 	doc := new(schema.Schema)
-	if err := json.Unmarshal(artifacts[schemaPath], doc, json.RejectUnknownMembers(true)); err != nil {
+	if err := json.Unmarshal(artifacts[schemaPath], doc, json.RejectUnknownMembers(true), schemaMemberTypes); err != nil {
 		return nil, nil, fmt.Errorf("cannot read %s / Schema 无法读取", schemaPath)
 	}
 	if !matchesSchema(lf, doc) {
@@ -49,7 +69,7 @@ func validatePublicModels(lf *lockfile.LockFile, doc *schema.Schema) error {
 			continue // Retired models retain numbering history only.
 		}
 		model := doc.Models[name]
-		if model == nil || model.Module != object.Service {
+		if model == nil || model.Fields == nil || model.Module != object.Service {
 			return publicModelMismatch(safeName(name))
 		}
 		if err := validatePublicModelFields(lf, object, model); err != nil {
@@ -82,8 +102,15 @@ func validatePublicModelFields(lf *lockfile.LockFile, object *lockfile.ModelLock
 	}
 	for i := range model.Fields {
 		field := &model.Fields[i]
+		// @serial can mark the owner's key without an explicit wire.Key.
+		// Look it up once, only for a federated model without a locked key.
+		if field.Module != "" && field.Relation && !hasLockedKey && primaryKey == "" {
+			if key := model.PrimaryKeyField(); key != nil {
+				primaryKey = key.Name
+			}
+		}
 		locked, ok := object.Fields[field.Name]
-		if !ok || !matchesModelField(lf, locked, field) {
+		if !ok || !matchesModelField(lf, object, locked, field, primaryKey) {
 			return publicModelMismatch(safeName(model.Name) + "." + safeName(field.Name))
 		}
 		if field.PrimaryKey {
@@ -136,23 +163,30 @@ func matchesPublicField(lf *lockfile.LockFile, locked lockfile.Field, field *sch
 		!slices.Contains(field.Directives, "hidden") && !slices.Contains(field.Directives, "internal")
 }
 
-func matchesModelField(lf *lockfile.LockFile, locked lockfile.Field, field *schema.Field) bool {
+func matchesModelField(lf *lockfile.LockFile, owner *lockfile.ModelLock, locked lockfile.Field, field *schema.Field, ownerKey string) bool {
 	options := locked.Options()
 	return matchesPublicField(lf, locked, field, options.Access) &&
 		field.Module == options.Source &&
 		field.Computed == (options.Role == wire.Computed) &&
 		field.HasDefault == (options.Missing.Policy == wire.Unloaded) &&
-		field.Relation == (options.Role == wire.Relation) && (!field.Relation || hasRelationKeys(field)) &&
+		field.Relation == (options.Role == wire.Relation) && matchesRelation(lf, owner, field, ownerKey) &&
 		matchesDeclaredPrimaryKey(field, options.Role)
 }
 
-// Missing directives cannot distinguish a conventional key from @serial or
-// reveal a hidden key. Use the directives only when the Schema includes them.
+// The lock records explicit @id fields. A key marked only by @serial is
+// stored as a generated Int column, even when directives are omitted.
 func matchesDeclaredPrimaryKey(field *schema.Field, role wire.Role) bool {
-	if slices.Contains(field.Directives, "id") {
-		return field.PrimaryKey && role == wire.Key
+	if !field.PrimaryKey {
+		return !slices.Contains(field.Directives, "id") && !slices.Contains(field.Directives, "serial")
 	}
-	return field.PrimaryKey || !slices.Contains(field.Directives, "serial")
+	if field.Nullable || field.IsList || field.Module != "" {
+		return false
+	}
+	if role == wire.Key && !slices.Contains(field.Directives, "serial") {
+		return field.Type == schema.FieldInt || field.Type == schema.FieldString || field.Type == schema.FieldUUID
+	}
+	return (role == wire.Key || role == wire.Column && !slices.Contains(field.Directives, "id")) &&
+		field.Type == schema.FieldInt && field.HasDefault
 }
 
 var scalarSchemaFieldKinds = func() map[string]schema.FieldType {
@@ -181,43 +215,75 @@ func publicModelFieldKind(lf *lockfile.LockFile, name string) schema.FieldType {
 	return schema.FieldModel
 }
 
-func hasRelationKeys(field *schema.Field) bool {
-	if field.LocalKey == "" {
+func noJoinMetadata(field *schema.Field) bool {
+	return field.RelationKind == "" && field.LocalKey == "" && field.RemoteKey == "" &&
+		field.TargetModule == "" && field.ForeignKey == ""
+}
+
+func matchesRelation(lf *lockfile.LockFile, owner *lockfile.ModelLock, field *schema.Field, ownerKey string) bool {
+	if !field.Relation {
+		return noJoinMetadata(field)
+	}
+	target := lf.Models[field.TypeName]
+	if target == nil || target.Service == "" || target.Service != field.TargetModule || field.LocalKey == "" {
 		return false
 	}
 	switch field.RelationKind {
-	case schema.RelationBelongsTo, schema.RelationHasMany, schema.RelationHasOne:
-		return field.RemoteKey != ""
+	case schema.RelationBelongsTo, schema.RelationHasOne:
+		if field.IsList || field.Module != "" && field.RelationKind == schema.RelationBelongsTo {
+			return false
+		}
+	case schema.RelationHasMany:
+		if !field.IsList {
+			return false
+		}
 	case schema.RelationVia:
-		return true // ValidateDeclarations verifies the two hops and their keys.
+		// ValidateDeclarations verifies the two hops and their keys.
+		return field.IsList && field.Module == "" && field.ForeignKey == ""
 	default:
 		return false
 	}
+	if !matchesRelationKeys(owner.Fields[field.LocalKey], target.Fields[field.RemoteKey]) {
+		return false
+	}
+	if field.Module == "" {
+		return field.ForeignKey == ""
+	}
+	// An extension is served by a separately numbered internal resolver.
+	resolver := lf.APIs["svc:resolve:"+field.TypeName+":"+field.ForeignKey]
+	return field.LocalKey == ownerKey && field.ForeignKey == field.RemoteKey &&
+		resolver != nil && resolver.Access == "internal" &&
+		resolver.Service == field.Module && matchesWireType(resolver.Result, field.TypeName, true, false)
+}
+
+// Local relations may join hidden columns. Check the stored declarations
+// in the lock, where a missing column has an empty (invalid) wire type.
+func matchesRelationKeys(local, remote lockfile.Field) bool {
+	left, right := local.Role(), remote.Role()
+	if (left != wire.Column && left != wire.Key) || (right != wire.Column && right != wire.Key) {
+		return false
+	}
+	name := strings.TrimSuffix(local.Type, "?")
+	return inferred.RelationKeyType(name) && name == strings.TrimSuffix(remote.Type, "?")
 }
 
 func readV3Lock(raw []byte) (*lockfile.LockFile, error) {
-	currentVersion := lockfile.New().Version
-	lf := new(lockfile.LockFile)
-	if err := json.Unmarshal(raw, lf, json.RejectUnknownMembers(true)); err != nil {
-		var header struct {
-			Version int `json:"version"`
-		}
-		if json.Unmarshal(raw, &header) == nil && header.Version != 0 && header.Version != currentVersion {
-			return nil, badLockVersion(header.Version, currentVersion)
-		}
-		return nil, fmt.Errorf("cannot read %s / 锁文件无法读取", lockPath)
+	lf, err := lockfile.Decode(raw)
+	if err == nil {
+		return lf, nil
 	}
-	if lf.Version != currentVersion {
-		return nil, badLockVersion(lf.Version, currentVersion)
-	}
-	if err := lf.Validate(); err != nil {
+	if errors.Is(err, lockfile.ErrInvalidContract) {
 		return nil, fmt.Errorf("invalid %s / 锁文件校验失败", lockPath)
 	}
-	return lf, nil
-}
-
-func badLockVersion(version, expected int) error {
-	return fmt.Errorf("unsupported lock version %d, expected %d / 不支持此锁格式，请保留原锁", version, expected)
+	// Recover a version mismatch even if an older lock uses unknown members.
+	var header struct {
+		Version int `json:"version"`
+	}
+	current := lockfile.New().Version
+	if json.Unmarshal(raw, &header) == nil && header.Version != 0 && header.Version != current {
+		return nil, fmt.Errorf("unsupported lock version %d, expected %d / 不支持此锁格式，请保留原锁", header.Version, current)
+	}
+	return nil, fmt.Errorf("cannot read %s / 锁文件无法读取", lockPath)
 }
 
 func matchesSchema(lf *lockfile.LockFile, doc *schema.Schema) bool {
@@ -241,36 +307,50 @@ func matchesAPI(lf *lockfile.LockFile, name string, method *lockfile.APILock, ap
 	if api == nil || api.Name != name || api.ID != method.ID || api.Internal || api.Module != method.Service ||
 		api.Stream != (method.Mode == "stream" || method.Mode == "nativeStream") ||
 		(api.Stream && slices.Contains(api.Directives, "native") != (method.Mode == "nativeStream")) ||
-		!matchesPagination(method, api) ||
-		!matchesWireType(method.Result, valueOr(api.ReturnType, "Void"), api.ReturnList, api.ReturnNullable) ||
-		len(api.Params) != len(method.Params) || !matchesQuery(lf, method, api) {
+		api.Paginated != (method.Mode == "page") {
 		return false
 	}
-	return len(api.Params) == 0 || matchesParams(lf, method, api.Params)
+	if api.Paginated {
+		if !matchesPagination(lf, method, api) {
+			return false
+		}
+	} else if api.DefaultPageSize != 0 || api.Query != nil || len(method.Filters) != 0 || len(method.Sorters) != 0 {
+		return false
+	}
+	return len(api.Params) == len(method.Params) &&
+		matchesWireType(method.Result, api.ReturnType, api.ReturnList, api.ReturnNullable) &&
+		(len(api.Params) == 0 || matchesParams(lf, method, api.Params))
 }
 
 func matchesParams(lf *lockfile.LockFile, method *lockfile.APILock, params []schema.Param) bool {
 	// The lock already guarantees unique IDs. A matched ID therefore also
 	// identifies a unique name, independent of the exported parameter order.
-	var seen map[int]bool
-	if len(params) > 8 {
-		seen = make(map[int]bool, len(params))
-	}
+	var seen uint64
+	var sparse map[int]bool
 	for i := range params {
 		param := &params[i]
 		field, present := method.Params[param.Name]
-		typeName := valueOr(param.TypeName, param.Type.String())
-		if !present || param.ID != field.ID ||
-			param.HasDefault != field.Missing().Optional() ||
-			!matchesWireType(field.Type, typeName, param.IsList, param.Nullable) ||
-			param.Type != publicModelFieldKind(lf, typeName) {
+		if !present || param.ID != field.ID || param.HasDefault != field.Missing().Optional() ||
+			!matchesParamType(lf, field.Type, param) {
 			return false
 		}
-		if seen != nil {
-			if seen[param.ID] {
+		if param.ID <= 64 {
+			bit := uint64(1) << uint(param.ID-1)
+			if seen&bit != 0 {
 				return false
 			}
-			seen[param.ID] = true
+			seen |= bit
+			continue
+		}
+		// A small parameter list can have sparse IDs after previous removals.
+		if len(params) > 8 {
+			if sparse == nil {
+				sparse = make(map[int]bool)
+			}
+			if sparse[param.ID] {
+				return false
+			}
+			sparse[param.ID] = true
 			continue
 		}
 		for j := range i {
@@ -282,18 +362,38 @@ func matchesParams(lf *lockfile.LockFile, method *lockfile.APILock, params []sch
 	return true
 }
 
-func matchesPagination(method *lockfile.APILock, api *schema.API) bool {
-	if api.Paginated != (method.Mode == "page") {
+func matchesParamType(lf *lockfile.LockFile, locked string, param *schema.Param) bool {
+	switch param.Type {
+	case schema.FieldModel, schema.FieldEnum, schema.FieldSealed:
+		// A wire kind alone cannot identify a named declaration.
+		return param.TypeName != "" && param.Type == publicModelFieldKind(lf, param.TypeName) &&
+			matchesWireType(locked, param.TypeName, param.IsList, param.Nullable)
+	}
+	name := param.Type.String()
+	if param.Type < schema.FieldInt || param.Type > schema.FieldSealed ||
+		param.TypeName != "" && param.TypeName != name {
 		return false
 	}
-	if !api.Paginated {
-		return api.DefaultPageSize == 0
-	}
-	size, err := strconv.Atoi(method.Params["pageSize"].Missing().Default)
-	return err == nil && size > 0 && size == api.DefaultPageSize
+	return (len(lf.Enums) == 0 && len(lf.Types) == 0 || param.Type == publicModelFieldKind(lf, name)) &&
+		matchesWireType(locked, name, param.IsList, param.Nullable)
 }
 
-func matchesQuery(lf *lockfile.LockFile, method *lockfile.APILock, api *schema.API) bool {
+func matchesPagination(lf *lockfile.LockFile, method *lockfile.APILock, api *schema.API) bool {
+	// The compiler injects both parameters. Schema only exposes the size.
+	pageSize := method.Params["pageSize"]
+	size, err := strconv.Atoi(pageSize.Missing().Default)
+	if err != nil || size <= 0 || size > 100 || size != api.DefaultPageSize || pageSize.Type != "Int" {
+		return false
+	}
+	page := method.Params["page"]
+	if page.Type != "Int" || page.Missing() != (wire.Missing{Default: "1"}) {
+		return false
+	}
+	model := lf.Models[api.ReturnType]
+	return api.ReturnList && !api.ReturnNullable && model != nil && model.Service != "" && matchesQuery(model, method, api)
+}
+
+func matchesQuery(model *lockfile.ModelLock, method *lockfile.APILock, api *schema.API) bool {
 	query := api.Query
 	if query == nil {
 		return len(method.Filters) == 0 && len(method.Sorters) == 0
@@ -301,11 +401,19 @@ func matchesQuery(lf *lockfile.LockFile, method *lockfile.APILock, api *schema.A
 	if len(query.Filters) != len(method.Filters) || !matchesLockedValues(method.Sorters, query.Sorters) {
 		return false
 	}
-	model := lf.Models[api.ReturnType]
+	// Hidden fields can be sortable and only appear in the locked model.
+	for _, sorter := range query.Sorters {
+		if _, ok := model.Fields[sorter]; !ok {
+			return false
+		}
+	}
+	if len(query.Filters) == 0 {
+		return true
+	}
 	seen := make(map[string]bool, len(query.Filters))
 	for _, filter := range query.Filters {
 		operators, ok := method.Filters[filter.Field]
-		if !ok || seen[filter.Field] || model == nil || !matchesLockedValues(operators, filter.Operators) {
+		if !ok || seen[filter.Field] || !matchesLockedValues(operators, filter.Operators) {
 			return false
 		}
 		field, ok := model.Fields[filter.Field]

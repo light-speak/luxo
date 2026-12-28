@@ -35,6 +35,9 @@ const (
 
 // Each reachable (type, direction) is visited once, including cyclic models.
 func (lf *LockFile) collectDirections(reached map[string]usage) {
+	if len(lf.Models)+len(lf.Types)+len(lf.Events)+len(lf.Enums) == 0 {
+		return
+	}
 	var visit func(string, usage)
 	visit = func(raw string, side usage) {
 		name := baseType(raw)
@@ -126,21 +129,30 @@ func kindName(kind string) string {
 }
 
 func compareFields(changes []BreakingChange, group, scope string, previous, current map[string]Field, required bool) []BreakingChange {
+	unmatched := len(current)
 	for name, old := range previous {
 		now, present := current[name]
+		if !present {
+			changes = append(changes, BreakingChange{Path: group + " " + scope + "." + name, Before: old.Type})
+			continue
+		}
+		unmatched--
+		if old.Type != now.Type {
+			changes = append(changes, BreakingChange{group + " " + scope + "." + name, old.Type, now.Type})
+			continue
+		}
+		if old.FieldOptions == now.FieldOptions {
+			continue
+		}
 		a, b := old.Options(), now.Options()
 		switch {
-		case !present:
-			changes = append(changes, BreakingChange{Path: group + " " + scope + "." + name, Before: old.Type})
-		case old.Type != now.Type:
-			changes = append(changes, BreakingChange{group + " " + scope + "." + name, old.Type, now.Type})
 		case a.Access != b.Access || a.Source != b.Source || a.Role != b.Role:
 			changes = append(changes, BreakingChange{group + " " + scope + "." + name, fieldScope(a), fieldScope(b)})
 		case a.Missing.Optional() && a.Missing != b.Missing:
 			changes = append(changes, BreakingChange{group + " " + scope + "." + name + " default", a.Missing.String(), b.Missing.String()})
 		}
 	}
-	if required {
+	if required && unmatched > 0 {
 		for name, current := range current {
 			if _, ok := previous[name]; !ok && !current.Missing().Optional() && exposed(current) {
 				changes = append(changes, BreakingChange{Path: group + " " + scope + "." + name, After: current.Type})

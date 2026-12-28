@@ -179,19 +179,34 @@ func fieldIDs(fields map[string]Field) map[string]int {
 
 // ValidateSpace checks a single identifier space without allocating a bitmap
 // proportional to its highest ID. Limits can be as large as 2^31-1.
-func ValidateSpace[T any](scope string, items map[string]T, idOf func(T) int, limit int) (int, error) {
+// An optional check validates declarations before reporting identifier errors.
+func ValidateSpace[T any](scope string, items map[string]T, idOf func(T) int, limit int, check func(string, T) error) (int, error) {
 	maximum := 0
 	// Most field and parameter sets fit in four words. Allocate only for
 	// IDs outside this prefix, including sparse IDs from old declarations.
 	var local [4]uint64
 	var sparse map[int]bool
+	var identifierErr error
 	for name, item := range items {
+		if check != nil {
+			if err := check(name, item); err != nil {
+				return 0, err
+			}
+		}
+		if identifierErr != nil {
+			if check == nil {
+				break
+			}
+			continue
+		}
 		if name == "" {
-			return 0, fmt.Errorf("luxo.lock %s contains an empty declaration name", scope)
+			identifierErr = fmt.Errorf("luxo.lock %s contains an empty declaration name", scope)
+			continue
 		}
 		id := idOf(item)
 		if id <= 0 || id > limit {
-			return 0, fmt.Errorf("luxo.lock %s ID %d is outside 1..%d", scope, id, limit)
+			identifierErr = fmt.Errorf("luxo.lock %s ID %d is outside 1..%d", scope, id, limit)
+			continue
 		}
 		var duplicate bool
 		if id <= len(local)*64 {
@@ -213,9 +228,13 @@ func ValidateSpace[T any](scope string, items map[string]T, idOf func(T) int, li
 					break
 				}
 			}
-			return 0, fmt.Errorf("luxo.lock %s ID %d is shared by %q and %q", scope, id, previous, name)
+			identifierErr = fmt.Errorf("luxo.lock %s ID %d is shared by %q and %q", scope, id, previous, name)
+			continue
 		}
 		maximum = max(maximum, id)
+	}
+	if identifierErr != nil {
+		return 0, identifierErr
 	}
 	return maximum, nil
 }
