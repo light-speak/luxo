@@ -472,13 +472,25 @@ func TestCIExecutesSharedInteropFixtureSuiteOnce(t *testing.T) {
 			}
 			found++
 			if jobName != "go-coverage" || step.If != "" || step.ContinueOnError ||
-				step.Run != "go test ./tests/sdk-interop -count=1" {
+				step.Run != "go test ./tests/sdk-interop/... -count=1" {
 				t.Errorf("shared Go fixture suite must run as a required Linux check, got %s: %s", jobName, step.Run)
 			}
 		}
 	}
 	if found != 1 {
 		t.Errorf("expected one shared Go fixture suite, got %d", found)
+	}
+	for _, stepName := range []string{"Vet", "Build"} {
+		found := false
+		for _, step := range workflow.Jobs["lint"].Steps {
+			if step.Name == stepName && step.If == "" && !step.ContinueOnError &&
+				strings.HasSuffix(step.Run, " ./tests/sdk-interop/...") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("lint/%s must check the shared Go fixtures and their subpackages", stepName)
+		}
 	}
 }
 
@@ -615,7 +627,7 @@ func TestDartCIPinsBothSupportedToolchains(t *testing.T) {
 		if strings.Contains(step.Run, "dart analyze --fatal-infos") {
 			analyses++
 		}
-		if step.Run == "dart test --concurrency=1" {
+		if step.Run == "dart test --concurrency=2" {
 			vm++
 		}
 		if strings.Contains(step.Run, "dart test -p node -c dart2js -c dart2wasm") {
@@ -822,6 +834,7 @@ func TestCIGoCommandsIncludeInternalPackages(t *testing.T) {
 	workflow := readQualityWorkflow(t)
 	for _, test := range []struct{ job, step, command string }{
 		{"go-coverage", "Run tests with coverage", "go list ./pkg/... ./cmd/... ./scripts/... ./internal/..."},
+		{"lint", "Check Go module layout", "./scripts/check --module-layout"},
 		{"lint", "Vet", "go vet ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/..."},
 		{"lint", "Build", "go build ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/..."},
 	} {
@@ -832,7 +845,7 @@ func TestCIGoCommandsIncludeInternalPackages(t *testing.T) {
 					continue
 				}
 				found++
-				if !strings.Contains(step.Run, test.command) || step.ContinueOnError {
+				if !strings.Contains(step.Run, test.command) || step.If != "" || step.ContinueOnError {
 					t.Errorf("CI must enforce internal package checks: %s", step.Run)
 				}
 			}

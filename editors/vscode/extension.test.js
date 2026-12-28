@@ -8,6 +8,7 @@ const { pathToFileURL } = require('node:url');
 const { promisify } = require('node:util');
 const vm = require('node:vm');
 
+const manifest = require('./package.json');
 const extensionSource = fs.readFileSync(path.join(__dirname, 'extension.js'), 'utf8');
 const State = { Stopped: 1, Running: 2, Starting: 3 };
 const CloseAction = { Restart: 1, DoNotRestart: 2 };
@@ -36,7 +37,7 @@ function fixture({
             }
             return JSON.stringify(goEnv);
         }
-        assert.deepEqual(args, ['install', 'github.com/light-speak/luxo/cmd/luxo-lsp@latest']);
+        assert.deepEqual(args, ['install', 'github.com/light-speak/luxo/cmd/luxo-lsp@v' + manifest.luxoCoreVersion]);
         assert.ok(install, 'Go installation should be expected');
         return install(executableFiles);
     }
@@ -46,6 +47,7 @@ function fixture({
     }
 
     const mocks = {
+        './package.json': manifest,
         vscode: {
             commands: {
                 registerCommand(name, handler) {
@@ -662,6 +664,14 @@ test('VS Code tokenizes relations, explicit and nullable guards, and parenthesiz
     check('teams: [Team] @via(memberships.team', [['via', 'entity.name.function.decorator.luxo']]);
     check('}', [['}', 'punctuation.bracket.curly.luxo']]);
     check('api open(): Boolean', [['api', 'storage.type.luxo']]);
+    for (const name of ['upsert', 'aggregate', 'raw', 'paginate']) {
+        check(`Article.${name}()`, [[name, 'entity.name.function.luxo']]);
+    }
+    check('Article.groupBy { status }.select { count() }', [
+        ['groupBy', 'support.function.luxo'],
+        ['count', 'support.function.luxo'],
+    ]);
+    check('api listArticles(): [Article] @paginate', [['paginate', 'entity.name.function.decorator.luxo']]);
     state = textmate.INITIAL;
     const demo = fs.readFileSync(path.join(__dirname, 'examples', 'membership', 'origin', 'main', 'membership.luxo'), 'utf8');
     for (const line of demo.split('\n')) {

@@ -56,14 +56,14 @@ model User @crud {
   posts:    [Post] @by(id -> authorId)
 }
 
-model Post {
+model Post @crud(only: [list]) {
   id:       Int @serial
   authorId: Int @index
   title:    String
 }
 ```
 
-One file. Zero boilerplate. This generates everything — including the Dart client you're about to use.
+Run `luxo gen` to generate the Go service and Schema, then [generate the Dart client](#code-generation).
 
 ## What Does This Package Do?
 
@@ -84,7 +84,7 @@ For a generated API `listUsers` exposing an Int `count` filter and sorter, the g
 
 ```dart
 import 'package:luxo_client/luxo_client.dart';
-import 'generated/queries.dart';
+import 'package:your_app/src/luxo/queries.dart';
 final filters = [LuxoQuery_listUsers.count_eq(LuxoInt64.parse('9007199254740993'))];
 final sorters = [LuxoQuery_listUsers.count_desc()];
 ```
@@ -102,7 +102,7 @@ Pin the SDK to the same prerelease as your Luxo server.
 
 ```yaml
 dependencies:
-  luxo_client: 1.0.0-beta.2
+  luxo_client: 1.0.0-beta.3
 ```
 
 ```bash
@@ -117,11 +117,15 @@ This low-level JSON example shows the actual transport API. Run statements with
 `Int` and `Duration` use `LuxoInt64` in both JSON and Binary; full-width values
 must not pass through a floating-point number.
 
+The examples use `getUser(id: Int)` with selectable `id` and `name` fields and a
+paginated `listPosts` with a selectable `title` field. Use an existing user ID
+and supply an access token for protected APIs.
+
 ```dart
 import 'package:luxo_client/luxo_client.dart';
 
 final transport = HttpTransport(
-  'http://localhost:4000/luvia',
+  'http://localhost:8080/luvia',
   options: const TransportOptions(token: 'your-jwt-token'),
   timeout: const Duration(seconds: 30),
 );
@@ -460,12 +464,26 @@ metadata. Absent optional strings and page sizes read as `null`, absent flags as
 `false`, and absent directive lists are empty. Parameter `hasDefault` reports
 whether a default exists. Keep the original Schema JSON for exact artifact comparisons.
 
-Generate a typed client from your running Luxo service:
+Follow the [server quick start](https://github.com/light-speak/luxo/blob/v1.0.0-beta.3/README.md#quick-start)
+through `luxo run`, using the `User` and `Post` models above in place of `Todo`. Set a nonempty
+`INTROSPECTION_KEY` in the server's `.env` before starting it. In the running
+server's project directory, create a sample user in a second terminal.
+
+```sh
+luxo call createUser name=Ada email=ada@example.test password=local-demo-password --select id
+```
+
+Export the same introspection key in the Dart shell. Create the client in a
+separate directory and update the endpoint if you changed `APP_PORT`. Keep
+the key out of the application and disable introspection when you finish.
 
 ```bash
+dart create --no-pub your_app
+cd your_app
+dart pub add luxo_client:1.0.0-beta.3
 dart run luxo_client:generate \
-  --endpoint http://localhost:4000/luvia \
-  --key YOUR_INTROSPECTION_KEY \
+  --endpoint http://localhost:8080/luvia \
+  --key "$INTROSPECTION_KEY" \
   --out lib/src/luxo
 ```
 
@@ -474,15 +492,17 @@ This generates:
 - **types.dart** — typed model classes with binary decoders
 - **schema.dart** — API metadata for Binary encoding and JSON parameter validation
 - **client.dart** — typed client with methods per API
+- **queries.dart** — typed filter and sort helpers
+
+In `bin/your_app.dart`, keep the imports at the top and put the remaining
+statements inside `Future<void> main() async`. Use the ID returned by
+`createUser` if it differs from `1`.
 
 ```dart
-import 'package:luxo_client/luxo_client.dart' show LuxoInt64, TransportOptions;
+import 'package:luxo_client/luxo_client.dart' show LuxoInt64;
 import 'package:your_app/src/luxo/client.dart';
 
-final client = LuxoClient.create(
-  'http://localhost:4000/luvia',
-  options: const TransportOptions(token: 'your-jwt-token'),
-);
+final client = LuxoClient.create('http://localhost:8080/luvia');
 
 try {
   final user = await client.getUser(id: LuxoInt64.fromInt(1), select: 'name');
@@ -496,6 +516,10 @@ try {
 } finally {
   client.close();
 }
+```
+
+```sh
+dart run bin/your_app.dart
 ```
 
 ## Compile-time Field Tracking
@@ -956,12 +980,13 @@ Wasm. It does not import `dart:html` or add reflection to the binary codec.
 Typed-data views preserve their byte offset and length when sent. Remote close
 events complete the message stream so pending calls report a network error.
 
-From this package directory, with Dart 3.13+ and Node 26 installed:
+To reproduce CI, run these commands from this package directory with Node
+26.9.0, once with Dart 3.13.0 and once with Dart 3.13.4.
 
 ```bash
 dart pub get
 dart analyze --fatal-infos
-dart test
+dart test --concurrency=1
 dart test -p node -c dart2js -c dart2wasm -j 1 \
   test/int64_test.dart test/int64_codec_test.dart test/int64_json_test.dart \
   test/socket_web_test.dart test/uint64_test.dart test/error_response_test.dart \
@@ -974,8 +999,7 @@ VM tests also compile real JS/Wasm consumers and execute JSON/binary calls,
 full-width request IDs, counter exhaustion, pre-send parameter rejection,
 subscriptions and disconnect handling against a temporary loopback WebSocket
 server. Processes, sockets and generated fixture directories are test-owned;
-no persistent application server is required. CI runs these checks with both
-the current stable Dart release and the declared minimum SDK version.
+no persistent application server is required.
 Node-hosted Web API tests do not establish all-browser or live Go-server
 compatibility; those integrations and final performance comparisons remain
 separate release checks.

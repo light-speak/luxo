@@ -230,7 +230,7 @@
       "patterns": [
         {
           "comment": "CRUD 内置函数",
-          "match": "\\b(find|findFirst|findMany|create|createMany|update|updateMany|delete|deleteMany|upsert|count|exists|aggregate|groupBy|raw|paginate)\\s*(?=\\()",
+          "match": "\\b(find|findFirst|findMany|create|createMany|update|updateMany|delete|deleteMany|count|exists|groupBy)\\s*(?=\\()",
           "name": "support.function.luxo"
         },
         {

@@ -222,7 +222,7 @@ String _example(String readme, String title, String name) {
       .replaceAll(importPattern, '')
       .replaceAll(
         RegExp(
-          r"'(?:http|ws)s?://(?:localhost:4000|api\.example\.com)/(?:luvia|ws)'",
+          r"'(?:http|ws)s?://(?:localhost:8080|api\.example\.com)/(?:luvia|ws)'",
         ),
         'endpoint',
       );

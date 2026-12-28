@@ -786,6 +786,38 @@ func TestInitInvalidScaffoldRemovesOwnedEmptyRoot(t *testing.T) {
 	assertAddProjectSnapshot(t, before)
 }
 
+func TestInitQuickStartInstructions(t *testing.T) {
+	created, err := captureCLIResponse(t, func() error {
+		printInitializedProject("demo")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := []string{"cd demo", "luxo add todo", "cp .env.example .env", "luxo gen", "luxo migrate diff initial", "go mod tidy", "luxo run"}
+	for name, text := range map[string]string{"init help": initCmd.Long, "created": created} {
+		for _, step := range steps {
+			_, rest, ok := strings.Cut(text, step)
+			if !ok {
+				t.Errorf("%s missing or misplaced step %q", name, step)
+				break
+			}
+			text = rest
+		}
+	}
+}
+
+func TestCallQuickStartExamples(t *testing.T) {
+	for _, example := range []string{
+		"luxo call createTodo 'title=Ship Luxo' --select id,title",
+		"luxo call getTodo id=1 --select id,title",
+	} {
+		if !strings.Contains(callCmd.Long, example) {
+			t.Errorf("call help is missing %q", example)
+		}
+	}
+}
+
 func TestInitProjectCreatesBuildableModuleWithoutChangingManifest(t *testing.T) {
 	core, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
@@ -800,7 +832,7 @@ func TestInitProjectCreatesBuildableModuleWithoutChangingManifest(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	workspace := "go 1.27.4\n\nuse (\n .\n " + strconv.Quote(core) + "\n " + strconv.Quote(filepath.Join(core, "pkg/lux/pg")) + "\n)\nreplace github.com/light-speak/luxo v1.0.0-beta.2 => " + strconv.Quote(core) + "\nreplace github.com/light-speak/luxo/pkg/lux/pg v1.0.0-beta.2 => " + strconv.Quote(filepath.Join(core, "pkg/lux/pg")) + "\n"
+	workspace := "go 1.27.4\n\nuse (\n .\n " + strconv.Quote(core) + "\n " + strconv.Quote(filepath.Join(core, "pkg/lux/pg")) + "\n)\nreplace github.com/light-speak/luxo v1.0.0-beta.3 => " + strconv.Quote(core) + "\nreplace github.com/light-speak/luxo/pkg/lux/pg v1.0.0-beta.3 => " + strconv.Quote(filepath.Join(core, "pkg/lux/pg")) + "\n"
 	if err := os.WriteFile("go.work", []byte(workspace), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -1089,20 +1121,46 @@ func TestReferenceAPIsCheckGenerateAndBuild(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			block := func(language, contains string) []byte {
-				t.Helper()
-				for _, section := range bytes.Split(doc, []byte("```"+language+"\n"))[1:] {
-					source, _, closed := bytes.Cut(section, []byte("\n```"))
-					if closed && bytes.Contains(source, []byte(contains)) {
-						return source
-					}
-				}
-				t.Fatalf("missing %s example containing %q", language, contains)
-				return nil
-			}
-			checkGeneratedExample(t, block("luxo", "api register("), block("json", "userPreview"))
+			// Reuse the documented Post declaration with the authenticated User.
+			// The introductory block also contains a different User model.
+			const post = "model Post {"
+			models := exampleBlock(t, doc, "luxo", post)
+			source := bytes.Join([][]byte{
+				exampleBlock(t, doc, "luxo", "api register("),
+				models[bytes.Index(models, []byte(post)):],
+				exampleBlock(t, doc, "luxo", "api createPost("),
+			}, []byte("\n"))
+			checkGeneratedExample(t, source, exampleBlock(t, doc, "json", "userPreview"))
 		})
 	}
+}
+
+func TestReadmeStreamsWithMultipleAuthSubjects(t *testing.T) {
+	const identities = `model User @noTime @withAuth(stores: [id]) { id: Int @id }
+model Staff @noTime @withAuth(stores: [id]) { id: Int @id }
+`
+	for _, name := range []string{"README.md", "README_CN.md"} {
+		t.Run(name, func(t *testing.T) {
+			doc, err := os.ReadFile(filepath.Join("..", "..", name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			streams := exampleBlock(t, doc, "luxo", "api watchNotifications")
+			checkGeneratedExample(t, append([]byte(identities), streams...), nil)
+		})
+	}
+}
+
+func exampleBlock(t *testing.T, doc []byte, language, contains string) []byte {
+	t.Helper()
+	for _, section := range bytes.Split(doc, []byte("```"+language+"\n"))[1:] {
+		source, _, closed := bytes.Cut(section, []byte("\n```"))
+		if closed && bytes.Contains(source, []byte(contains)) {
+			return source
+		}
+	}
+	t.Fatalf("missing %s example containing %q", language, contains)
+	return nil
 }
 
 func checkGeneratedExample(t *testing.T, source, policies []byte) {
@@ -1117,8 +1175,10 @@ func checkGeneratedExample(t *testing.T, source, policies []byte) {
 	if err := os.WriteFile("origin/main.luxo", source, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile("luxo.cache.json", policies, 0600); err != nil {
-		t.Fatal(err)
+	if policies != nil {
+		if err := os.WriteFile("luxo.cache.json", policies, 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if report := checkProject("", false); !report.OK {
 		var output bytes.Buffer
@@ -1339,7 +1399,7 @@ func configureGeneratedModuleWorkspace(t testing.TB) {
 	core := filepath.Dir(filepath.Dir(directory))
 	for name, content := range map[string]string{
 		"go.mod":  "module example.com/generated\n\ngo 1.27.4\n",
-		"go.work": "go 1.27.4\n\nuse (\n .\n " + strconv.Quote(core) + "\n " + strconv.Quote(filepath.Join(core, "pkg/lux/pg")) + "\n)\nreplace github.com/light-speak/luxo v1.0.0-beta.2 => " + strconv.Quote(core) + "\n",
+		"go.work": "go 1.27.4\n\nuse (\n .\n " + strconv.Quote(core) + "\n " + strconv.Quote(filepath.Join(core, "pkg/lux/pg")) + "\n)\nreplace github.com/light-speak/luxo v1.0.0-beta.3 => " + strconv.Quote(core) + "\n",
 	} {
 		if err := os.WriteFile(name, []byte(content), 0600); err != nil {
 			t.Fatal(err)

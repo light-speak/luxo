@@ -1,7 +1,7 @@
 /// Luxo client codegen CLI.
 ///
 /// Usage:
-///   dart run luxo_client:generate --endpoint http://localhost:4000/luvia --key YOUR_KEY [--out lib/src/luxo/]
+///   dart run luxo_client:generate --endpoint http://localhost:8080/luvia --key YOUR_KEY [--out lib/src/luxo/]
 import 'package:luxo_client/src/codegen.dart';
 
 void main(List<String> args) async {

@@ -63,6 +63,39 @@ def copy_harness(compare, destination):
     return target
 
 
+def stage_worktree(compare, destination):
+    """Lay out the comparison modules while binding Luxo to the current sources."""
+    if destination.resolve().is_relative_to(compare.resolve()):
+        raise ValueError('stage the worktree outside the comparison source directory')
+    destination.mkdir(mode=0o700)
+    (destination / '.tmp').mkdir(mode=0o700)
+    (destination / 'luxo').symlink_to(compare.parents[1], target_is_directory=True)
+    target = destination / 'benchmark' / 'compare'
+    # A developer checkout may add packages or embed new assets. The archived
+    # release runner's fixed file list must not decide which sources are tested.
+    caches = shutil.ignore_patterns('.git', '.tmp', '__pycache__', 'node_modules',
+                                   '.gradle', '.kotlin', '.dart_tool', '.build')
+
+    def omit_outputs(directory, names):
+        skipped = set(caches(directory, names))
+        relative = Path(directory).relative_to(compare)
+        if relative == Path('internal'):
+            skipped.add('generated')
+        if relative in (Path('browser'), Path('sdk/ts')):
+            skipped.add('dist')
+        return skipped
+
+    shutil.copytree(compare, target, ignore=omit_outputs, symlinks=True)
+    for directory in ('internal', 'postgres'):
+        if (target / directory).is_symlink():
+            raise ValueError(f'expected a directory in comparison staging: {directory}')
+    for module in QUERY_MODULES:
+        source = target / 'postgres' / module
+        if source.is_dir():
+            source.rename(target.parent / module)
+    return target
+
+
 def checkout_source(repository, target, revision):
     target.mkdir(parents=True)
     git(target, 'init', '-q')
@@ -173,7 +206,9 @@ def verify_release(staged, go=run_go):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Stage the Go comparison at an exact core revision')
-    parser.add_argument('--check', action='store_true', help='verify the prepared comparison')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--check', action='store_true', help='verify the prepared comparison')
+    mode.add_argument('--worktree', type=Path, metavar='DESTINATION', help='stage modules against the current sources')
     parser.add_argument('--offline', action='store_true', help='require an already-populated Go module cache')
     parser.add_argument('repository', type=Path, nargs='?')
     parser.add_argument('revision', nargs='?')
@@ -185,6 +220,10 @@ if __name__ == '__main__':
             if any((options.repository, options.revision, options.destination)):
                 parser.error('--check takes no positional arguments')
             print(verify_release(compare.parents[1]))
+        elif options.worktree:
+            if any((options.repository, options.revision, options.destination, options.offline)):
+                parser.error('--worktree takes only a destination')
+            stage_worktree(compare, options.worktree)
         else:
             if not all((options.repository, options.revision, options.destination)):
                 parser.error('repository, revision and destination are required')

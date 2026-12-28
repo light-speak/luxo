@@ -533,6 +533,28 @@ esac
 	}
 }
 
+func TestPerformancePlanOnlyAcceleratesPullRequests(t *testing.T) {
+	script := performanceStep(t, "performance-scope", "Discover and plan benchmark batches")
+	for _, event := range []string{"pull_request", "workflow_dispatch"} {
+		fixture := newQualityFixture(t)
+		fixture.write(t, "bin/mkdir", "#!/bin/sh\nexec /bin/mkdir \"$@\"\n")
+		fixture.write(t, "bin/cat", "#!/bin/sh\nexec /bin/cat \"$@\"\n")
+		fixture.write(t, ".tmp/benchmark-packages.txt", "")
+		fixture.write(t, ".tmp/bin/benchrun", "#!/bin/sh\nexit 0\n")
+		output, log, err := fixture.run(t, "export GITHUB_EVENT_NAME="+event+" GITHUB_OUTPUT=.tmp/outputs RUN_ATTEMPT=1\n"+script)
+		if err != nil {
+			t.Fatalf("planning %s: %v\n%s", event, err, output)
+		}
+		args := "./scripts/benchplan "
+		if event == "pull_request" {
+			args += "--pr "
+		}
+		if !strings.Contains(log, args+".tmp/benchmark-packages.txt .tmp/benchmark-inventory .tmp/benchmark-plan") {
+			t.Errorf("planning %s: unexpected arguments\n%s", event, log)
+		}
+	}
+}
+
 func checkPerformanceCompileRejectsProfile(t *testing.T, fixture qualityFixture, script string) {
 	t.Helper()
 	const profile = ".tmp/plan/benchmark-compile-profile.txt"

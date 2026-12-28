@@ -11,6 +11,9 @@ import 'package:test/test.dart';
 enum _ConsumerScenario { complete, enumUpgrade, renewal, decimals }
 
 void main() {
+  final fixtures = _GoFixtures();
+  tearDownAll(fixtures.close);
+
   test(
     'fixture cleanup is restricted to owned direct children',
     _verifyCleanup,
@@ -20,27 +23,27 @@ void main() {
       gateway
           ? 'generated gateway and TCP RPC preserve numbers, errors and streams on Dart VM, JS and Wasm'
           : 'generated Go service interoperates with Dart VM, JS and Wasm',
-      () => _verifyConsumer(gateway),
+      () => _verifyConsumer(fixtures, gateway),
       timeout: const Timeout(Duration(minutes: 5)),
     );
     test(
       'old Dart SDK preserves future enum members; gateway=$gateway',
-      () => _verifyEnumUpgradeConsumer(gateway),
+      () => _verifyEnumUpgradeConsumer(fixtures, gateway),
       timeout: const Timeout(Duration(minutes: 5)),
     );
   }
   test(
     'gateway is closed when the Dart consumer fails',
-    _verifyConsumerFailure,
+    () => _verifyConsumerFailure(fixtures),
   );
   test(
     'generated WS renewal through gateway runs on Dart VM, JS and Wasm',
-    () => _verifyConsumer(true, scenario: _ConsumerScenario.renewal),
+    () => _verifyConsumer(fixtures, true, scenario: _ConsumerScenario.renewal),
     timeout: const Timeout(Duration(minutes: 5)),
   );
   test(
     'generated Decimal arrays preserve compact exponents through gateway on VM, JS and Wasm',
-    () => _verifyConsumer(true, scenario: _ConsumerScenario.decimals),
+    () => _verifyConsumer(fixtures, true, scenario: _ConsumerScenario.decimals),
     timeout: const Timeout(Duration(minutes: 5)),
   );
 }
@@ -69,11 +72,11 @@ void _verifyCleanup() {
   }
 }
 
-Future<void> _verifyConsumerFailure() async {
+Future<void> _verifyConsumerFailure(_GoFixtures fixtures) async {
   String? address;
   final failure = StateError('consumer failed');
   await expectLater(
-    _withBuiltFixture((_, binary) async {
+    fixtures.withBinary((_, binary) async {
       await _withDeployment(binary, true, (endpoint) async {
         address = endpoint;
         throw failure;
@@ -97,10 +100,11 @@ Future<void> _verifyConsumerFailure() async {
 }
 
 Future<void> _verifyConsumer(
+  _GoFixtures fixtures,
   bool gateway, {
   _ConsumerScenario scenario = _ConsumerScenario.complete,
 }) async {
-  await _withBuiltFixture((core, binary) async {
+  await fixtures.withBinary((core, binary) async {
     final root = Directory('.tmp')..createSync(recursive: true);
     final generated = root.createTempSync('go-interop-');
     try {
@@ -119,31 +123,58 @@ Future<void> _verifyConsumer(
   });
 }
 
-Future<void> _withBuiltFixture(
-  Future<void> Function(Directory, String) use, {
-  bool futureEnum = false,
-}) async {
-  final core = Directory('../..').absolute;
-  final root = Directory('${core.path}/.tmp')..createSync(recursive: true);
-  final output = root.createTempSync('sdk-interop-');
-  try {
+class _GoFixtures {
+  final _core = Directory('../..').absolute;
+  late final _root = Directory('${_core.path}/.tmp')
+    ..createSync(recursive: true);
+  final _binaries = <bool, Future<String>>{};
+  Directory? _scratch;
+
+  Future<void> withBinary(
+    Future<void> Function(Directory, String) use, {
+    bool futureEnum = false,
+  }) async {
+    final binary = await _binaries.putIfAbsent(
+      futureEnum,
+      () => _build(futureEnum),
+    );
+    await use(_core, binary);
+  }
+
+  Future<String> _build(bool futureEnum) async {
+    final scratch = _scratch ??= _root.createTempSync('sdk-interop-');
+    final revision = futureEnum ? 'future-enum' : 'current';
+    final output = Directory('${scratch.path}/$revision')..createSync();
     await _checked('go', [
       'run',
       './tests/sdk-interop',
       '-out',
       output.path,
       if (futureEnum) '-future-enum',
-    ], cwd: core.path);
+    ], cwd: _core.path);
     final binary = '${output.path}/server';
-    await _checked('go', ['build', '-o', binary, output.path], cwd: core.path);
-    await use(core, binary);
-  } finally {
-    _removeOwnedDirectory(output, root);
+    await _checked('go', ['build', '-o', binary, output.path], cwd: _core.path);
+    return binary;
+  }
+
+  Future<void> close() async {
+    final scratch = _scratch;
+    if (scratch == null) return;
+    try {
+      await Future.wait(_binaries.values);
+    } catch (_) {
+      // The test that requested the binary already reports build failures.
+    } finally {
+      _removeOwnedDirectory(scratch, _root);
+    }
   }
 }
 
-Future<void> _verifyEnumUpgradeConsumer(bool gateway) async {
-  await _withBuiltFixture((core, binary) async {
+Future<void> _verifyEnumUpgradeConsumer(
+  _GoFixtures fixtures,
+  bool gateway,
+) async {
+  await fixtures.withBinary((core, binary) async {
     final root = Directory('.tmp')..createSync(recursive: true);
     final generated = root.createTempSync('go-enum-upgrade-');
     try {
@@ -156,7 +187,7 @@ Future<void> _verifyEnumUpgradeConsumer(bool gateway) async {
       });
       final types = File('${generated.path}/types.dart');
       final oldTypes = types.readAsStringSync();
-      await _withBuiltFixture((_, nextBinary) async {
+      await fixtures.withBinary((_, nextBinary) async {
         await _withDeployment(nextBinary, gateway, (endpoint) async {
           _writeConsumer(
             core,

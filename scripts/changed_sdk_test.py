@@ -64,13 +64,16 @@ class ChangedSDKTest(unittest.TestCase):
                 self.assertEqual(sdk_checks([path]), expected)
 
     def test_dart_runs_the_full_local_vm_suite(self):
-        expected = [
-            (DART, ["dart", "analyze", "--fatal-infos", "--packages=.dart_tool/package_config.json"]),
-            (DART, ["python3", "-B", "../../scripts/changed_sdk.py", "-p", "vm", "-j", "1", "test"]),
-        ]
-        for path in ("pubspec.yaml", "lib/src/http2_socket.dart", "test/http2_integration_test.dart"):
-            with self.subTest(path=path):
-                self.assertEqual(sdk_checks([f"{DART}/{path}"]), expected)
+        for platform, cpus, jobs in (("darwin", 8, "2"), ("linux", 4, "2"), ("linux", 2, "1"),
+                                     ("win32", 8, "1"), ("darwin", None, "1")):
+            expected = [
+                (DART, ["dart", "analyze", "--fatal-infos", "--packages=.dart_tool/package_config.json"]),
+                (DART, [*DART_TEST, "-p", "vm", "-j", jobs, "test"]),
+            ]
+            with patch("changed_sdk.sys.platform", platform), patch("changed_sdk.os.cpu_count", return_value=cpus):
+                for path in ("pubspec.yaml", "lib/src/http2_socket.dart", "test/http2_integration_test.dart"):
+                    with self.subTest(platform=platform, cpus=cpus, path=path):
+                        self.assertEqual(sdk_checks([f"{DART}/{path}"]), expected)
 
     def test_cross_language_inputs_select_their_consumers(self):
         for fixture in ("sealed-generation-shapes", "sealed-model", "closed-generics"):
@@ -93,6 +96,11 @@ class ChangedSDKTest(unittest.TestCase):
             "lib/luxo_client.dart", "lib/src/transport.dart", "lib/src/int64.dart",
             "lib/src/int64_validation.dart", "lib/src/unicode.dart", "lib/src/uint64.dart",
             "lib/src/json_parameters.dart", "test/int64_json_test.dart",
+            "lib/src/buffered_http_response.dart",
+            "lib/src/deadline.dart",
+            "lib/src/schema.dart",
+            "lib/src/schema_ids.dart",
+            "lib/src/selection.dart",
         ):
             with self.subTest(path=path):
                 checks = sdk_checks([f"{DART}/{path}"])
@@ -152,6 +160,17 @@ class ChangedSDKTest(unittest.TestCase):
             "--tests", "*LuxoGradlePluginTest", "--tests", "*SelectionCompilationTest",
         ])
         self.assertNotIn("build", argv)
+
+    def test_external_kotlin_consumer_selects_only_generation_and_compile(self):
+        root = "tests/kotlin-consumer"
+        for path in ("settings.gradle.kts", "src/main/kotlin/app/Main.kt", "src/main/luxo/luxo.schema.json"):
+            with self.subTest(path=path):
+                self.assertEqual(sdk_checks([root + "/" + path]), [
+                    (root, ["python3", "-B", "../../scripts/changed_sdk.py", "--kotlin-consumer",
+                            "gradle", "--offline", "--no-daemon", "--warning-mode", "fail",
+                            "--project-cache-dir", ".tmp/gradle-cache", "luxoGenerate", "compileKotlin"]),
+                ])
+        self.assertEqual(sdk_checks([root + "-other/build.gradle.kts"]), [])
 
     def test_kotlin_fixture_runs_all_live_topologies_without_other_sdks(self):
         for path in ("build.gradle.kts", "settings.gradle.kts", "src/main/kotlin/app/GoProtocolConsumer.kt"):

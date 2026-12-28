@@ -40,13 +40,21 @@ Add `@hidden` to exclude a field from responses.
 Open a `.luxo` file to start the language server. The extension looks for
 `luxo-lsp` (`luxo-lsp.exe` on Windows) on `PATH` and in Go's install
 directory, including a custom `GOBIN`. If the server is missing and Go
-is on `PATH`, the extension installs it with `go install`.
+is on `PATH`, extension 0.4.0 installs the matching Beta.3 server once the core
+tag is available. Use Go 1.27.4 or later.
 
-Set `luxo.lsp.path` to an absolute executable path to use a specific
-server. Workspace overrides require a trusted workspace. In a remote
-workspace, the path and Go installation apply to the extension host.
+```sh
+go install github.com/light-speak/luxo/cmd/luxo-lsp@v1.0.0-beta.3
+```
 
-For unreleased syntax, build the language server from the same Luxo checkout
+For an earlier installation, run the same command to install the matching
+server. Reload the VS Code window and check the executable path in **Output
+→ Luxo Language Server**. If an earlier path takes precedence, set
+`luxo.lsp.path` to the absolute path of the new executable. Workspace
+overrides require a trusted workspace. In a remote workspace, the path and
+Go installation apply to the extension host.
+
+Before the tag is available, build the language server from the same Luxo checkout
 as the extension. From the repository root, run `go build -o ./luxo-lsp ./cmd/luxo-lsp`
 (use `./luxo-lsp.exe` on Windows), set `luxo.lsp.path` to the resulting absolute path,
 and reload the VS Code window. An existing server is never overwritten.

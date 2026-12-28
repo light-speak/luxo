@@ -25,6 +25,48 @@ class SourceRevisionTest(unittest.TestCase):
             self.assertEqual(stage_release.harness_source(compare, work, "a"*40), compare)
             checkout.assert_not_called()
 
+    def test_worktree_staging_uses_live_source_and_the_release_layout(self):
+        source = Path(__file__).resolve().parents[2]
+        with TemporaryDirectory() as tmp:
+            destination = Path(tmp) / "checks"
+            compare = stage_release.stage_worktree(source / "benchmark/compare", destination)
+            self.assertTrue((destination / ".tmp").is_dir())
+            self.assertEqual((destination / "luxo").resolve(), source)
+            self.assertTrue((compare / "cmd/generate/main.go").is_file())
+            self.assertTrue((compare.parent / "contract/go.mod").is_file())
+            self.assertTrue((compare / "microservices/kitex/go.mod").is_file())
+            with self.assertRaises(FileExistsError):
+                stage_release.stage_worktree(source / "benchmark/compare", destination)
+
+    def test_worktree_copies_new_packages_and_assets_but_regenerates_fixtures(self):
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source/benchmark/compare"
+            live = ("regression_test.go", "tool/tool.go", "tool/testdata/dist/input.txt",
+                    "postgres/notes.txt", "microservices/kitex/example.go")
+            omitted = ("internal/generated/old.go", "browser/node_modules/cache",
+                       "sdk/ts/dist/out.js", ".tmp/old", "sdk/swift/.build/cache")
+            for name in (*live, *omitted, "postgres/contract/api.go"):
+                path = source / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(name)
+            compare = stage_release.stage_worktree(source, Path(tmp) / "stage")
+            for name in live:
+                self.assertEqual((compare / name).read_text(), name)
+            for name in (*omitted, "postgres/contract"):
+                self.assertFalse((compare / name).exists(), name)
+            self.assertEqual((compare.parent / "contract/api.go").read_text(), "postgres/contract/api.go")
+
+    def test_worktree_rejects_recursive_copy_before_creating_destination(self):
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source/benchmark/compare"
+            source.mkdir(parents=True)
+            destination = source / "checks"
+            with patch.object(stage_release.shutil, "copytree") as copy:
+                with self.assertRaisesRegex(ValueError, "outside"):
+                    stage_release.stage_worktree(source, destination)
+                copy.assert_not_called()
+            self.assertFalse(destination.exists())
+
 
 class NativeRPCWorkloadTest(unittest.TestCase):
     def test_native_pairs_use_stock_clients_and_no_tls(self):

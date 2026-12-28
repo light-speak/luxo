@@ -24,7 +24,9 @@ class TestVerifiedMerge(unittest.TestCase):
                  "race (0)", "race (1)", "race (2)", "race (3)"]
         self.jobs = [dict(name=name, conclusion="success") for name in names]
         for job in self.jobs:
-            if job["name"].startswith("sdk-dart ("):
+            if job["name"].startswith("sdk-ts ("):
+                checks = ["Test and build package", "Type-check SDK package"]
+            elif job["name"].startswith("sdk-dart ("):
                 checks = ["Test SDK", "Test JavaScript and Wasm precision and WebSocket adapter"]
             elif job["name"] == "sdk-kotlin":
                 checks = ["Test Kotlin SDK and Gradle plugin", "Test external Kotlin consumer",
@@ -47,6 +49,66 @@ class TestVerifiedMerge(unittest.TestCase):
     def result(self):
         return verified_run(self.records.__getitem__, PUSH, BASE, TREE)
 
+    def test_scoped_sdk_merges_need_matching_tests_and_parents_without_go_artifacts(self):
+        del self.records["actions/runs/42/artifacts?per_page=100"]
+        for scope, required in {
+            "react-only": ["sdk-ts (react)"],
+            "typescript-only": ["sdk-ts (react)", "sdk-ts (client)", "sdk-ts (vite-plugin)"],
+            "dart-only": ["sdk-dart (3.13.0)", "sdk-dart (3.13.4)"],
+            "kotlin-only": ["sdk-kotlin"],
+        }.items():
+            with self.subTest(scope=scope):
+                self.scoped_jobs(required)
+                def result():
+                    return verified_run(self.records.__getitem__, PUSH, BASE, TREE, scope=scope)
+
+                self.assertEqual(result(), f"42 sdk-7-{MERGE}")
+                for job in self.jobs:
+                    job["conclusion"] = "skipped"
+                    self.assertIsNone(result(), job["name"])
+                    job["conclusion"] = "success"
+                    for step in job["steps"]:
+                        step["conclusion"] = "skipped"
+                        self.assertIsNone(result(), step["name"])
+                        step["conclusion"] = "success"
+                self.commit["parents"].reverse()
+                self.assertIsNone(result())
+                self.commit["parents"].reverse()
+                self.commit["tree"]["sha"] = BASE
+                self.assertIsNone(result())
+                self.commit["tree"]["sha"] = TREE
+                marker = self.jobs[0]["steps"][0]
+                for invalid in (f"Classify 6 at {MERGE}", f"Classify 7 at {HEAD}1", "missing"):
+                    marker["name"] = invalid
+                    self.assertIsNone(result())
+
+    def scoped_jobs(self, names):
+        m = dict(name=f"Classify 7 at {MERGE}", conclusion="success")
+        scope = dict(name="pr-test-scope", conclusion="success", steps=[m])
+        self.jobs[:] = [scope]
+        for name in names:
+            if name == "sdk-kotlin":
+                steps = ["Test Kotlin SDK and Gradle plugin", "Test external Kotlin consumer",
+                         "Test generated Kotlin client against Go",
+                         "Test Kotlin gateway responses, errors and stream terminals",
+                         "Test old Kotlin SDK against new enum services", "Check mobile SDK examples"]
+            elif name.startswith("sdk-dart"):
+                steps = ["Test SDK", "Test JavaScript and Wasm precision and WebSocket adapter"]
+                if name == "sdk-dart (3.13.4)":
+                    steps.append("Check mobile SDK examples")
+            else:
+                steps = ["Test and build package", "Type-check SDK package"]
+            self.jobs.append(dict(name=name, conclusion="success",
+                                  steps=[dict(name=step, conclusion="success") for step in steps]))
+
+    def test_sdk_evidence_cannot_expand_scope_or_substitute_for_go(self):
+        self.scoped_jobs(["sdk-ts (react)"])
+        for scope in ("typescript-only", "dart-only", "kotlin-only", "go-interop", "full"):
+            self.assertIsNone(verified_run(self.records.__getitem__, PUSH, BASE, TREE, scope=scope))
+        job = self.jobs[0]
+        job["steps"].append(dict(job["steps"][0]))
+        self.assertIsNone(verified_run(self.records.__getitem__, PUSH, BASE, TREE, scope="react-only"))
+
     def test_exact_match(self):
         self.assertEqual(self.result(), f"42 coverage-7-{MERGE}")
         for job in self.jobs:
@@ -55,9 +117,21 @@ class TestVerifiedMerge(unittest.TestCase):
                 self.assertIsNone(self.result())
                 job["conclusion"] = "success"
 
+    def test_full_run_also_proves_mobile_interop(self):
+        def interop():
+            return verified_run(self.records.__getitem__, PUSH, BASE, TREE, scope="go-interop")
+
+        self.assertEqual(interop(), f"42 coverage-7-{MERGE}")
+        for job in self.jobs:
+            if job["name"].startswith("sdk-dart ("):
+                for step in job["steps"]:
+                    step["conclusion"] = "skipped"
+                    self.assertIsNone(interop())
+                    step["conclusion"] = "success"
+
     def test_mobile_interop_evidence_is_not_a_full_sdk_run(self):
         for job in self.jobs:
-            if "steps" not in job:
+            if job["name"] != "sdk-kotlin" and not job["name"].startswith("sdk-dart ("):
                 continue
             for step in job["steps"][:2]:
                 step["conclusion"] = "skipped"
@@ -75,7 +149,7 @@ class TestVerifiedMerge(unittest.TestCase):
                             self.assertEqual(main(TREE), 1)
                             step["conclusion"] = "success"
 
-    def test_complete_run_requires_the_mobile_checks(self):
+    def test_complete_run_requires_the_sdk_checks(self):
         for job in self.jobs:
             for step in job.get("steps", []):
                 step["conclusion"] = "skipped"

@@ -93,6 +93,8 @@ func TestCIScopeRequiresOrdinaryFilesWithKnownConsumers(t *testing.T) {
 		{"Go and release", modified("pkg/lux/example.go") + modified("VERSION"), "full"},
 		{"Go and Kotlin fixture", modified("pkg/lux/example.go") + modified("tests/sdk-interop/kotlin/build.gradle.kts"), "full"},
 		{"Go and interop", modified("pkg/lux/example.go") + modified("tests/sdk-interop/main.go"), "full"},
+		{"interop subpackage", modified("tests/sdk-interop/ws-codable/main.go"), "full"},
+		{"SDK with interop subpackage", modified("packages/react/src/use-query.ts") + modified("tests/sdk-interop/ws-codable/main_test.go"), "full"},
 		{"Go and workflow", modified("pkg/lux/example.go") + modified(".github/workflows/test.yml"), "full"},
 		{"Go and ambiguous path", modified("pkg/lux/example.go") + modified("pkg/src/../change.go"), "full"},
 		{"Go and truncated record", modified("pkg/lux/example.go") + "missing", "full"},
@@ -178,7 +180,7 @@ func runCIScopeWorkflowStep(t *testing.T, step, adjustment string) string {
 	fixture.tool(t, "python3", `
   [ "${MATCH:-}" = 1 ] && [ "$1" = -I ] && [ "$2" = scripts/verified_merge.py ] || exit 1
   [ -z "${REQUIRE_SCOPE:-}" ] || [ "${CI_TEST_SCOPE:-}" = "$REQUIRE_SCOPE" ] || exit 1
-  printf '42 coverage-7-%s\n' "$ACTUAL_HEAD_SHA"`, false)
+  printf '42 %s-7-%s\n' "${PROOF_TYPE:-coverage}" "$ACTUAL_HEAD_SHA"`, false)
 	fixture.tool(t, "bash", "exec /bin/bash \"$@\"", false)
 	fixture.tool(t, "git", `
 case "$1" in
@@ -404,14 +406,44 @@ gh() {
 	}
 }
 
-func TestKotlinScopeIncludesPublicSDKExamples(t *testing.T) {
-	for _, step := range readQualityWorkflow(t).Jobs["sdk-kotlin"].Steps {
-		if step.If == "needs.pr-test-scope.outputs.kind == 'kotlin-only'" &&
-			!step.ContinueOnError && step.Run == "GOWORK=off go test ./scripts -run '^TestSDKInstallationExamplesMatchCandidate$' -count=1" {
-			return
+func TestCISDKMergeProof(t *testing.T) {
+	step := readQualityWorkflow(t).Jobs["pr-test-scope"].Steps[1]
+	if step.Name != "Classify ${{ github.event.pull_request.number || 'push' }} at ${{ github.sha }}" {
+		t.Fatal("the PR classification step must record the actual tested merge")
+	}
+	const verified = "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture MATCH=1 PROOF_TYPE=sdk\n"
+	for _, file := range []string{
+		"packages/react/src/use-query.ts", "packages/client/src/transport.ts",
+		"packages/dart/lib/src/transport.dart", "packages/kotlin/src/main/kotlin/com/luxo/client/Codegen.kt",
+	} {
+		adjustment := verified + "export DIFF_PATH=" + file + "\n"
+		if got := runCIScopeWorkflowStep(t, step.Run, adjustment); got != "kind=verified-sdk\ngo=skip\nlint=skip\nperformance=skip\nts=skip\ndart=skip\nkotlin=skip\n" {
+			t.Errorf("expected an SDK merge without coverage upload for %s, got %q", file, got)
 		}
 	}
-	t.Fatal("Kotlin sources include WebSocket examples that the Gradle project does not check")
+	for _, file := range []string{"pkg/semantic/query.go", "pkg/lux/codec/wire.go", "VERSION"} {
+		if got := runCIScopeWorkflowStep(t, step.Run, verified+"export DIFF_PATH="+file+"\n"); got != "kind=full\n" {
+			t.Errorf("SDK evidence cannot skip Go checks for %s: %q", file, got)
+		}
+	}
+}
+
+func TestMobileScopesIncludePublicSDKExamples(t *testing.T) {
+	for job, condition := range map[string]string{
+		"sdk-kotlin": "needs.pr-test-scope.outputs.kind == 'kotlin-only'",
+		"sdk-dart":   "needs.pr-test-scope.outputs.kind == 'dart-only' && matrix.dart == '3.13.4'",
+	} {
+		found := false
+		for _, step := range readQualityWorkflow(t).Jobs[job].Steps {
+			if step.Name == "Check mobile SDK examples" && step.If == condition && !step.ContinueOnError &&
+				step.Run == "GOWORK=off go test ./scripts -run '^Test(SDKInstallationExamplesMatchCandidate|SDKLocalEndpointsMatchScaffold|DartREADMEGeneratedClientQuickStart)$' -count=1" {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s must check the scaffold and SDK examples on a scoped run", job)
+		}
+	}
 }
 
 func TestEditorRunsNativeMacChecksOnRequest(t *testing.T) {

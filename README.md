@@ -44,12 +44,14 @@ Add `done` to `$select` and it appears in both the query and the response. If se
 
 ## Quick start
 
-Run the same query from the CLI. You’ll need **64-bit Go 1.27.4+** and a running **PostgreSQL** server. Add `GOBIN` to your `PATH` (by default, `$(go env GOPATH)/bin`). These commands use [v1.0.0-beta.2](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.2).
+You’ll need **64-bit Go 1.27.4+** and **PostgreSQL**. Add `GOBIN` to your `PATH` (default `$(go env GOPATH)/bin`).
+
+Until the Beta.3 module tags are available, use the [Beta.2 quick start](https://github.com/light-speak/luxo/blob/v1.0.0-beta.2/README.md#quick-start) or [build the CLI from source](.agents/skills/luxo/references/quick-start.md#find-a-matching-cli). For a source build, skip `go install` and [bind the local core and PostgreSQL modules](.agents/skills/luxo/references/quick-start.md#run-a-new-application) inside `demo` after step 1.
 
 **1. Create a project and a module.**
 
 ```bash
-go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.2
+go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.3
 luxo init demo
 cd demo
 luxo add todo
@@ -105,13 +107,13 @@ To run the TypeScript example, use `demo/luxo.schema.json` with the [SDK generat
 
 <details><summary>Install the Luxo AI Skill</summary>
 
-Paste one line into Codex to install the [official Luxo Skill](.agents/skills/luxo/SKILL.md).
+Once the Beta.3 tag is available, paste this line into Codex to install the [matching Luxo Skill](.agents/skills/luxo/SKILL.md).
 
 ```text
-$skill-installer Install the Luxo skill from https://github.com/light-speak/luxo/tree/main/.agents/skills/luxo
+$skill-installer Install the Luxo skill from https://github.com/light-speak/luxo/tree/v1.0.0-beta.3/.agents/skills/luxo
 ```
 
-In a new session, try `$luxo Build a PostgreSQL help desk with account-owned tickets and verify it with a generated TypeScript client.` Codex can also select the installed Skill when your prompt describes a Luxo task. For a pinned Skill, replace `main` in the URL with a commit SHA. The Skill guides installation of the matching CLI and SDK and includes a [working example](.agents/skills/luxo/references/quick-start.md#authenticated-example).
+In a new session, try `$luxo Build a PostgreSQL help desk with account-owned tickets and verify it with a generated TypeScript client.` Codex can also select the installed Skill when your prompt describes a Luxo task. For an untagged build, replace `v1.0.0-beta.3` in the URL with the exact core commit SHA. The Skill guides installation of the matching CLI and SDK and includes a [working example](.agents/skills/luxo/references/quick-start.md#authenticated-example).
 
 </details>
 
@@ -119,7 +121,7 @@ In a new session, try `$luxo Build a PostgreSQL help desk with account-owned tic
 
 ### Real-time Streams
 
-The notification stream uses an authenticated `User` model.
+For a local single-process example, set `LUXO_EVENT_BACKEND=memory` in `.env` before running `luxo gen`. Notifications use a `User` model with `@withAuth(stores: [id])` and an `Int` ID. Implement the native score stream in Go or omit that declaration.
 
 ```luxo
 type DanmakuSnapshot { roomId: Int text: String }
@@ -133,7 +135,7 @@ api watchDanmaku(roomId: Int): DanmakuSnapshot @stream(DanmakuSent) {
 }
 
 // Auth-filtered stream
-api watchNotifications: NotificationSnapshot @stream(NotificationCreated) @auth {
+api watchNotifications: NotificationSnapshot @stream(NotificationCreated) @auth(subject: User) {
   it.userId == my.id
 }
 // Go-controlled stream
@@ -144,9 +146,9 @@ api watchLiveScore(matchId: Int): ScoreEvent @stream @native
 
 <details><summary>Release tags and Swift revision</summary>
 
-Go tags are `v1.0.0-beta.2`, `cmd/luxo/v1.0.0-beta.2`, `pkg/lux/pg/v1.0.0-beta.2`, `pkg/lux/nats/v1.0.0-beta.2`, `pkg/lux/cache/redis/v1.0.0-beta.2`, and `pkg/lux/storage/s3/v1.0.0-beta.2`.
+The Beta.3 Go tags are `v1.0.0-beta.3`, `cmd/luxo/v1.0.0-beta.3`, `pkg/lux/pg/v1.0.0-beta.3`, `pkg/lux/nats/v1.0.0-beta.3`, `pkg/lux/cache/redis/v1.0.0-beta.3`, and `pkg/lux/storage/s3/v1.0.0-beta.3`.
 
-This checkout tests Swift interoperability at [`5c68b88e9ce9b91fbfabf55ea9212e5c3c37550a`](https://github.com/light-speak/luxo-swift/commit/5c68b88e9ce9b91fbfabf55ea9212e5c3c37550a). Use the Beta.2 SDK and server together for WebSocket draining and opt-in subscription recovery. The [new lock format](docs/reference.md#wire-compatibility) requires regenerating clients, gateways and services together.
+This checkout tests Swift interoperability at [`e0b82f7027df16ff7820bc48ba645ae7125476ee`](https://github.com/light-speak/luxo-swift/commit/e0b82f7027df16ff7820bc48ba645ae7125476ee). Use the matching SDK and server. For lock v3, LRPC v5 and existing data, follow the [Beta.3 upgrade guide](docs/releases/1.0.0-beta.3.md#upgrade-from-beta2).
 
 </details>
 

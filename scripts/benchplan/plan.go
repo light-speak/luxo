@@ -28,13 +28,22 @@ type benchShard struct {
 	Weight int          `json:"-"`
 }
 
-func workflowShardLimit(groups []benchGroup) int {
+func workflowShardLimit(groups []benchGroup, pr bool) int {
 	total := 0
 	for _, group := range groups {
 		total += group.Base + group.Head
 	}
-	target := (total + targetMeasurementsPerShard - 1) / targetMeasurementsPerShard
-	return min(maxShardCount, max(defaultShardCount, target))
+	shards := func(size int) int { return (total + size - 1) / size }
+	target := shards(targetMeasurementsPerShard)
+	if !pr {
+		return min(maxShardCount, max(defaultShardCount, target))
+	}
+	// Avoid paying for eight builds for a handful of measurements. For larger
+	// PRs, shorten the longest batch without unbounded extra compilation.
+	// Keep the time-budget floor for inventories that already need >16 jobs.
+	small := min(defaultShardCount, shards(32))
+	parallel := min(16, shards(320))
+	return min(maxShardCount, max(1, small, parallel, target))
 }
 
 func makePlan(groups []benchGroup, limit int) ([]benchShard, error) {
@@ -93,4 +102,63 @@ func lightestShard(shards []benchShard) int {
 		}
 	}
 	return index
+}
+
+// A package and profile need a fresh pair of binaries on every runner. Keep
+// the original common baseline seed on each runner, then try to reuse builds
+// without exceeding the original peak measurements or peak build count.
+func packPRBatches(original []benchShard) []benchShard {
+	next := make([]benchShard, len(original))
+	built := make([]map[benchmarkProfile]bool, len(original))
+	var rest []benchGroup
+	limit := 0
+	for i, shard := range original {
+		first := shard.Groups[0]
+		built[i] = map[benchmarkProfile]bool{profileFor(first.Package, first.Name): true}
+		next[i] = benchShard{ID: shard.ID, Groups: []benchGroup{first}, Weight: first.Base + first.Head}
+		rest = append(rest, shard.Groups[1:]...)
+		limit = max(limit, shard.Weight)
+	}
+	slices.SortFunc(rest, compareGroups)
+	for _, group := range rest {
+		weight := group.Base + group.Head
+		key := profileFor(group.Package, group.Name)
+		i := preferredShard(next, built, key, limit-weight)
+		if next[i].Weight+weight > limit {
+			return original
+		}
+		next[i].Groups = append(next[i].Groups, group)
+		next[i].Weight += weight
+		built[i][key] = true
+	}
+	before, peak := batchCounts(original)
+	if after, highest := batchCounts(next); after < before && highest <= peak {
+		return next
+	}
+	return original
+}
+
+func preferredShard(shards []benchShard, built []map[benchmarkProfile]bool, profile benchmarkProfile, maxWeight int) int {
+	best := -1
+	for i, shard := range shards {
+		if built[i][profile] && shard.Weight <= maxWeight && (best < 0 || shard.Weight < shards[best].Weight) {
+			best = i
+		}
+	}
+	if best >= 0 {
+		return best
+	}
+	return lightestShard(shards)
+}
+
+func batchCounts(shards []benchShard) (total, peak int) {
+	for _, shard := range shards {
+		seen := make(map[benchmarkProfile]struct{})
+		for _, group := range shard.Groups {
+			seen[profileFor(group.Package, group.Name)] = struct{}{}
+		}
+		total += len(seen)
+		peak = max(peak, len(seen))
+	}
+	return total, peak
 }

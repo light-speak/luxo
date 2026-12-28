@@ -26,8 +26,8 @@ replace github.com/light-speak/luxo/pkg/lux/pg => ../../luxo/pkg/lux/pg
 
 require (
 	connectrpc.com/connect v1.21.0
-	github.com/light-speak/luxo v1.0.0-beta.2
-	github.com/light-speak/luxo/pkg/lux/pg v1.0.0-beta.2
+	github.com/light-speak/luxo v1.0.0-beta.3
+	github.com/light-speak/luxo/pkg/lux/pg v1.0.0-beta.3
 	golang.org/x/net v0.65.0
 	google.golang.org/grpc v1.84.0
 	google.golang.org/protobuf v1.36.12

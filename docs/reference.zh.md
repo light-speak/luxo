@@ -2,7 +2,7 @@
 
 [项目首页](../README_CN.md) · [English](reference.md)
 
-本手册跟随 `main` 更新。如使用 [v1.0.0-beta.2](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.2)，请以[该版本的手册](https://github.com/light-speak/luxo/blob/v1.0.0-beta.2/docs/reference.zh.md)为准。
+本手册跟随 `main` 更新。参见 [Beta.3 升级说明](releases/1.0.0-beta.3.zh.md)和 [Beta.2 版本手册](https://github.com/light-speak/luxo/blob/v1.0.0-beta.2/docs/reference.zh.md)。
 
 ## 为什么叫 "Luxo"？
 
@@ -108,7 +108,7 @@ model Membership @unique(fields: [accountId, teamId]) {
 
 Luxo 在 `@beforeSave` 执行后、哈希或加密前校验业务值。例如钩子把 `10` 改成 `11`，`@range(0, 10)` 会拒绝这次写入。自动 CRUD、自定义 Luxo 写入、Go 类型化构建器、`save()` 和 `createMany()` 遵循同一规则。批量提交时只要有一行不合法，整批都不会发给数据库。创建时实际使用的默认值也会校验。更新省略的字段保持不变，可空字段显式传 `null` 时跳过标量检查。
 
-`@visible`、`@transform` 和 `@beforeSave` 可以调用同模块内定义的函数。这些表达式及其调用的函数在没有应用上下文的情况下运行。编译器会拒绝数据库查询、原生函数、事务、`await` 和事件发布。
+`@visible`、`@transform` 和 `@beforeSave` 可以调用同模块内定义的函数。这些表达式及其调用的函数在没有应用上下文的情况下运行。编译器会拒绝调用链中的数据库操作、`@native` 和 `@service` 调用、事务、`await` 和事件发布。
 
 非空列表的所选字段全部被 `@visible` 排除时，接口返回 `Forbidden`（HTTP 403）。
 
@@ -180,6 +180,10 @@ fn readLimit(raw: String?): Int {
 转换失败时，`convert.tryInt`、`convert.tryFloat` 返回 `null`，`convert.toInt`、`convert.toFloat` 传播错误。
 `math`、`convert`、`json.valid`、`json.rawMessage` 使用位置参数。
 
+读取字符串属性写 `text.length`，调用方法要带括号，例如 `text.trim()` 和 `text.lowercase()`。
+命名参数使用声明中的名称，例如 `text.split(sep: ",")`。
+字符串转换方法返回 `Result`，可用 `text.toInt()?` 或 `text.toFloat()?` 传播转换错误。
+
 ### 模式匹配 — `when`
 
 `when` 取代 if/else 多分支逻辑：
@@ -244,7 +248,7 @@ api releaseReady(projectId: Int, score: Int): Boolean {
 }
 ```
 
-命名参数在编译期按声明匹配，默认值必须是类型匹配的编译期常量；未知参数、重复参数、缺少必填参数和类型不匹配都会在语义分析阶段阻止生成。
+位置参数写在命名参数之前。命名参数在编译期按声明匹配，默认值必须是类型匹配的编译期常量；未知参数、重复参数、缺少必填参数和类型不匹配都会在语义分析阶段阻止生成。
 有返回值的 native 函数使用 `Result<T>` 和显式 `?`；无返回值的 native 函数降级为 Go `error`，失败会自动传播。
 把 `...values: T` 放在参数末尾，不设默认值。调用时每个参数的类型为 `T`，函数体内的 `values` 为 `[T]`。元素类型必须非空且不能是列表。普通函数与 `@native` 函数生成相同的 Go 可变参数签名。公开 API 和 `@service` 使用显式列表 `[T]`，整个列表对应一个参数编号。
 
@@ -384,39 +388,35 @@ api register(input: RegisterInput): AuthResult {
 api oauthLogin(provider: String, code: String): AuthResult @native
 ```
 
-### 模块 — `use`
+### 模块
 
-```luxo
-use http                             // 标准库导入
-use common.{ Base, Page }           // 展开导入
-```
+`origin/catalog.luxo` 定义 `catalog` 模块，`origin/catalog/` 内同一层的源码也属于该模块。共享声明放在 `common`，跨模块读取模型字段时用 `extend` 声明投影。
+
+编译器读取 `origin/` 下的源码和下一层模块目录里的源码。如果 `origin/` 里有常规文件 `go.mod`、`luxo.lock` 或 `luxo.cache.json`，那么 `origin/origin/` 属于另一个项目。没有这些标记时，它是名为 `origin` 的模块。编辑器的契约检查和 `luxo changes` 遵循同一规则，比较 Git 版本时分别读取各自修订中的标记。
+
+解析器识别 `use` 语法，模块解析和代码生成不据此导入声明或标准库。HTTP 调用由 Go `@native` 实现。
 
 ### 当前用户 — `my`
 
-为自动生成的 CRUD 处理器设置权限时，在模型上声明 `@auth`。单个操作需要独立
-权限时，为 API 提供显式实现，并在 API 上声明 `@auth`。无体 API 沿用模型 CRUD
-处理器时，编译器会拒绝 API 上的 `@auth`。具有独立查询处理器的名称推导 API
-可以声明自己的 `@auth`。
-
-同名声明可为已有的自动 CRUD 处理器添加 `@rateLimit` 等路由设置。声明的参数名、
-类型、可空性和返回类型须与处理器一致。创建接口须包含必填入参，并使用模型设定的
-默认值。完全自动生成的更新接口只要求主键，省略的字段保持原值。同名无体重声明中
-列出的更新参数均为必填，可空参数允许显式传 `null`。
+无体 API 沿用自动 CRUD 处理器时，可以添加 `@rateLimit` 等路由设置。参数名、
+类型、可空性和返回类型须与处理器一致。创建接口要包含必填参数。即使模型字段默认值
+为 `1d`，声明中的 `delay: Duration` 仍然必填。允许省略时，写出与模型等值的默认值
+`delay: Duration = 1d`。完全自动生成的更新接口只要求主键，省略的字段保持原值。
+重声明更新接口时，列出的字段均为必填，可空字段允许显式传 `null`。
 
 重声明自动列表时写上 `@paginate`。例如 `api listParcels(): [Parcel] @paginate`
-保留 `Parcel @crud` 声明的筛选和排序，加 `@rateLimit` 也一样。如果编译器能
-从名称推导出同一个列表，分页也可以由编译器补齐。
+保留 `Parcel @crud` 声明的筛选和排序，加 `@rateLimit` 也一样。如果能从名称推导出
+同一个列表，编译器也可以补齐分页。
 
-独立推导的查询如果自带 `@scope`、`@auth` 或 `@cache`，会使用自己的处理器，
-不继承自动列表的筛选和排序。只能使用自动 CRUD 处理器的声明不能加 `@cache`。
-需要定制签名、更新默认值或过滤条件时，请提供显式实现。名称推导
-处理器和它的 `@scope` 查询接口所属服务拥有的模型。通过 `extend` 投影其他服务
-的模型后，可编写显式处理器，用获授权的 `Model.load(id)` 读取。其他查询或写入
-应调用模型所属服务开放的 API 或 `@service` 函数。
+自动 CRUD 的共用权限在模型上声明。只能使用自动 CRUD 处理器的声明不能添加
+`@auth`、`@scope` 或 `@cache`。名称推导的查询如果自带这些指令，会使用独立的处理器，
+不继承自动列表的筛选和排序。推导处理器默认沿用模型权限。API 上的 `@auth` 会替代模型权限，
+包括模型的 `own:` 行过滤。如需同时保留归属限制，在查询中显式添加归属条件。
+需要定制签名、更新默认值、过滤条件或权限时，显式实现 API。
 
 ```luxo
 api createPost(title: String): Post @auth {
-  val post = Post.create(title: title, userId: my.id)
+  val post = Post.create(title: title, authorId: my.id)
   post
 }
 ```
@@ -491,11 +491,10 @@ JSON 文档 `null` 都是具体值。列表字段上的 SQL 条件比较会在�
 
 ### 字段选择 — 贯穿全链路
 
-```
-getUser(1) {
-  name email
-  posts { title comments { content user { name } } }
-}
+用本页开头的 `User @crud` 生成 `getUser`。一次调用即可读取用户名、邮箱和每篇关联帖子的标题。
+
+```ts
+const user = await client.getUser({ id: 1n, $select: 'name,email,posts{title}' })
 ```
 
 自定义查询直接写 `.first()`、`.all()` 或 `find` 系列方法。编译器根据客户端请求、
@@ -534,33 +533,40 @@ api readArticle(id: Int): Article? {
 把模型传给 `@native` 可能需要读取全部存储列。编译器看不到原生实现，编辑器会给出警告。
 如果函数只需要标题，把参数改成 `String`，调用时传 `article.title` 即可。
 
-`listArticles` 的列表和总数都受 `@scope(published)` 限制。作用域直接写名称。
-动态条件写在接口体的 `.where(...)` 中。`limit` 和 `offset` 各由一处设置，
-自动分页已经提供这两项，与作用域中的设置冲突时会报错。
+`listArticles` 的列表和总数都受 `@scope(published)` 限制。
 
-按名称推导的接口从名称中读取条件。例如 `api deleteArticleById` 接收 ID，
-返回 `Int` 类型的删除行数。没找到记录时返回 `NotFound`。手写
-`api deleteArticle` 不会自动按 ID 过滤。请写明 `By` 条件，使用带过滤或
-正数上限的作用域，或显式编写函数体。只排序、只设偏移量或只写 `where(true)`
-都无法限制删除范围。编译器能判定恒真的条件（例如 `!(id in [])` 或
-`!(1 is String)`）也无法限制删除范围。动态条件仍有可能匹配所有行。`@crud` 生成的
-`deleteArticle` 仍按主键删除。
+#### 名称推导查询
 
-同一模型的作用域名称不能重复，同一推导接口只能引用每个作用域一次。
-两条 `By` 条件推导出同名参数时，按条件顺序显式指定不同的参数名。
-分页列表保留 `page` 和 `pageSize` 两个参数名。
+按名称推导的接口将查询参数绑定到名称中的 `By` 条件。显式声明参数时，按条件顺序
+提供所有参数，类型须与推导结果一致。`Between` 接收两个值，`In` 接收一个列表，
+`True` 和 `IsNull` 不接收参数。推导出同名参数时，显式声明不同的参数名。
+分页列表保留 `page` 和 `pageSize`。`OrderBy` 只用于列表查询。`Top` 和
+`First` 后须使用正数，例如 `listTop5Articles` 最多返回五条，不分页。
+`IgnoreCase` 忽略大小写，按字面匹配 `%` 和 `_`。模式匹配用 `Like` 或 `NotLike`。
 
-`IgnoreCase` 忽略大小写，按字面匹配 `%` 和 `_`。需要模式匹配时用 `Like`
-或 `NotLike`。名称中的 `OrderBy` 只用于列表。`Top` 后的数字必须大于零。
-`listTop5Articles` 最多返回五条，不能再加 `@paginate`。
+名称推导的删除接口须有 `By` 条件，或使用带过滤或正数上限的作用域。单靠排序、
+偏移量或编译器能判定恒真的条件（如 `!(id in [])`、`!(1 is String)`）无法限制
+删除范围。动态条件仍有可能匹配所有行。确实需要无范围删除时，显式编写函数体。
+`api deleteArticleById` 按 `id` 列过滤，返回 `Int` 类型的删除行数，无匹配时
+返回 `NotFound`。由 `@crud` 直接生成的 `deleteArticle` 按主键删除。
 
-`@scope` 只作用于一个模型。接口返回模型或模型列表时，作用域属于该模型。
-其他返回类型要求能从直接查询中确定唯一模型。另一个模型即使声明了同名作用域，
-也只使用查询本身的条件。作用域不会传入辅助函数，也不限制
-`create` 和 `createMany` 插入的数据。读取作用域目标模型时用 `find`。
-共享加载器无法附加过滤条件，因此编译器会拒绝对目标模型调用 `load`。
-要更新作用域内的一行，写 `Article.where(id: id).update(title: title)`。
-在这个接口内，对作用域目标模型的实例直接调用 `update`、`delete`、`save` 会报错。
+名称推导接口查询所属服务拥有的模型。读取通过 `extend` 投影的其他服务模型时，
+编写显式处理器，在校验权限后调用 `Model.load(id)`。其他查询或写入应调用模型
+所属服务开放的 API 或 `@service` 函数。
+
+#### 查询作用域
+
+`@scope` 过滤同一模型的直接查询。指令中填写作用域名称，带参数的过滤写在
+`.where(...)` 中。同一模型上的作用域名称须唯一，每个推导接口只能引用同一作用域
+一次。显式实现须声明返回类型。返回模型或模型列表时须直接查询该模型，返回其他
+类型时须能从直接查询中确定唯一模型。其他模型和辅助函数内的查询使用各自的过滤条件。
+读取目标模型时使用带过滤的查询，写入可用 `Article.where(id: id).update(title: title)`。
+编译器会拒绝对目标模型调用 `load` 或实例的 `update`、`delete`、`save`。
+作用域过滤查询，插入时自行校验。
+
+`limit` 和 `offset` 各由一处设置。分页提供两项，推导的 `get` 和定长列表
+提供上限。推导的 `count` 和 `exists` 使用所有匹配行，拒绝作用域设置上限或偏移量。
+作用域和直接查询的窗口冲突时，编译器会报错。
 
 在 `.where(id == id)` 里，左边的 `id` 是模型字段，右边的 `id` 取自调用处。
 这种写法把 `it` 留给当前行。如果参数也叫 `it`，请给当前行起名，
@@ -568,6 +574,8 @@ api readArticle(id: Int): Article? {
 
 条件更新写 `.where(...).update(字段: 值)`，只给可写字段赋值，每个字段只写一次。
 批量删除用 `.deleteMany(where: ...)`，直接对模型声明调用 `.delete()` 会报错。
+
+#### 客户端字段选择
 
 所有返回结构化数据的公开 API 都必须携带非空 `$select`；缺少字段选择是协议错误，不会
 隐式退化为全字段查询。Vite 分析器会为生成客户端的普通请求和流式订阅回调在编译期
@@ -600,8 +608,10 @@ api readArticle(id: Int): Article? {
 
 准备一个正在运行的 PostgreSQL 实例。
 
+Beta.3 的模块标签可用时，按以下命令安装。未打标签时，[从源码构建 CLI](../.agents/skills/luxo/references/quick-start.md#find-a-matching-cli) 并跳过 `go install`，在新建的 `my-app` 内[绑定本地核心与 PostgreSQL 模块](../.agents/skills/luxo/references/quick-start.md#run-a-new-application) 后再执行 `go mod tidy`。
+
 ```bash
-go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.2
+go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.3
 
 luxo init my-app
 cd my-app
@@ -619,12 +629,12 @@ go mod tidy
 luxo run
 ```
 
-`luxo migrate diff initial` 根据当前 Schema 生成初始迁移。启动应用前检查迁移 SQL。
+`luxo migrate diff initial` 根据 `origin/` 生成初始迁移。启动应用前检查迁移 SQL。
 `go mod tidy` 解析生成代码的依赖，并在首次构建前写入校验和。
 
 CLI 和各适配器是独立的 Go 模块，请与核心使用同一版本。
 在 `luxo gen` 前选好后端，切换后须重新生成和构建。
-例如使用 NATS 时，添加 `github.com/light-speak/luxo/pkg/lux/nats@v1.0.0-beta.2` 并设置
+例如使用 NATS 时，添加 `github.com/light-speak/luxo/pkg/lux/nats@v1.0.0-beta.3` 并设置
 `LUXO_EVENT_BACKEND=nats`；运行时地址不决定选用哪个适配器。
 
 ### 多副本共享限流
@@ -706,16 +716,37 @@ luxo migrate encrypt
 
 ### PostgreSQL 迁移
 
+`luxo migrate diff [name]` 对照 `origin/` 和本地 `migrations/.state.json` 中上次生成的结构。
+有结构变更时，命令写入编号 SQL 文件并更新快照，请一并保留。
+用 `luxo migrate up --dry-run` 预览目标数据库待执行的 SQL。命令读取迁移记录，
+不会创建历史表或执行迁移 SQL。
+
 迁移后运行 `luxo migrate verify`。命令读取当前 `origin`，检查迁移记录，
 核对实际表、列类型和可空性、主键、唯一约束及声明的索引。
 对象缺失、无效或定义不符会报错，校验不会修改数据库。
 允许 DBA 额外建立索引。普通联合 `@index` 允许重复组合。
 
-PostgreSQL 迁移中，`CREATE INDEX CONCURRENTLY` 等受支持的事务外语句须放在独立的编号 SQL 文件中。例如先在 `002_add_column.sql` 添加列，再在 `003_create_index.sql` 创建索引。每个 `UP` 或 `DOWN` 段可以包含多条普通事务 SQL，或单条事务外语句。Luxo 在执行任何迁移或回滚前检查本次涉及的段。回滚还会核对所选文件已记录的校验和。`luxo migrate up --dry-run` 只读预览待执行计划，不会创建历史表或执行迁移 SQL。
+PostgreSQL 迁移中，`CREATE INDEX CONCURRENTLY` 等受支持的事务外语句须放在独立的编号 SQL 文件中。例如先在 `002_add_column.sql` 添加列，再在 `003_create_index.sql` 创建索引。每个 `UP` 或 `DOWN` 段可以包含多条普通事务 SQL，或单条事务外语句。Luxo 在执行任何迁移或回滚前检查本次涉及的段。回滚还会核对所选文件已记录的校验和。
 
 新建表时，`id: Int @id @auto` 生成 64 位自增列，`@smallint` 对应 16 位。显式写了 `@serial` 就声明了主键，即使同时写了 `@auto` 也沿用原有的 32 位序列。例如，声明 `jobKey: Int @serial` 后，生成的 CRUD 接口用参数 `id` 匹配 `job_key` 列。每个模型只能声明一个主键。
 
 主键本身已经保证唯一。在主键列上增删 `@unique` 不产生迁移。如果之前生成的待执行迁移含有针对主键列的 `DROP CONSTRAINT`，执行前先核对它是否会删掉主键。
+
+#### 给既有列补主键
+
+Beta.2 可以按名为 `id` 的普通字段做位置查询。若表中尚无主键，直接补 `@id` 后运行 `luxo migrate diff` 会被拒绝。可以保留无主键模型，改用具名条件查询。若确实要加主键，先在恢复副本中单独演练这次变更。
+
+下面假定 `Task.id` 对应 `tasks.id`，是非空的普通 `Int` 列，无自增、唯一约束或现有主键。核对实际表名和列定义。停止写入，确认 `SELECT id FROM tasks GROUP BY id HAVING id IS NULL OR count(*) > 1` 不返回任何行。若有冲突，先按业务规则处理。将字段声明改成 `id: Int @id` 并重新生成。在 `migrations/` 新增一个编号排在最后的 SQL 文件，保留已执行的文件。
+
+```sql
+-- ====== UP ======
+ALTER TABLE "tasks" ADD CONSTRAINT "task_explicit_primary_key" PRIMARY KEY ("id");
+-- ====== MANUAL DOWN ======
+```
+
+先运行 `luxo migrate up --dry-run` 核对预览，再执行 `luxo migrate up` 和 `luxo migrate verify`。确认主键已生效且原数据保留后，在 `migrations/.state.json` 中只把 `models.Task.columns.id.pk` 设为 `true`。再次运行 `luxo migrate diff`，应无变更。将 SQL、快照和模型一起提交。切换自增或更改已有主键需要另行设计迁移。
+
+#### 自增列
 
 自增整数字段必须非空，不能设置默认值或 `@beforeSave`。调用 `create` 时省略该字段，由 PostgreSQL 赋值。导入时需要指定 ID，可直接用 SQL 写入，随后核对序列。
 
@@ -852,13 +883,13 @@ Luxo 的追踪是请求级、跨网关、服务、DataLoader 与数据库的执�
 
 将 `luxo.lock` 随源码提交。v3 记录实际注册的方法、所属服务、调用方式、字段和参数编号、类型，以及缺少输入时的处理方式。删除的编号保留，两个分支仍可能各自分配同一新编号。
 
-每个方法必须恰好生成一次处理器注册。若 `luxo gen` 提示 `api total(price: Int): Int` 的注册次数为 0，请补上函数体或用 `@native` 实现。只有支持自动推导的操作才能同时省略两者。
+每个方法必须恰好生成一次处理器注册。声明与自动生成的 CRUD 处理器匹配，或能按名称推导查询时，可以同时省略函数体和 `@native`。其他方法（例如 `api total(price: Int): Int`）需要提供函数体或用 `@native` 实现。
 
 若锁丢失，`luxo gen` 发现将覆盖已有 Schema 或生成的 Go 文件时会停止。先从版本库恢复原锁。若锁和产物都不在，单靠源码无法区分新项目与丢失历史的项目。
 
 CI 用 `luxo gen --check --base-lock path/to/target.lock` 对照目标分支受保护的 v3 锁，检查编号、契约和当前产物。检查不写文件、不连接数据库。显式传入空路径会报错。若编号冲突，先合并声明，再以目标分支的锁重新生成。只有明确接受契约变化且所有消费端同步重建时，才使用 `--allow-breaking`。它不能绕过基线编号冲突或覆盖旧格式锁。
 
-从旧预发布版切换时，保留原目录和旧锁，在独立目录用同一份业务源码生成新的 v3 项目。服务、网关和 SDK 客户端一起重建，避免混用版本。协议编号变化不需要重建数据库。
+旧版项目保留原工作目录、锁和数据库。在独立目录用同一份源码生成新 v3 项目，配套重建服务、网关和 SDK 客户端。参见 [Beta.2 升级步骤](releases/1.0.0-beta.3.zh.md#从-beta2-升级)。
 
 ### Studio 注册传输安全
 
@@ -872,7 +903,7 @@ CI 用 `luxo gen --check --base-lock path/to/target.lock` 对照目标分支受�
 
 ### 发布与稳定性规范
 
-Swift 互通测试固定检出提交 `5c68b88e9ce9b91fbfabf55ea9212e5c3c37550a`，并验证 Swift 与核心的 `VERSION` 一致。该兼容性门禁覆盖 JSON 和 Binary 下的直连、网关调用、WebSocket 令牌续期和枚举滚动升级。发行验收还需完成远端检出及完整发行门禁。每次升级候选版本时记录受测提交和兼容矩阵。
+Swift 互通测试固定检出提交 `e0b82f7027df16ff7820bc48ba645ae7125476ee`，并验证 Swift 与核心的 `VERSION` 一致。该兼容性门禁覆盖 JSON 和 Binary 下的直连、网关调用、WebSocket 令牌续期和枚举滚动升级。发行验收还需完成远端检出及完整发行门禁。每次升级候选版本时记录受测提交和兼容矩阵。
 
 只改 React 源码时，[Tests 工作流](../.github/workflows/test.yml)只判断改动范围并运行 React 任务，涵盖客户端依赖构建、单测、打包和类型检查。改动 TypeScript 客户端或 Vite 插件源码会检查全部三个 TypeScript 包。单独改 Dart 或 Kotlin 源码时运行对应套件。涉及共享代码或无法核实差异时保留完整自动检查。合并后，主线只有在核对通过 PR 成功记录、受测文件树、基线和分支提交后才会复用结果。证据不足时按正常流程选择测试。
 
@@ -893,11 +924,11 @@ bash scripts/verify-swift-native.sh local "$(git rev-parse HEAD)" ../luxo-swift
 | 正式版 | `v1.0.0` | 发布验证完成的公开契约。 |
 | 后续维护 | `v1.0.1` / `v1.1.0` / `v2.0.0` | 兼容修复 / 兼容新增 / 不兼容的公开契约变更。 |
 
-Beta 是预发布版，不代表生产稳定性承诺。从 beta.1 起默认保持兼容；确实无法避免的 beta 契约破坏必须经过明确评审，提供迁移说明，同步 SDK 和兼容测试，不能仅凭递增 beta 序号视为安全升级。已经发布的 tag 和产物不可覆盖。
+在 `v1.0.0` 前，预发布版可以调整契约。影响既有项目时，记录受影响的声明和数据，保留可恢复副本，并按同一版本验证编译器、运行时、SDK 和示例。已经发布的标签和产物不可覆盖。
 
 公开契约覆盖 DSL 语义、支持的 CLI/配置、生成代码与 native Go 接口、SDK 行为、显式字段选择、Schema/lock ID 和 wire 类型、JSON/Binary 与 RPC/stream 帧、错误、Studio 注册和遥测。内部实现及追踪耗时数值不属于稳定 API。产品版本、wire envelope 版本和 `luxo.lock` 版本相互独立；产品升级不应修改未变化的编码版本，也不允许复用已删除 ID。
 
-每次发布必须记录核心提交和验证过的 TypeScript、Dart、Kotlin、Swift SDK 版本/提交。门禁包括编译器与运行时测试、race 检查、lint 和可达路径覆盖率审查、相对上一基线的 benchmark 对比、跨 SDK 协议 fixtures、干净外部消费项目构建。保留基线 fixtures 和已生成的消费者；只把客户端重新生成后连接新服务端，不算向后兼容验证。首个正式版发布前，还必须让 Studio 脱离开发者 Go workspace 和未固定的同级源码，独立验证候选版。
+每次发布必须记录核心提交和验证过的 TypeScript、Dart、Kotlin、Swift SDK 版本/提交。门禁包括编译器与运行时测试、race 检查、lint 和可达路径覆盖率审查、相对上一基线的 benchmark 对比、跨 SDK 协议 fixtures、干净外部消费项目构建。保留基线用例和已生成的客户端用于对照。预发布版验证同版互通，承诺兼容的版本还需验证独立升级的客户端和服务端。首个正式版发布前，还必须让 Studio 脱离开发者 Go workspace 和未固定的同级源码，独立验证候选版。
 
 SDK 便利能力可以后续补充，但协议正确性不能延后：`Int`、`Duration` 必须保留完整有符号 64 位范围，拒绝溢出或截断的二进制值，并验证 JSON/Binary、nullable、数组、列式和流式行为一致。使用共用的精确线格式 fixtures，不能只测同一个 SDK 的编码解码往返。Dart VM 与 JavaScript 目标分别验收，原生测试通过不能证明 Web 精度正确；SDK 尚未固定版本也不能成为推迟这些发布阻断项的理由。
 
@@ -905,14 +936,14 @@ SDK 便利能力可以后续补充，但协议正确性不能延后：`Int`、`D
 
 六个 Go 模块的标签必须指向同一提交。
 
-| 模块目录 | Beta.2 的 Go 标签 |
+| 模块目录 | Beta.3 的 Go 标签 |
 | --- | --- |
-| 仓库根目录 | `v1.0.0-beta.2` |
-| `cmd/luxo` | `cmd/luxo/v1.0.0-beta.2` |
-| `pkg/lux/pg` | `pkg/lux/pg/v1.0.0-beta.2` |
-| `pkg/lux/cache/redis` | `pkg/lux/cache/redis/v1.0.0-beta.2` |
-| `pkg/lux/nats` | `pkg/lux/nats/v1.0.0-beta.2` |
-| `pkg/lux/storage/s3` | `pkg/lux/storage/s3/v1.0.0-beta.2` |
+| 仓库根目录 | `v1.0.0-beta.3` |
+| `cmd/luxo` | `cmd/luxo/v1.0.0-beta.3` |
+| `pkg/lux/pg` | `pkg/lux/pg/v1.0.0-beta.3` |
+| `pkg/lux/cache/redis` | `pkg/lux/cache/redis/v1.0.0-beta.3` |
+| `pkg/lux/nats` | `pkg/lux/nats/v1.0.0-beta.3` |
+| `pkg/lux/storage/s3` | `pkg/lux/storage/s3/v1.0.0-beta.3` |
 
 每次发布前须通过门禁并取得维护者授权。发布后在独立项目中设置 `GOWORK=off`，移除本地 `replace`，验证真实版本能解析。应用只需所选适配器。所有 Luxo 模块依赖，包括 CLI 的 PostgreSQL 适配器，都要固定到对应发行版本。
 
@@ -923,7 +954,11 @@ S3适配器未配置端点时默认使用HTTPS。显式HTTPS或`UseSSL=true`同�
 
 Studio 发布时必须将核心 Go module、CLI、前端 SDK 和 CI checkout 固定到记录的版本/提交，不跟随浮动 `main` 或 `latest`；本地源码替换仅用于开发。Studio 保留独立版本；后续 SDK 是否独立发版仍须维护兼容矩阵，不凭版本数字猜兼容。当前已实现数据库后端为 PostgreSQL，未来数据库后端和 Studio 新功能不纳入本次冻结。
 
-#### Beta 前的内部 RPC 升级（验收中）
+<a id="beta-前的内部-rpc-升级验收中"></a>
+
+#### 内部 LRPC v5
+
+部署 LRPC v5 时参见 [Beta.3 升级步骤](releases/1.0.0-beta.3.zh.md#从-beta2-升级)。
 
 生成的网关为每个目标服务共用一个 LRPC 连接池。默认共 32 条连接，原生流最多占 24 条。流配额或连接池已满时，新流立即收到 `LRPCPoolBusy`（503）。普通 RPC 可以使用池内任意可用连接。
 
@@ -938,7 +973,7 @@ Studio 发布时必须将核心 Go module、CLI、前端 SDK 和 CI checkout 固
 不能执行内部项。完整部署联测和性能尚在验收中，
 不代表已冻结，也不替代RPC对等方认证。
 
-尚未发布的内部协议不保留旧网关兼容或自动降级。网关和服务按同一已验证核心提交重新生成、构建、配套部署；公开 SDK 的 HTTP/WebSocket JSON/Binary 格式不因此改变。
+LRPC v5 要求网关和服务配套。按同一已验证核心提交重新生成、构建和部署，再用新版项目的 Schema 重新生成公开 HTTP 和 WebSocket 客户端。
 
 LRPC v5 在每条新 TCP 连接上用一次往返核对协议版本和调用方依赖的方法。每个方法给客户端握手包增加 36 字节。接收端按已注册的路由核对编号和编译器生成的签名，方法错配时在处理业务前拒绝连接，返回 `rpc.ErrContractMismatch`。复用连接不再发送握手数据。对端身份仍需单独认证。
 
@@ -1059,9 +1094,19 @@ Go 生成器与生成项目一起升级：数据库查询入口采用 `DB.QueryR
 | `./scripts/check --base "$(git merge-base origin/main HEAD)"` | 检查整个分支，包含已提交的改动 |
 | `./scripts/check --all` | 完整检查 Go 并验证受影响的 SDK |
 
-只改 Go 测试时选本包。改生产代码会追踪反向依赖、测试导入以及已知的生成代码使用方。无法确定范围时扩大到完整 Go 检查。本地 SDK 测试使用已有工具链，其他平台、性能和正式包消费仍由 CI 与发行验收覆盖。
+只改 Go 测试时选本包。改生产代码会追踪反向依赖、测试导入以及已知的生成代码使用方。无法确定范围时扩大到完整 Go 检查。检查器保留构建标签和并行设置，忽略继承的 Go 用例过滤和源码替换参数。
 
-符合条件的 Go PR 使用 `go-interop`，保留 Go 和 TypeScript 检查，让生成的 Dart 和 Kotlin 客户端调用真实服务。两个 Dart 版本都验证 VM、JavaScript 和 Wasm，Kotlin 验证两版枚举的直连和网关请求。HTTP、WebSocket、共享编解码、RPC、依赖、夹具、工作流或发行版本变化时扩大范围。合并时先核对源码树、父提交和实际通过的 SDK 步骤，再复用结果。只有同一 PR 的新提交可以取消其旧检查。每次主线推送独立完成必要的补测。
+Go 遍历包时会跳过嵌套的 `go.mod`。新增模块时要登记本地和 CI 检查，运行 `./scripts/check --module-layout` 核对暂存区的模块清单。改动 CLI 或 Go 适配器时，默认检查和提交钩子还会用依赖文件的临时副本，在 `go.work` 之外解析该模块的依赖，发现漏写的声明，不改原文件。
+
+改动横评的 Go 代码或回显样例时，只在临时工作区检查受影响的模块，不启动性能横评。改动 `tests/kotlin-consumer/` 时，通过临时回环端口提供仓库中的 Schema，用离线 Gradle 生成并编译这个消费者。
+
+精确指定 `^TestTransactionResultTypes$` 这样的名称时，只在受影响且当前生效的测试文件含该名称的包里执行 vet 和测试。更宽的匹配模式保留全部受影响包。至少有一个实际用例通过，且所属测试组没有跳过，才算通过。提交前用不带参数的命令检查整批改动。
+
+直接修改 SDK 会运行对应的本地检查。Go 改动间接影响客户端互通或编辑器时，计划会列出提示。加 `--all` 可用本机已有工具链一起验证。其他平台、性能和正式包消费仍由 CI 与发行验收覆盖。
+
+符合条件的 Go PR 使用 `go-interop`，保留 Go 和 TypeScript 检查，让生成的 Dart 和 Kotlin 客户端调用真实服务。两个 Dart 版本都验证 VM、JavaScript 和 Wasm，Kotlin 验证两版枚举的直连和网关请求。HTTP、WebSocket、共享编解码、RPC、依赖、夹具、工作流或发行版本变化时扩大范围。
+
+合并时核对被测源码树、两个父提交和实际通过的 SDK 步骤。只修改 SDK 时可直接复用对应测试结果。涉及 Go 的变更仍需匹配的覆盖文件。证据不足时重新执行检查。只有同一 PR 的新提交可以取消其旧检查。
 
 可选的[提交钩子](../scripts/pre-commit)运行 `./scripts/check --staged --static`，只查暂存区，不改写依赖文件。已有钩子请先核对再替换。钩子、`bash scripts/lint.sh` 和 CI 共用 [check-go.sh](../scripts/check-go.sh)。格式错误、工具缺失、解析失败和复杂度超过 25 都会阻断。升级 Go 后执行 `go install github.com/fzipp/gocyclo/cmd/gocyclo@v0.6.0` 重编检查器，用 `go version -m "$(command -v gocyclo)"` 查看构建工具链。
 

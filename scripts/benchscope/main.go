@@ -11,16 +11,17 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-
-	"github.com/light-speak/luxo/internal/benchlayout"
 )
 
-type dependencyLister func(root, packagePath string) ([]string, error)
+type dependencyLister func(root string, packagePaths []string) (map[string][]string, error)
 
 type listedPackage struct {
 	ImportPath   string
 	ForTest      string
 	Dir          string
+	DepOnly      bool
+	Deps         []string
+	Match        []string
 	GoFiles      []string
 	CgoFiles     []string
 	CFiles       []string
@@ -35,8 +36,10 @@ type listedPackage struct {
 	EmbedFiles   []string
 }
 
+var exitScope = os.Exit
+
 func main() {
-	os.Exit(scopeCommand(os.Args[1:], os.Stdout, os.Stderr, listProductionInputs))
+	exitScope(scopeCommand(os.Args[1:], os.Stdout, os.Stderr, listBenchmarkInputs))
 }
 
 func scopeCommand(args []string, output, errorOutput io.Writer, lister dependencyLister) int {
@@ -76,46 +79,30 @@ func selectAffectedPackages(baseRoot, headRoot string, changed, benchmarks []str
 	if moduleDependenciesChanged(baseRoot, headRoot, changed) {
 		return benchmarks, nil
 	}
+	if len(benchmarks) == 0 {
+		return nil, nil
+	}
+	baseInputs, err := lister(baseRoot, benchmarks)
+	if err != nil {
+		return nil, fmt.Errorf("base revision: %w", err)
+	}
+	headInputs, err := lister(headRoot, benchmarks)
+	if err != nil {
+		return nil, fmt.Errorf("head revision: %w", err)
+	}
 	changedSet := stringSet(changed)
 	var affected []string
 	for _, packagePath := range benchmarks {
-		inputs, err := productionInputsForRevisions(baseRoot, headRoot, packagePath, lister)
-		if err != nil {
-			return nil, fmt.Errorf("list production inputs for %s: %w", packagePath, err)
-		}
-		if setsIntersect(changedSet, stringSet(inputs)) {
+		if setsIntersect(changedSet, stringSet(baseInputs[packagePath])) ||
+			setsIntersect(changedSet, stringSet(headInputs[packagePath])) {
 			affected = append(affected, packagePath)
 		}
 	}
 	return affected, nil
 }
 
-func productionInputsForRevisions(baseRoot, headRoot, packagePath string, lister dependencyLister) ([]string, error) {
-	baseInputs, err := lister(baseRoot, packagePath)
-	if err != nil {
-		return nil, fmt.Errorf("base revision: %w", err)
-	}
-	headInputs, err := lister(headRoot, packagePath)
-	if err != nil {
-		return nil, fmt.Errorf("head revision: %w", err)
-	}
-	return uniqueSorted(append(baseInputs, headInputs...)), nil
-}
-
 func listProductionInputs(root, packagePath string) ([]string, error) {
-	absoluteRoot, err := filepath.Abs(root)
-	if err != nil {
-		return nil, err
-	}
-	packages, err := benchlayout.Packages(absoluteRoot, packagePath)
-	if err != nil {
-		return nil, err
-	}
-	args := []string{"list", "-deps", "-test", "-json"}
-	for _, path := range packages {
-		args = append(args, "./"+path)
-	}
-	command, err := workspaceGoCommand(absoluteRoot, args...)
+	command, _, err := benchmarkListCommand(root, "-json", []string{packagePath})
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +110,7 @@ func listProductionInputs(root, packagePath string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return parseProductionInputs(absoluteRoot, bytes.NewReader(result))
+	return parseProductionInputs(command.Dir, bytes.NewReader(result))
 }
 
 func parseProductionInputs(root string, input io.Reader) ([]string, error) {

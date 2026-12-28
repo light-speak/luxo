@@ -11,6 +11,31 @@ import (
 	"testing"
 )
 
+func TestMainSelectsAffectedPackagesAndPropagatesStatus(t *testing.T) {
+	dir := scopeTestDirectory(t)
+	files, inventory := filepath.Join(dir, "files"), filepath.Join(dir, "packages")
+	writeScopeFile(t, files, "scripts/benchscope/main.go\n")
+	writeScopeFile(t, inventory, "scripts/benchscope\npkg/token\n")
+	output, err := os.Create(filepath.Join(dir, "output"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer output.Close()
+	args, stdout, stderr, exit := os.Args, os.Stdout, os.Stderr, exitScope
+	defer func() { os.Args, os.Stdout, os.Stderr, exitScope = args, stdout, stderr, exit }()
+	os.Stdout, os.Stderr = output, output
+	var statuses []int
+	exitScope = func(status int) { statuses = append(statuses, status) }
+	os.Args = []string{"benchscope", "../..", "../..", files, inventory}
+	main()
+	os.Args = os.Args[:1]
+	main()
+	got, err := os.ReadFile(output.Name())
+	if err != nil || !reflect.DeepEqual(statuses, []int{0, 1}) || !strings.HasPrefix(string(got), "scripts/benchscope\nusage: benchscope ") {
+		t.Fatalf("statuses=%v output=%q error=%v", statuses, got, err)
+	}
+}
+
 func TestSelectAffectedPackages(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -100,9 +125,9 @@ func TestSelectAffectedPackagesRejectsDependencyListingFailure(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			lister := func(root, _ string) ([]string, error) {
+			lister := func(root string, packages []string) (map[string][]string, error) {
 				if root == test.failRoot {
-					return nil, errors.New("list failure")
+					return nil, errors.New(packages[0] + ": list failure")
 				}
 				return nil, nil
 			}
@@ -111,6 +136,17 @@ func TestSelectAffectedPackagesRejectsDependencyListingFailure(t *testing.T) {
 				t.Fatalf("error = %v", err)
 			}
 		})
+	}
+}
+
+func TestSelectAffectedPackagesSkipsEmptyInventory(t *testing.T) {
+	lister := func(string, []string) (map[string][]string, error) {
+		t.Fatal("dependency lister called for empty inventory")
+		return nil, nil
+	}
+	got, err := selectAffectedPackages("base", "head", []string{"pkg/file.go"}, nil, lister)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("affected packages = %v, error = %v", got, err)
 	}
 }
 
@@ -174,6 +210,10 @@ func TestListProductionInputsRejectsRemovedWorkingDirectory(t *testing.T) {
 	inputs, err := listProductionInputs(".", "pkg/parser")
 	if !errors.Is(err, os.ErrNotExist) || inputs != nil {
 		t.Fatalf("removed working directory: inputs=%v error=%v", inputs, err)
+	}
+	batch, err := listBatchInputs(".", []string{"pkg/parser", "pkg/lexer"})
+	if !errors.Is(err, os.ErrNotExist) || batch != nil {
+		t.Fatalf("removed working directory: batched inputs=%v error=%v", batch, err)
 	}
 	if output := moduleGoOutput(".", []string{"mod", "graph"}); output != nil {
 		t.Fatalf("missing absolute module directory returned graph: %v", output)
@@ -276,14 +316,14 @@ func TestReadLinesReportsScannerFailure(t *testing.T) {
 }
 
 func fakeDependencyLister(base, head map[string][]string, listError error) dependencyLister {
-	return func(root, packagePath string) ([]string, error) {
+	return func(root string, _ []string) (map[string][]string, error) {
 		if listError != nil {
 			return nil, listError
 		}
 		if root == "head" && head != nil {
-			return head[packagePath], nil
+			return head, nil
 		}
-		return base[packagePath], nil
+		return base, nil
 	}
 }
 
@@ -428,19 +468,23 @@ replace example.com/leaf => ./leaf
 				changed = append(changed, test.extra)
 			}
 			calls := 0
-			lister := func(root, packagePath string) ([]string, error) {
+			lister := func(root string, packages []string) (map[string][]string, error) {
 				calls++
-				if packagePath == "pkg/parser" {
-					if root == base {
-						return []string{"pkg/shared/old.go"}, nil
-					}
-					return []string{"pkg/shared/new.go"}, nil
+				if !reflect.DeepEqual(packages, benchmarks) {
+					t.Fatalf("queried %v, want %v", packages, benchmarks)
 				}
-				return []string{"pkg/lux/codec/codec.go"}, nil
+				file := "pkg/shared/new.go"
+				if root == base {
+					file = "pkg/shared/old.go"
+				}
+				return map[string][]string{
+					"pkg/parser":    {file},
+					"pkg/lux/codec": {"pkg/lux/codec/codec.go"},
+				}, nil
 			}
 			want, wantCalls := benchmarks, 0
 			if test.narrow {
-				want, wantCalls = []string{"pkg/parser"}, len(benchmarks)*2
+				want, wantCalls = []string{"pkg/parser"}, 2
 			}
 			got, err := selectAffectedPackages(base, head, changed, benchmarks, lister)
 			if err != nil || !reflect.DeepEqual(got, want) || calls != wantCalls {

@@ -23,7 +23,7 @@ import okhttp3.Response
  *
  * Usage:
  *   LuxoCodegen.generate(
- *     endpoint = "http://localhost:4000/luvia",
+ *     endpoint = "http://localhost:8080/luvia",
  *     key = "YOUR_KEY",
  *     outDir = "src/main/kotlin/com/example/luxo",
  *     packageName = "com.example.luxo",

@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/@luxojs/client/v/1.0.0-beta.2"><img src="https://img.shields.io/npm/v/@luxojs/client/beta.svg" alt="npm" /></a>
+  <a href="https://www.npmjs.com/package/@luxojs/client/v/1.0.0-beta.3"><img src="https://img.shields.io/npm/v/@luxojs/client/beta.svg" alt="npm" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License" /></a>
 </p>
 
@@ -62,10 +62,14 @@ whether a default exists. Keep the original Schema JSON for exact artifact compa
 
 ## Typed query controls
 
+Generated imports in this guide assume your code is in `src/` and the
+[Vite plugin](https://www.npmjs.com/package/@luxojs/vite-plugin) writes to its
+default `src/luxo/` directory. Adjust relative imports if you set `outDir`.
+
 For a generated API `listUsers` exposing an Int `count` filter and sorter, the generated query helpers preserve the full Int64 range:
 
 ```ts
-import { LuxoQuery_listUsers } from './generated/queries.js'
+import { LuxoQuery_listUsers } from './luxo/queries.js'
 const filters = [LuxoQuery_listUsers.count_eq(9007199254740993n)]
 const sorters = [LuxoQuery_listUsers.count_desc()]
 ```
@@ -75,15 +79,20 @@ Pass these values to the generated `$filters` / `$sorters` arguments. The SDK ge
 ## Install
 
 ```bash
-pnpm add --save-exact @luxojs/client@1.0.0-beta.2
+pnpm add --save-exact @luxojs/client@1.0.0-beta.3
 ```
 
 ## Quick Start
 
+This JSON example assumes an API `getUser(id: Int)` with selectable `id` and
+`name` fields and a paginated `listPosts` with selectable `id` and `title` fields.
+Use an existing user ID, supply an access token for protected APIs, and provide
+your application's `refreshToken()` helper for the renewal callback.
+
 ```ts
 import { FetchTransport } from '@luxojs/client'
 
-const transport = new FetchTransport('http://localhost:4000/luvia', {
+const transport = new FetchTransport('http://localhost:8080/luvia', {
   token: 'your-jwt-token',
   timeout: 30000,
   onTokenExpired: async () => {
@@ -111,7 +120,7 @@ Node applications can use the dedicated entry point with their generated client:
 
 ```ts
 import { NodeHTTP2Transport } from '@luxojs/client/node'
-import { LuxoClient } from './generated/client.js'
+import { LuxoClient } from './luxo/client.js'
 
 const transport = new NodeHTTP2Transport('https://api.example.com/luvia', {
   mode: 'binary',
@@ -154,7 +163,7 @@ per-mode snapshots, so token updates do not change already-dispatched headers.
 JSON parameters cannot replace the API name passed to `call()`.
 
 ```ts
-import { LuxoClient } from './generated/client.js'
+import { LuxoClient } from './luxo/client.js'
 
 const client = LuxoClient.create('https://api.example.com/luvia')
 ```
@@ -176,7 +185,7 @@ token renewal. A stalled handshake fails its waiters with `TimeoutError` and
 closes that socket; it is not a single deadline covering all these phases.
 
 ```ts
-import { LuxoClient } from './generated/client.js'
+import { LuxoClient } from './luxo/client.js'
 
 const ws = LuxoClient.create('wss://api.example.com/luvia', {
   token: 'your-jwt-token',
@@ -249,7 +258,7 @@ Binary, use `new WsTransport(url, { mode: 'binary' })`.
 
 ```ts
 import type { WsTransport } from '@luxojs/client'
-import { LuxoClient } from './generated/client.js'
+import { LuxoClient } from './luxo/client.js'
 import { watchInbox } from './inbox.js'
 
 async function start(ws: WsTransport, db: IDBDatabase, account: string) {
@@ -365,19 +374,19 @@ export async function watchInbox(
 
 </details>
 
-### Binary Mode — 3x Smaller Than JSON
+### Binary Mode
 
 The generated `LuxoClient.create()` factory uses Binary by default for HTTP and WebSocket.
 Pass `{ mode: 'json' }` when debugging against a gateway that accepts JSON. When
 constructing a transport directly, you can set Binary and register the schema explicitly:
 
 ```ts
-import { LUXO_SCHEMA } from './luxo/schema' // from @luxojs/vite-plugin codegen
+import { LUXO_SCHEMA } from './luxo/schema.js'
 
 transport.setMode('binary')
 transport.setSchema(LUXO_SCHEMA)
 
-// Same call, 3x less bytes on the wire
+// Request the same fields in Binary mode
 const user = await transport.call('getUser', { id: 1n, $select: 'id, name' })
 ```
 
@@ -644,19 +653,19 @@ columns needed for backend logic, primary keys and relationship loading.
 The response contains the requested fields.
 
 ```ts
-// With @luxojs/vite-plugin, this happens automatically at compile time
+// Raw transport calls need an explicit $select, even with the Vite plugin.
 const user = await transport.call('getUser', {
   id: 1n,
   $select: 'name, email, posts { title }',
 })
 ```
 
-Public APIs returning structured values require a non-empty `$select`; omitting
-it is a protocol error, not an implicit full projection. The Vite plugin injects
-the selection for statically analyzable generated-client calls, including
-stream callback payloads, and emits an explicit safe projection for dynamic
-usage. Raw transport callers must provide
-`$select` themselves. Explicit selections return `Foo<true>` and use
+Public APIs returning structured values require a non-empty `$select`.
+The Vite plugin injects a selection for calls it can trace to the generated
+client, including stream callback payloads. For dynamic field access on those
+calls, it emits a safe projection.
+
+On the generated client, explicit selections return `Foo<true>` and use
 `Selected<T>` (`T | undefined`) for selectable fields, so `undefined` means
 unselected while `null` remains an explicitly selected nullable value. Input
 DTOs stay strict; shared input/output types generate separate `Foo` and
@@ -699,9 +708,9 @@ if (dec.error !== null) throw new Error(dec.error)
 
 | Package | Description |
 |---------|-------------|
-| **[`@luxojs/client`](https://www.npmjs.com/package/@luxojs/client/v/1.0.0-beta.2)** | Core transport + binary codec |
-| [`@luxojs/react`](https://www.npmjs.com/package/@luxojs/react/v/1.0.0-beta.2) | React hooks — `useLuxoQuery` / `useLuxoMutation` |
-| [`@luxojs/vite-plugin`](https://www.npmjs.com/package/@luxojs/vite-plugin/v/1.0.0-beta.2) | Compile-time `$select` injection + typed client codegen |
+| **[`@luxojs/client`](https://www.npmjs.com/package/@luxojs/client/v/1.0.0-beta.3)** | Core transport + binary codec |
+| [`@luxojs/react`](https://www.npmjs.com/package/@luxojs/react/v/1.0.0-beta.3) | React hooks — `useLuxoQuery` / `useLuxoMutation` |
+| [`@luxojs/vite-plugin`](https://www.npmjs.com/package/@luxojs/vite-plugin/v/1.0.0-beta.3) | Compile-time `$select` injection + typed client codegen |
 | [`luxo_client`](https://pub.dev/packages/luxo_client) | Dart/Flutter SDK |
 
 ## vs. Others

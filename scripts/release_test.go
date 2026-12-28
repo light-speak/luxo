@@ -201,6 +201,9 @@ func TestCoreAndSwiftCandidateBindings(t *testing.T) {
 	if !strings.Contains(readQualityFile(t, "../cmd/luxo/root.go"), `var Version = "`+version+`"`) {
 		t.Error("CLI default must identify the current candidate, not an unrelated dev build")
 	}
+	if !strings.Contains(readQualityFile(t, "../pkg/codegen/init.go"), `const generatedLuxoVersion = "`+version+`"`) {
+		t.Error("generated projects must require the current candidate modules")
+	}
 	for _, versionsMatch := range []bool{true, false} {
 		t.Run(fmt.Sprint(versionsMatch), func(t *testing.T) {
 			fixture := newSwiftNativeFixture(t)
@@ -215,6 +218,19 @@ func TestCoreAndSwiftCandidateBindings(t *testing.T) {
 				t.Fatalf("unexpected Swift candidate version check result: %v", err)
 			}
 		})
+	}
+}
+
+func TestEditorLanguageServerCandidateBinding(t *testing.T) {
+	version := candidateVersion(t)
+	var manifest struct {
+		LuxoCoreVersion string
+	}
+	if err := json.Unmarshal([]byte(readQualityFile(t, "../editors/vscode/package.json")), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if manifest.LuxoCoreVersion != version {
+		t.Errorf("editor language server version = %q, want %q", manifest.LuxoCoreVersion, version)
 	}
 }
 
@@ -265,7 +281,7 @@ func TestSwiftCandidateCheckoutIsPinned(t *testing.T) {
 	if core < 0 || pin <= core || swift <= pin {
 		t.Fatal("Swift workflow must check out the exact core revision, read its approved SDK revision, then check out the SDK")
 	}
-	if revision := swiftNativeRevision(t); revision != "5c68b88e9ce9b91fbfabf55ea9212e5c3c37550a" {
+	if revision := swiftNativeRevision(t); revision != "e0b82f7027df16ff7820bc48ba645ae7125476ee" {
 		t.Errorf("Swift conformance must use the verified Swift rollout candidate, got %q", revision)
 	}
 }
@@ -298,6 +314,73 @@ func checkMobileWebSocketExamples(t *testing.T) {
 			if err != nil || endpoint.Host == "" || endpoint.EscapedPath() != "/luvia" {
 				t.Errorf("%s: WebSocket examples must use the default /luvia route, got %q", path, address)
 			}
+		}
+	}
+}
+
+func TestSDKLocalEndpointsMatchScaffold(t *testing.T) {
+	env := readQualityFile(t, "../pkg/codegen/init.go")
+	port := regexp.MustCompile(`(?m)^APP_PORT=([0-9]+)\b`).FindStringSubmatch(env)
+	if len(port) != 2 {
+		t.Fatal("missing scaffold APP_PORT")
+	}
+	local := regexp.MustCompile(`(?:https?|wss?)://localhost:[0-9]+/luvia\b`)
+	for _, file := range []string{
+		"client/README.md", "react/README.md", "dart/README.md", "kotlin/README.md",
+		"dart/bin/generate.dart", "dart/lib/src/codegen.dart",
+		"kotlin/build.gradle.kts", "kotlin/gradle-plugin/src/main/kotlin/com/luxo/gradle/LuxoExtension.kt",
+		"kotlin/src/main/kotlin/com/luxo/client/Codegen.kt",
+		"kotlin/src/main/kotlin/com/luxo/client/LuxoWebSocket.kt",
+	} {
+		source := readQualityFile(t, "../packages/"+file)
+		addresses := local.FindAllString(source, -1)
+		if len(addresses) == 0 {
+			t.Errorf("%s has no local endpoint", file)
+		}
+		for _, address := range addresses {
+			if !strings.HasSuffix(address, ":"+port[1]+"/luvia") {
+				t.Errorf("%s uses %s, scaffold APP_PORT is %s", file, address, port[1])
+			}
+		}
+	}
+}
+
+func TestDartREADMEGeneratedClientQuickStart(t *testing.T) {
+	readme := readQualityFile(t, "../packages/dart/README.md")
+	codegen := readQualityFile(t, "../packages/dart/lib/src/codegen.dart")
+	output := regexp.MustCompile(`String outDir = '(lib/[^']+)'`).FindStringSubmatch(codegen)
+	if len(output) != 2 {
+		t.Fatal("the Dart generator has no default library output directory")
+	}
+	_, generation, found := strings.Cut(readme, "\n## Code Generation\n")
+	if !found {
+		t.Fatal("missing Dart Code Generation section")
+	}
+	generation, _, _ = strings.Cut(generation, "\n## ")
+	for _, command := range []string{
+		"dart create --no-pub your_app",
+		"dart pub add luxo_client:" + candidateVersion(t),
+		"dart run luxo_client:generate",
+		"--out " + output[1],
+		"dart run bin/your_app.dart",
+	} {
+		if !strings.Contains(generation, command) {
+			t.Errorf("Dart quick start must show %q", command)
+		}
+	}
+	files := regexp.MustCompile(`File\('\$outDir/([^']+)'\)\.writeAsStringSync`).FindAllStringSubmatch(codegen, -1)
+	if len(files) == 0 {
+		t.Fatal("the Dart generator writes no source files")
+	}
+	for _, file := range files {
+		if !strings.Contains(generation, "**"+file[1]+"**") {
+			t.Errorf("Dart quick start omits the generated file %q", file[1])
+		}
+	}
+	for _, file := range []string{"client.dart", "queries.dart"} {
+		path := "package:your_app/" + strings.TrimPrefix(output[1], "lib/") + "/" + file
+		if !strings.Contains(readme, "import '"+path+"';") {
+			t.Errorf("Dart example must import %q from the generated package path", path)
 		}
 	}
 }

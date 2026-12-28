@@ -6,35 +6,61 @@ import sys
 import urllib.request
 
 SHA = re.compile("[0-9a-f]{40}")
+DART = {"sdk-dart (3.13.0)", "sdk-dart (3.13.4)"}
+TYPESCRIPT = {"sdk-ts (client)", "sdk-ts (react)", "sdk-ts (vite-plugin)"}
+SDK_SCOPES = {"react-only": {"sdk-ts (react)"}, "typescript-only": TYPESCRIPT,
+              "dart-only": DART, "kotlin-only": {"sdk-kotlin"}}
+
+
+def sdk_steps_passed(job, scope):
+    name = job["name"]
+    steps = {s["name"] for s in job.get("steps", []) if s["conclusion"] == "success"}
+    if name in DART:
+        # The full VM suite includes go_interop_test.dart. Only a narrower
+        # push can reuse an interop-only run, never the other way around.
+        if scope == "go-interop" and "Test Go interoperability" in steps:
+            return True
+        required = {"Test SDK", "Test JavaScript and Wasm precision and WebSocket adapter"}
+        if scope == "dart-only" and name == "sdk-dart (3.13.4)":
+            required.add("Check mobile SDK examples")
+    elif name == "sdk-kotlin":
+        required = {"Test generated Kotlin client against Go",
+                    "Test Kotlin gateway responses, errors and stream terminals",
+                    "Test old Kotlin SDK against new enum services"}
+        if scope != "go-interop":
+            required.update({"Test Kotlin SDK and Gradle plugin", "Test external Kotlin consumer"})
+        if scope == "kotlin-only":
+            required.add("Check mobile SDK examples")
+    else:
+        required = {"Test and build package", "Type-check SDK package"}
+    return required <= steps
 
 
 def required_checks_passed(jobs, scope):
-    names = {job["name"] for job in jobs if job["conclusion"] == "success"}
-    expected = {
-        "pr-test-scope", "test", "go-coverage", "codegen-coverage",
-        "lint", "fuzz", "runtime-race", "external-go-consumer",
-        "performance-scope", "performance", "sdk-kotlin",
-        "sdk-ts (client)", "sdk-ts (react)", "sdk-ts (vite-plugin)",
-        "race (0)", "race (1)", "race (2)", "race (3)",
-    }
-    dart = {"sdk-dart (3.13.0)", "sdk-dart (3.13.4)"}
-    if not (expected | dart) <= names:
+    expected = {"pr-test-scope"}
+    if scope in SDK_SCOPES:
+        sdk = SDK_SCOPES[scope]
+    else:
+        expected.update({"test", "go-coverage", "codegen-coverage", "lint", "fuzz",
+                         "runtime-race", "external-go-consumer", "performance-scope", "performance",
+                         "race (0)", "race (1)", "race (2)", "race (3)"})
+        sdk = TYPESCRIPT | DART | {"sdk-kotlin"}
+    by_name = {job["name"]: job for job in jobs}
+    if len(by_name) != len(jobs):
         return False
-    # A green job alone cannot distinguish a Go integration run from a full
-    # SDK suite. The push recomputes the required scope from its own parents.
-    kotlin_steps = {"Test generated Kotlin client against Go",
-                    "Test Kotlin gateway responses, errors and stream terminals",
-                    "Test old Kotlin SDK against new enum services"}
-    dart_steps = {"Test Go interoperability"}
-    if scope != "go-interop":
-        kotlin_steps.update({"Test Kotlin SDK and Gradle plugin", "Test external Kotlin consumer"})
-        dart_steps = {"Test SDK", "Test JavaScript and Wasm precision and WebSocket adapter"}
-    for job in jobs:
-        if job["name"] in dart or job["name"] == "sdk-kotlin":
-            steps = {s["name"] for s in job.get("steps", []) if s["conclusion"] == "success"}
-            if not (dart_steps if job["name"] in dart else kotlin_steps) <= steps:
-                return False
-    return True
+    if any(by_name.get(name, {}).get("conclusion") != "success" for name in expected | sdk):
+        return False
+    return all(sdk_steps_passed(by_name[name], scope) for name in sdk)
+
+
+def sdk_merge(jobs, number):
+    # SDK-only jobs have no Go coverage archive. The classification step
+    # records the PR and synthetic merge without uploading a dummy artifact.
+    pattern = re.compile(rf"Classify {number} at ({SHA.pattern})")
+    matches = [match[1] for job in jobs if job["name"] == "pr-test-scope"
+               for step in job.get("steps", []) if step["conclusion"] == "success"
+               if (match := pattern.fullmatch(step["name"]))]
+    return matches[0] if len(matches) == 1 else None
 
 
 def verified_run(get, pushed, base, tree, scope="full"):
@@ -47,8 +73,7 @@ def verified_run(get, pushed, base, tree, scope="full"):
             pr["base"]["ref"] == "main" and pr["base"]["sha"] == base and SHA.fullmatch(head)):
         return None
 
-    # The REST run head is the branch tip. The checkout used by pull_request
-    # is the synthetic merge, recorded in the coverage artifact name.
+    # The REST run head is the branch tip, not the synthetic merge that ran.
     runs = get(f"actions/workflows/test.yml/runs?event=pull_request&head_sha={head}&per_page=1")
     run = runs["workflow_runs"][0]
     if not (run["status"] == "completed" and run["conclusion"] == "success" and
@@ -56,19 +81,25 @@ def verified_run(get, pushed, base, tree, scope="full"):
             run["head_sha"] == head and type(run["id"]) is int and run["id"] > 0):
         return None
     run_id = run["id"]
-    artifacts = get(f"actions/runs/{run_id}/artifacts?per_page=100")["artifacts"]
-    pattern = re.compile(rf"coverage-{pr['number']}-({SHA.pattern})")
-    proofs = [pattern.fullmatch(a["name"]) for a in artifacts if not a["expired"]]
-    matches = [proof for proof in proofs if proof]
-    if len(matches) != 1:
+    jobs = get(f"actions/runs/{run_id}/jobs?per_page=100")["jobs"]
+    if not required_checks_passed(jobs, scope):
         return None
-    merge = matches[0][1]
-    if not required_checks_passed(get(f"actions/runs/{run_id}/jobs?per_page=100")["jobs"], scope):
-        return None
+    if scope in SDK_SCOPES:
+        merge = sdk_merge(jobs, pr["number"])
+        if merge is None:
+            return None
+        proof = f"sdk-{pr['number']}-{merge}"
+    else:
+        artifacts = get(f"actions/runs/{run_id}/artifacts?per_page=100")["artifacts"]
+        pattern = re.compile(rf"coverage-{pr['number']}-({SHA.pattern})")
+        matches = [m for a in artifacts if not a["expired"] if (m := pattern.fullmatch(a["name"]))]
+        if len(matches) != 1:
+            return None
+        proof, merge = matches[0][0], matches[0][1]
     commit = get(f"git/commits/{merge}")
     if (commit["sha"] == merge and commit["tree"]["sha"] == tree and
             [parent["sha"] for parent in commit["parents"]] == [base, head]):
-        return f"{run_id} {matches[0][0]}"
+        return f"{run_id} {proof}"
     return None
 
 

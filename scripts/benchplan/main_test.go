@@ -99,6 +99,26 @@ func TestPlanRejectsMissingBaselineAndInvalidCapacity(t *testing.T) {
 	}
 }
 
+func TestPRBatchPackingRetainsPeakAndCommonSamples(t *testing.T) {
+	// The two A and B seeds can reach exactly 8 each. Keeping both B groups
+	// together forces a 9/7 split, so the original layout must win.
+	groups := []benchGroup{
+		{Package: "pkg/b", Name: "B0", Common: true, Base: 2, Head: 2},
+		{Package: "pkg/a", Name: "A0", Common: true, Base: 2, Head: 1},
+		{Package: "pkg/b", Name: "B1", Common: true, Base: 1, Head: 2},
+		{Package: "pkg/a", Name: "A1", Common: true, Base: 1, Head: 1},
+		{Package: "pkg/a", Name: "A2", Base: 2},
+		{Package: "pkg/a", Name: "A3", Head: 2},
+	}
+	balanced, err := makePlan(groups, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := packPRBatches(balanced); !reflect.DeepEqual(got, balanced) || got[0].Weight != 8 || got[1].Weight != 8 {
+		t.Fatalf("unexpected PR batches %+v", got)
+	}
+}
+
 func TestJoinInventories(t *testing.T) {
 	base := inventory{"BenchmarkA": {"BenchmarkA/old-2": {}}, "BenchmarkShared": {"BenchmarkShared-2": {}}}
 	head := inventory{"BenchmarkA": {"BenchmarkA/new-2": {}}, "BenchmarkShared": {"BenchmarkShared-2": {}}, "BenchmarkNew": {"BenchmarkNew-2": {}}}

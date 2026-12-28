@@ -43,16 +43,23 @@ func run(args []string, output io.Writer) error {
 	if len(args) > 0 && args[0] == "--verify-profile-batch" {
 		return verifyProfileBatch(args)
 	}
+	pr := len(args) > 0 && args[0] == "--pr"
+	if pr {
+		args = args[1:]
+	}
 	if len(args) != 3 {
-		return errors.New("usage: benchplan <packages.txt> <inventory-dir> <output-dir>")
+		return errors.New("usage: benchplan [--pr] <packages.txt> <inventory-dir> <output-dir>")
 	}
 	groups, err := loadGroups(args[0], args[1])
 	if err != nil {
 		return err
 	}
-	shards, err := makePlan(groups, workflowShardLimit(groups))
+	shards, err := makePlan(groups, workflowShardLimit(groups, pr))
 	if err != nil {
 		return err
+	}
+	if pr {
+		shards = packPRBatches(shards)
 	}
 	if err := writePlans(args[2], shards); err != nil {
 		return err

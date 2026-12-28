@@ -1,3 +1,9 @@
+## 1.0.0-beta.3
+
+- Generate clients from the matching lock v3-based server schema.
+- Preserve explicit model primary-key metadata for generated relationship selectors.
+- Align generated request arguments for omission, explicit nulls, and defaults.
+
 ## 1.0.0-beta.2
 
 - Drain outstanding WebSocket calls when a gateway retires a connection.

@@ -31,7 +31,7 @@ class LuxoGradlePluginTest {
         project.pluginManager.apply(LuxoGradlePlugin::class.java)
 
         val extension = project.extensions.getByType(LuxoExtension::class.java)
-        assertEquals("http://localhost:4000/luvia", extension.endpoint.get())
+        assertEquals("http://localhost:8080/luvia", extension.endpoint.get())
         assertEquals("com.luxo.generated", extension.packageName.get())
         val task = assertIs<LuxoGenerateTask>(project.tasks.getByName("luxoGenerate"))
         assertNull(task.schemaTimeoutSeconds.orNull)
