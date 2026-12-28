@@ -1214,6 +1214,8 @@ The exact Node version for JavaScript development and SDK interoperability is de
 
 Dart CI pins both the supported minimum, 3.13.0, and the selected stable version, 3.13.4, in the [workflow](../.github/workflows/test.yml). Both use the same analysis, VM, JavaScript/Wasm, and generated-consumer checks. Startup verification rejects a different compiler version, a preview channel, or a failed tool invocation instead of treating floating `stable` as a reproducible baseline. Updating this exact version neither raises the SDK minimum nor approves performance costs caused by compiler changes.
 
+Dart Web runs the [same suite](../packages/dart/test/web_suite.dart) once per compiler. Editing only its test files reruns the affected VM tests and the Node suite locally. A Dart README edit selects its example tests. Shared Dart code, test helpers, and package dependencies run the full VM suite and the Node suite once each. For Dart checks with `--staged`, the temporary snapshot runs `dart pub get --offline` using the existing cache. A missing dependency stops the check.
+
 The Go generator and generated projects move together: database entry points use generic methods `DB.QueryRows[T]`, `DB.QueryRow[T]` and `DB.QueryScalar[T]`, retaining package-level call compatibility over one implementation. Existing `Query[T]`, create/update bases and DataLoader already share generic algorithms; model scanners, field selection and codecs remain schema-specialized. `NativeResolver` keeps concrete signatures because interface methods cannot declare independent type parameters.
 
 #### Checking changes locally

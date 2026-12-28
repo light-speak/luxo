@@ -47,12 +47,22 @@ func run(args []string, output io.Writer) error {
 	if pr {
 		args = args[1:]
 	}
+	compare := pr && len(args) > 0 && args[0] == "--compare-images"
+	if compare {
+		args = args[1:]
+	}
 	if len(args) != 3 {
-		return errors.New("usage: benchplan [--pr] <packages.txt> <inventory-dir> <output-dir>")
+		return errors.New("usage: benchplan [--pr [--compare-images]] <packages.txt> <inventory-dir> <output-dir>")
 	}
 	groups, err := loadGroups(args[0], args[1])
 	if err != nil {
 		return err
+	}
+	if compare {
+		groups, err = reduceLinkedSamples(groups, args[1], linkedImageDigest)
+		if err != nil {
+			return err
+		}
 	}
 	shards, err := makePlan(groups, workflowShardLimit(groups, pr))
 	if err != nil {

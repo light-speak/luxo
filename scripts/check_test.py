@@ -1439,6 +1439,43 @@ sys.exit(int(os.environ.get("KOTLIN_CONSUMER_EXIT", "0")))
         self.assertIn("sh scripts/check-node.sh", plan)
         self.assertNotIn("lint.sh", plan)
 
+    def test_dart_test_edits_preserve_real_go_interop_on_shared_changes(self):
+        self.write("tests/sdk-interop/main.go", 'package main\n\nimport _ "example.org/check/pkg/a"\n')
+        self.git("add", ".")
+        baseline = self.git("write-tree")
+        self.write("packages/dart/test/int64_test.dart", "")
+        self.write("pkg/c/c.go", "package c\n\nconst X = 1\n")
+        independent = self.check("--base", baseline, "--plan")
+        self.assertIn("test/int64_test.dart", independent)
+        self.write("pkg/a/a.go", "package a\n\nconst X = 2\n")
+        plan = self.check("--base", baseline, "--plan")
+        self.assertRegex(plan, r"-p vm -j [12] test\n")
+        self.assertNotIn("go run ./tests/sdk-interop -run", plan)
+        self.assertNotIn("gradle --offline", plan)
+
+    def test_staged_dart_resolves_cached_packages_in_the_snapshot(self):
+        self.write("scripts/check-node.sh", "exit 0\n")
+        self.write("packages/dart/test/web_suite.dart", "staged\n")
+        self.git("add", "scripts/check-node.sh", "packages/dart")
+        self.write("packages/dart/test/web_suite.dart", "worktree\n")
+        self.write(".tmp/bin/dart", """#!/bin/sh
+set -eu
+[ "$*" = 'pub get --offline' ] && [ "$(cat test/web_suite.dart)" = staged ] || exit 42
+mkdir .dart_tool
+echo "offline snapshot"
+exit 33
+""")
+        (self.tools / "dart").chmod(0o700)
+        self.assertNotIn("dart pub get", self.check("--plan"))
+        self.assertNotIn("dart pub get", self.check("--static", "--staged", "--plan"))
+        plan = self.check("--staged", "--plan")
+        self.assertEqual(plan.count("dart pub get --offline"), 1, plan)
+        self.assertLess(plan.index("dart pub get --offline"), plan.index("dart analyze"))
+        actual = self.check("--staged", fail=True)
+        self.assertIn("offline snapshot", actual)
+        self.assertNotIn("dart analyze", actual)
+        self.assertFalse((self.root / "packages/dart/.dart_tool").exists())
+
     def test_dart_node_tests_check_the_runtime(self):
         self.write("packages/dart/lib/src/int64.dart", "")
         plan = self.check("--plan")

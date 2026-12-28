@@ -818,6 +818,7 @@ jobs:
           set -euo pipefail
           mkdir -p .tmp/base/.tmp .tmp/head/.tmp
           mkdir -p .tmp/bin .tmp/test-tmp .tmp/benchmark-inventory/base .tmp/benchmark-inventory/head
+          GOWORK=off go build -o .tmp/bin/benchplan ./scripts/benchplan
           .tmp/bin/benchrun performance-profile > .tmp/benchmark-compile-profile.txt
           packages=.tmp/benchmark-packages.txt
           discovery_filter=.
@@ -829,13 +830,23 @@ jobs:
             discovery_filter='^BenchmarkDurationWriteReject$'
             probe_profile=pg-duration-write-reject
           fi
+          # Compare only reviewed PR inventories from the standard toolchain.
+          plan_args=("$packages" .tmp/benchmark-inventory .tmp/benchmark-plan)
+          if [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
+            if [[ -z "$probe_profile" && -z "${GOFLAGS:-}" && "${LUXO_BENCHMARK_LAYOUT:-stock}" == stock &&
+                  "$(GOWORK=off go env GOVERSION GOOS GOARCH GOFLAGS GOEXPERIMENT GO_EXTLINK_ENABLED)" == $'go1.27.4\nlinux\namd64' ]]; then
+              plan_args=(--pr --compare-images "${plan_args[@]}")
+            else
+              plan_args=(--pr "${plan_args[@]}")
+            fi
+          fi
           record_inventory() {
             local revision="$1" binaries="$2" package="$3" stem="$4" profile="${5:-default}" filter="${6:-.}"
             local count="${7:-1}"
             .tmp/bin/benchrun run-performance ".tmp/${revision}" "$binaries" "$package" "$profile" \
               -test.run='^$' -test.bench="$filter" -test.benchmem -test.benchtime=1x \
               -test.count="$count" -test.cpu=2 -test.timeout=180s > "$stem.raw.log"
-            GOWORK=off go run ./scripts/benchplan --normalize "$stem.raw.log" "$stem.log"
+            .tmp/bin/benchplan --normalize "$stem.raw.log" "$stem.log"
           }
           while IFS= read -r package; do
             for revision in base head; do
@@ -849,7 +860,7 @@ jobs:
               if [[ "$package" == pkg/lux/rpc ]]; then
                 .tmp/bin/benchrun compile ".tmp/${revision}" ".tmp/bin/ordinary-${revision}" "${package}"
                 record_inventory "$revision" ".tmp/bin/ordinary-${revision}" "$package" "$stem.ordinary"
-                GOWORK=off go run ./scripts/benchplan --verify-equal-inventories "$stem.ordinary.log" "$stem.log"
+                .tmp/bin/benchplan --verify-equal-inventories "$stem.ordinary.log" "$stem.log"
               fi
               specification=$(.tmp/bin/benchrun isolation-profile "$package")
               if [[ -n "$specification" ]]; then
@@ -875,26 +886,22 @@ jobs:
                     test "$(cat "$stem.$profile.roots")" = "$exclusive_root"
                   fi
                   record_inventory "$revision" ".tmp/bin/${revision}" "$package" "$stem.$profile" "$profile" "$filter"
-                  GOWORK=off go run ./scripts/benchplan --verify-profile-inventory "$package" "$profile" "$stem.log" "$stem.$profile.log"
+                  .tmp/bin/benchplan --verify-profile-inventory "$package" "$profile" "$stem.log" "$stem.$profile.log"
                 done <<< "$specification"
               fi
             done
           done < "$packages"
-          plan_args=("$packages" .tmp/benchmark-inventory .tmp/benchmark-plan)
-          if [[ "${GITHUB_EVENT_NAME:-pull_request}" == pull_request ]]; then
-            plan_args=(--pr "${plan_args[@]}")
-          fi
-          matrix=$(GOWORK=off go run ./scripts/benchplan "${plan_args[@]}")
+          matrix=$(.tmp/bin/benchplan "${plan_args[@]}")
           if [[ -n "$probe_profile" ]]; then
             # These samples check the tooling contract at one iteration. They never enter benchstat or its gates.
             probe=.tmp/benchmark-plan/shard-01
-            GOWORK=off go run ./scripts/benchplan --verify-profile-batch primary "$probe.json" "$probe.tsv"
+            .tmp/bin/benchplan --verify-profile-batch primary "$probe.json" "$probe.tsv"
             probe_filter='^(BenchmarkDurationWriteReject)$'
             test "$(cat "$probe.tsv")" = "$(printf 'pkg/lux/pg\t%s\t%s' "$probe_profile" "$probe_filter")"
             for revision in base head; do
               record_inventory "$revision" ".tmp/bin/${revision}" pkg/lux/pg ".tmp/probe-$revision" "$probe_profile" "$probe_filter" 10
             done
-            GOWORK=off go run ./scripts/benchplan --verify "$probe.json" .tmp/probe-base.log .tmp/probe-head.log
+            .tmp/bin/benchplan --verify "$probe.json" .tmp/probe-base.log .tmp/probe-head.log
             echo "Benchmark tooling probe passed."
             exit 0
           fi
@@ -1424,12 +1431,9 @@ jobs:
       - name: Test JavaScript and Wasm precision and WebSocket adapter
         if: *sdk_suite
         working-directory: packages/dart
-        run: >-
-          dart test -p node -c dart2js -c dart2wasm -j 1
-          test/int64_test.dart test/int64_codec_test.dart test/int64_json_test.dart
-          test/socket_web_test.dart test/uint64_test.dart test/error_response_test.dart test/json_parameters_test.dart
-          test/http_protocol_test.dart test/codec_metadata_test.dart test/codec_test.dart test/codec_text_test.dart
-          test/unicode_test.dart
+        run: |
+          python3 -B ../../scripts/changed_sdk.py --check-dart-web-metadata
+          dart test -p node -c dart2js -c dart2wasm -j 1 test/web_suite.dart
 
   sdk-kotlin:
     needs: pr-test-scope

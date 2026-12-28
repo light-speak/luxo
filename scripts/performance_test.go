@@ -96,6 +96,21 @@ func TestPerformanceScopeProbesBenchmarkToolChangesWithoutSampling(t *testing.T)
 	}
 }
 
+func stubDiscoveryPlanner(t *testing.T, fixture qualityFixture, body string) {
+	t.Helper()
+	fixture.write(t, ".tmp/bin/benchplan", `#!/bin/sh
+set -eu
+printf 'benchplan %s\n' "$*" >> "$QUALITY_LOG"
+`+body)
+}
+
+func TestPerformanceDiscoveryReusesPlanner(t *testing.T) {
+	script := performanceStep(t, "performance-scope", "Discover and plan benchmark batches")
+	if strings.Count(script, "GOWORK=off go build -o .tmp/bin/benchplan ./scripts/benchplan") != 1 || strings.Contains(script, "go run ./scripts/benchplan") {
+		t.Error("build the planner once before discovery")
+	}
+}
+
 func TestPerformanceToolProbeReplaysOnlyItsPlan(t *testing.T) {
 	fixture := newQualityFixture(t)
 	fixture.write(t, ".tmp/benchmark-packages.txt", "")
@@ -111,20 +126,19 @@ case "$1" in
   run-performance) printf 'probe benchmark evidence\n' ;;
 esac
 `)
-	fixture.tool(t, "go", `set -eu
-case "$3" in
-  --normalize) /bin/cat "$4" > "$5" ;;
+	stubDiscoveryPlanner(t, fixture, `case "$1" in
+  --normalize) /bin/cat "$2" > "$3" ;;
   --verify-profile-inventory|--verify-profile-batch) ;;
   --pr)
-    test "$(/bin/cat "$4")" = pkg/lux/pg
-    /bin/mkdir -p "$6"
-    printf 'pkg/lux/pg\tpg-duration-write-reject\t^(BenchmarkDurationWriteReject)$\n' > "$6/shard-01.tsv"
-    printf '{}\n' > "$6/shard-01.json"
+    test "$(/bin/cat "$2")" = pkg/lux/pg
+    /bin/mkdir -p "$4"
+    printf 'pkg/lux/pg\tpg-duration-write-reject\t^(BenchmarkDurationWriteReject)$\n' > "$4/shard-01.tsv"
+    printf '{}\n' > "$4/shard-01.json"
     printf '{"include":[{"shard":"01"}]}\n'
     ;;
-  --verify) test -s "$5" && test -s "$6" ;;
+  --verify) test -s "$3" && test -s "$4" ;;
   *) exit 42 ;;
-esac`, false)
+esac`)
 	prefix := "export PATH=$PATH:/usr/bin:/bin GITHUB_EVENT_NAME=pull_request GITHUB_OUTPUT=.tmp/outputs RUN_ATTEMPT=1 PERFORMANCE_PROBE=true\n: > \"$GITHUB_OUTPUT\"\n"
 	output, log, err := fixture.run(t, prefix+performanceStep(t, "performance-scope", "Discover and plan benchmark batches"))
 	if err != nil {
@@ -132,7 +146,7 @@ esac`, false)
 	}
 	if strings.Contains(log, "pg-database-binding") ||
 		strings.Count(log, "-test.bench=^(BenchmarkDurationWriteReject)$ -test.benchmem -test.benchtime=1x -test.count=10") != 2 ||
-		!strings.Contains(log, "./scripts/benchplan --verify ") {
+		!strings.Contains(log, "benchplan --verify ") {
 		t.Fatalf("probe did not verify both sides of the single planned profile:\n%s", log)
 	}
 	if result := readQualityFile(t, filepath.Join(string(fixture), ".tmp/outputs")); result != "" {
@@ -568,6 +582,7 @@ func TestPerformancePreparesScratchWithinBothRevisions(t *testing.T) {
 	} {
 		t.Run(stage.job, func(t *testing.T) {
 			fixture := newQualityFixture(t)
+			stubDiscoveryPlanner(t, fixture, "")
 			for _, revision := range []string{"base", "head"} {
 				fixture.write(t, ".tmp/"+revision+"/go.mod", "")
 			}
@@ -613,6 +628,7 @@ func TestPerformanceDiscoversBothCodegenProfiles(t *testing.T) {
 	script := performanceStep(t, "performance-scope", "Discover and plan benchmark batches")
 	for _, broken := range []bool{false, true} {
 		fixture := newQualityFixture(t)
+		stubDiscoveryPlanner(t, fixture, "")
 		fixture.write(t, "bin/mkdir", "#!/bin/sh\nexec /bin/mkdir \"$@\"\n")
 		fixture.write(t, "bin/cat", "#!/bin/sh\nexec /bin/cat \"$@\"\n")
 		fixture.write(t, ".tmp/benchmark-packages.txt", "pkg/codegen\n")
@@ -660,23 +676,53 @@ esac
 
 func TestPerformancePlanOnlyAcceleratesPullRequests(t *testing.T) {
 	script := performanceStep(t, "performance-scope", "Discover and plan benchmark batches")
-	for _, event := range []string{"pull_request", "workflow_dispatch"} {
+	for _, tc := range []struct {
+		event, layout, flags, env string
+		compare                   bool
+	}{
+		{"pull_request", "stock", "", "go1.27.4\nlinux\namd64", true},
+		{"workflow_dispatch", "stock", "", "go1.27.4\nlinux\namd64", false},
+		{"", "stock", "", "go1.27.4\nlinux\namd64", false},
+		{"push", "stock", "", "go1.27.4\nlinux\namd64", false},
+		{"pull_request", "align64", "", "go1.27.4\nlinux\namd64", false},
+		{"pull_request", "stock", "-ldflags=-buildid=custom", "go1.27.4\nlinux\namd64", false},
+		{"pull_request", "stock", "", "go1.27.4\nlinux\namd64\n-ldflags=-w", false},
+		{"pull_request", "stock", "", "go1.27.4\nlinux\namd64\n\n\n1", false},
+		{"pull_request", "stock", "", "go1.27.4\nlinux\narm64", false},
+		{"pull_request", "stock", "", "go1.27.5\nlinux\namd64", false},
+	} {
 		fixture := newQualityFixture(t)
+		stubDiscoveryPlanner(t, fixture, "")
 		fixture.write(t, "bin/mkdir", "#!/bin/sh\nexec /bin/mkdir \"$@\"\n")
 		fixture.write(t, "bin/cat", "#!/bin/sh\nexec /bin/cat \"$@\"\n")
-		fixture.write(t, ".tmp/benchmark-packages.txt", "")
-		fixture.write(t, ".tmp/bin/benchrun", "#!/bin/sh\nexit 0\n")
-		output, log, err := fixture.run(t, "export GITHUB_EVENT_NAME="+event+" GITHUB_OUTPUT=.tmp/outputs RUN_ATTEMPT=1\n"+script)
+		fixture.write(t, ".tmp/benchmark-packages.txt", "pkg/lux/rpc\n")
+		fixture.tool(t, "go", "if [ \"$1\" = env ]; then printf '%s\\n' '"+tc.env+"'; fi", false)
+		fixture.write(t, ".tmp/bin/benchrun", `#!/bin/sh
+set -eu
+case "$1" in
+  compile*) printf 'inventory %s\n' "${GOFLAGS:-}" >> "$QUALITY_LOG" ;;
+  isolation-profile) printf 'rpc-test\t^BenchmarkRead$\n' ;;
+  *) test "${GOFLAGS:-}" = "$ORIGINAL_FLAGS" ;;
+esac
+`)
+		env := fmt.Sprintf("export GITHUB_EVENT_NAME=%s LUXO_BENCHMARK_LAYOUT=%s GOFLAGS=%s ORIGINAL_FLAGS=%s GITHUB_OUTPUT=.tmp/outputs RUN_ATTEMPT=1\n", tc.event, tc.layout, tc.flags, tc.flags)
+		output, log, err := fixture.run(t, env+script)
 		if err != nil {
-			t.Fatalf("planning %s: %v\n%s", event, err, output)
+			t.Fatalf("planning %+v: %v\n%s", tc, err, output)
 		}
-		args := "./scripts/benchplan "
-		if event == "pull_request" {
+		args, flags := "benchplan ", tc.flags
+		if tc.event == "pull_request" {
 			args += "--pr "
 		}
-		if !strings.Contains(log, args+".tmp/benchmark-packages.txt .tmp/benchmark-inventory .tmp/benchmark-plan") {
-			t.Errorf("planning %s: unexpected arguments\n%s", event, log)
+		if tc.compare {
+			args += "--compare-images "
 		}
+		if strings.Count(log, "inventory "+flags+"\n") != 6 || !strings.Contains(log, args+".tmp/benchmark-packages.txt .tmp/benchmark-inventory .tmp/benchmark-plan") {
+			t.Errorf("planning %+v: unexpected calls\n%s", tc, log)
+		}
+	}
+	if strings.Contains(script, "-buildid") || strings.Contains(performanceStep(t, "performance-samples", "Compile benchmark binaries"), "-buildid") {
+		t.Error("timed samples changed link mode")
 	}
 }
 

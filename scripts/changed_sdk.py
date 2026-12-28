@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import sys
 from urllib.parse import urljoin, urlparse
 from urllib.request import url2pathname
@@ -31,30 +32,59 @@ NODE_CONFIG = {".node-version", ".npmrc", "package.json", "package-lock.json",
                "pnpm-lock.yaml", "pnpm-workspace.yaml"}
 PROTOCOL_CORPUS = {"pkg/lux/codec/testdata/protocol-v1.json", "pkg/lux/codec/testdata/sealed-v1.json"}
 DART_TEST = ("python3", "-B", "../../scripts/changed_sdk.py")
+DART_WEB_SUITE = "test/web_suite.dart"
+DART_WEB_SOCKET = "test/socket_web_test.dart"
 DART_WEB_TESTS = ("test/int64_test.dart", "test/int64_codec_test.dart", "test/int64_json_test.dart",
-                  "test/socket_web_test.dart", "test/uint64_test.dart", "test/error_response_test.dart",
+                  DART_WEB_SOCKET, "test/uint64_test.dart", "test/error_response_test.dart",
                   "test/json_parameters_test.dart", "test/http_protocol_test.dart", "test/codec_metadata_test.dart",
                   "test/codec_test.dart", "test/codec_text_test.dart", "test/unicode_test.dart")
-DART_WEB_INPUTS = {f"{DART}/lib/luxo_client.dart"} | {f"{DART}/{path}" for path in DART_WEB_TESTS} | {
-    f"{DART}/lib/src/{name}.dart" for name in (
-        "buffered_http_response", "codec", "deadline", "error", "error_codec", "int64",
-        "int64_validation", "json", "json_parameter_writer", "json_parameters", "json_reader",
-        "json_writer", "schema", "schema_ids", "selection", "socket", "transport", "uint64",
-        "unicode", "wire_reader", "wire_writer",
-    )
-}
+DART_WEB_INPUTS = {f"{DART}/{path}" for path in (
+    "pubspec.yaml", "pubspec.lock", "dart_test.yaml", DART_WEB_SUITE, *DART_WEB_TESTS,
+)} | {".node-version"}
+DART_SHARED_INPUT_DIRS = (f"{DART}/lib/", f"{DART}/test/support/")
+DART_VM_ONLY_LIB = (f"{DART}/lib/http2.dart", f"{DART}/lib/src/http2_", f"{DART}/lib/src/builder/")
 KOTLIN_CI_INPUTS = (".gradle", ".gradle.kts", "/gradle.properties",
                     "/gradlew", "/gradlew.bat", "/BuildEnvironmentTest.kt")
 
 
+def dart_vm_targets(paths, *, full):
+    # Only the named web test entry points and the README are independent VM
+    # inputs. Shared helpers, production code and cross-language fixtures keep
+    # the package-wide run. The socket suite is annotated for Node and browsers.
+    files = {path.removeprefix(DART + "/") for path in paths if path.startswith(DART + "/")}
+    if full or paths & DART_GENERATOR_FIXTURES or files.difference(DART_WEB_TESTS, {DART_WEB_SUITE, "README.md"}):
+        return ["test"]
+    tests = files.intersection(DART_WEB_TESTS) - {DART_WEB_SOCKET}
+    if "README.md" in files:
+        tests.add("test/readme_test.dart")
+    return sorted(tests)
+
+
 def dart_web_changed(paths):
     return bool(paths & DART_WEB_INPUTS) or any(
-        path.startswith(DART + "/") and path.endswith(("_web.dart", "_web_test.dart"))
+        (path.startswith(DART_SHARED_INPUT_DIRS) and not path.startswith(DART_VM_ONLY_LIB))
+        or (path.startswith(DART + "/") and path.endswith(("_web.dart", "_web_test.dart")))
         for path in paths
     )
 
 
-def sdk_checks(changed: list[str], *, go_interop=False, go_editor=False) -> list[tuple[str, list[str]]]:
+def check_dart_web_metadata(package: Path) -> None:
+    # package:test reads metadata from the first directive of the entry point.
+    # Imported suites may have only the socket selector, which also allows Node.
+    trivia = r"\A(?:\s|//[^\r\n]*|/\*.*?\*/)*"
+    for test in DART_WEB_TESTS:
+        first_directive = r"(?:import|library)\b"
+        if test == DART_WEB_SOCKET:
+            first_directive = r"""@TestOn\s*\(\s*(['"])browser \|\| node\1\s*\)\s*library\s*;"""
+        source = (package / test).read_text(encoding="utf-8")
+        header = re.sub(trivia, "", source, count=1, flags=re.S)
+        if not re.match(first_directive, header):
+            raise ValueError(f"{test} has an unsupported header for {DART_WEB_SUITE}. "
+                             "Declare test options on a group or test so both entry points see them.")
+
+
+def sdk_checks(changed: list[str], *, go_interop=False, go_editor=False,
+               full_dart_vm=False) -> list[tuple[str, list[str]]]:
     paths = set(changed) - SDK_RELEASE_FILES - INTEROP_TOOLS
 
     def under(directory: str) -> bool:
@@ -90,14 +120,10 @@ def sdk_checks(changed: list[str], *, go_interop=False, go_editor=False) -> list
         # Suites compile fixtures and also test deadlines on real sockets.
         # Leave CPU capacity for those subprocesses and keep Windows serial.
         jobs = "2" if sys.platform in {"linux", "darwin"} and (os.cpu_count() or 1) >= 4 else "1"
-        checks.extend([
-            (DART, ["dart", "analyze", "--fatal-infos", "--packages=.dart_tool/package_config.json"]),
-            (DART, [*DART_TEST, "-p", "vm", "-j", jobs, "test"]),
-        ])
-        if dart_web_changed(paths):
-            checks.append((DART, [
-                *DART_TEST, "-p", "node", "-c", "dart2js", "-j", "1", *DART_WEB_TESTS,
-            ]))
+        checks.append((DART, ["dart", "analyze", "--fatal-infos", "--packages=.dart_tool/package_config.json"]))
+        targets = dart_vm_targets(paths, full=protocol or interop or go_editor or node_config or full_dart_vm)
+        if targets:
+            checks.append((DART, [*DART_TEST, "-p", "vm", "-j", jobs, *targets]))
     else:
         tests = []
         if paths & DART_GENERATOR_FIXTURES:
@@ -106,6 +132,8 @@ def sdk_checks(changed: list[str], *, go_interop=False, go_editor=False) -> list
             tests.append("test/go_interop_test.dart")
         if tests:
             checks.append((DART, [*DART_TEST, "-p", "vm", "-j", "1", *tests]))
+    if dart_web_changed(paths):
+        checks.append((DART, [*DART_TEST, "-p", "node", "-c", "dart2js", "-j", "1", DART_WEB_SUITE]))
     if protocol or "VERSION" in paths or under(KOTLIN):
         checks.append((KOTLIN, [
             "gradle", "--offline", "--no-daemon", "--warning-mode", "fail",
@@ -226,8 +254,13 @@ if __name__ == "__main__":
             sys.exit(kotlin_consumer(sys.argv[2:]))
         except OSError as error:
             sys.exit(f"Cannot check the local Kotlin consumer: {error}")
+    arguments = sys.argv[1:]
+    metadata_only = arguments == ["--check-dart-web-metadata"]
     try:
-        argv = dart_test_command(Path(".dart_tool/package_config.json"), sys.argv[1:])
-        os.execvp(argv[0], argv)
+        if metadata_only or DART_WEB_SUITE in arguments:
+            check_dart_web_metadata(Path.cwd())
+        if not metadata_only:
+            argv = dart_test_command(Path(".dart_tool/package_config.json"), arguments)
+            os.execvp(argv[0], argv)
     except (KeyError, OSError, ValueError) as error:
-        sys.exit(f"Cannot start local Dart tests: {error}")
+        sys.exit(f"Cannot check Dart tests: {error}")
