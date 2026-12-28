@@ -11,6 +11,31 @@ import (
 	"testing"
 )
 
+func TestMainSelectsAffectedPackagesAndPropagatesStatus(t *testing.T) {
+	dir := scopeTestDirectory(t)
+	files, inventory := filepath.Join(dir, "files"), filepath.Join(dir, "packages")
+	writeScopeFile(t, files, "scripts/benchscope/main.go\n")
+	writeScopeFile(t, inventory, "scripts/benchscope\npkg/token\n")
+	output, err := os.Create(filepath.Join(dir, "output"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer output.Close()
+	args, stdout, stderr, exit := os.Args, os.Stdout, os.Stderr, exitScope
+	defer func() { os.Args, os.Stdout, os.Stderr, exitScope = args, stdout, stderr, exit }()
+	os.Stdout, os.Stderr = output, output
+	var statuses []int
+	exitScope = func(status int) { statuses = append(statuses, status) }
+	os.Args = []string{"benchscope", "../..", "../..", files, inventory}
+	main()
+	os.Args = os.Args[:1]
+	main()
+	got, err := os.ReadFile(output.Name())
+	if err != nil || !reflect.DeepEqual(statuses, []int{0, 1}) || !strings.HasPrefix(string(got), "scripts/benchscope\nusage: benchscope ") {
+		t.Fatalf("statuses=%v output=%q error=%v", statuses, got, err)
+	}
+}
+
 func TestSelectAffectedPackages(t *testing.T) {
 	tests := []struct {
 		name       string

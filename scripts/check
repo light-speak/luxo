@@ -245,10 +245,64 @@ def full_go_checks(args, graph, files):
             schedule(args, ".", ["go", "test", "-vet=off", "-count=1", *extra])
 
 
+def check_split_modules(args, scratch, names):
+    # The workspace makes every local module importable, even without a
+    # requirement. Replace sources in disposable manifests, never add requires.
+    modules = [module for module in MODULES[1:] if any(
+        name.startswith(module + "/") and name.endswith((".go", "/go.mod", "/go.sum")) for name in names)]
+    if not modules or args.run:
+        return
+    workspace(scratch)
+    entries = subprocess.check_output(["go", "list", "-m", "-f", "{{.Path}}\t{{.Dir}}"], text=True)
+    local = [entry.split("\t", 1) for entry in entries.splitlines()]
+    version = "@v" + Path("VERSION").read_text().strip() if Path("VERSION").is_file() else ""
+    for module in modules:
+        metadata = scratch / "metadata" / module
+        manifest = "-modfile=" + str(metadata / "go.mod")
+        if not args.plan:
+            metadata.mkdir(parents=True)
+            shutil.copyfile(Path(module) / "go.mod", metadata / "go.mod")
+            if (Path(module) / "go.sum").is_file():
+                shutil.copyfile(Path(module) / "go.sum", metadata / "go.sum")
+            bindings = [f"-replace={name}{version}={directory}" for name, directory in local
+                        if Path(directory) != Path(module).resolve()]
+            subprocess.run(["go", "mod", "edit", manifest, *bindings], cwd=module,
+                           env=dict(os.environ, GOWORK="off"), check=True)
+        schedule(args, module, ["go", "list", "-test", "-deps", "-mod=readonly", manifest,
+                                "-f", "{{if .Error}}{{.Error}}{{end}}", "./..."], GOWORK="off")
+
+
+def check_platform_files(args, names, graph):
+    # Deleted files no longer appear in go list's IgnoredGoFiles. Use the
+    # toolchain's target list to recognize Go filename constraints as well.
+    candidates = [Path(name) for name in names if "_" in Path(name).name
+                  and Path(name).parent.as_posix() in graph]
+    if not candidates or args.run:
+        return
+    targets = set(subprocess.check_output(["go", "tool", "dist", "list"], text=True).splitlines())
+    systems = {target.partition("/")[0] for target in targets}
+    arches = {target.partition("/")[2] for target in targets}
+    host, native = subprocess.check_output(["go", "env", "GOOS", "GOARCH"], text=True).splitlines()
+    checks = {}
+    for file in candidates:
+        parts = file.stem.removesuffix("_test").split("_")[1:]
+        arch = parts.pop() if parts and parts[-1] in arches else native
+        system = parts[-1] if parts and parts[-1] in systems else host
+        if (system, arch) == (host, native):
+            continue
+        if f"{system}/{arch}" not in targets:
+            print(f"{file}: verify the target platform separately ({system}/{arch} unavailable).")
+            continue
+        checks.setdefault((system, arch), set()).add("./" + file.parent.as_posix())
+    for (system, arch), packages in sorted(checks.items()):
+        schedule(args, ".", ["go", "vet", *sorted(packages)], GOOS=system, GOARCH=arch)
+
+
 def go_checks(args, scratch, changed, full):
     from changed_go import GENERATED_RUNNERS, select_packages
     graph, ignored, fixtures, test_files = package_graph(workspace(scratch))
     files = ["./" + f for f in changed if Path(f).is_file()]
+    check_platform_files(args, (name for name in changed if name in ignored or not Path(name).exists()), graph)
     selected = None
     if ignored.intersection(changed):
         print("Platform-specific sources require CI on the target platform.")
@@ -287,7 +341,7 @@ def go_checks(args, scratch, changed, full):
 
 
 def classify(names, full):
-    from changed_sdk import KOTLIN_INTEROP, NODE_CONFIG, SDK_DIRS, SDK_RELEASE_FILES
+    from changed_sdk import KOTLIN_CONSUMER, KOTLIN_INTEROP, NODE_CONFIG, SDK_DIRS, SDK_RELEASE_FILES
     go, docs, scripts = [], [], []
     modules = set()
     notices = SDK_RELEASE_FILES | {"LICENSE", "NOTICE"} | {m + "/NOTICE" for m in MODULES[1:]}
@@ -296,12 +350,14 @@ def classify(names, full):
             raise ValueError(f"refusing to follow changed symlink {name!r}")
         if name.startswith("tests/go-consumer/"):
             modules.add("tests/go-consumer")
+        elif name == "benchmark/compare/fixture/echo.luxo":
+            modules.add("benchmark/compare")
         elif name.startswith("benchmark/compare/") and name.endswith((".go", "/go.mod", "/go.sum")):
             parent = next((d for d in Path(name).parents if (d / "go.mod").is_file()), None)
             if not parent or parent == Path(".") or not Path(name).exists() and name.endswith("/go.mod"):
                 raise ValueError(f"cannot locate the changed benchmark module for {name!r}")
             modules.add(parent.as_posix())
-        elif name.startswith(KOTLIN_INTEROP + "/"):
+        elif name.startswith((KOTLIN_INTEROP + "/", KOTLIN_CONSUMER + "/")):
             continue
         elif name.endswith(".go"):
             go.append(name)
@@ -320,6 +376,14 @@ def classify(names, full):
     return go, docs, scripts, modules, full
 
 
+def comparison_path(compare, name):
+    relative = Path(name).relative_to("benchmark/compare")
+    parts = relative.parts
+    if len(parts) >= 2 and parts[0] == "postgres" and f"benchmark/compare/postgres/{parts[1]}" in INDEPENDENT_MODULES:
+        return compare.parent.joinpath(*parts[1:])
+    return compare / relative
+
+
 def independent_checks(args, modules, scratch, names):
     prefixes = tuple(module + "/" for module in modules)
     static_files(args, ["./" + f for f in sorted(names)
@@ -329,11 +393,15 @@ def independent_checks(args, modules, scratch, names):
         stage = scratch / "comparison"
         compare = stage / "benchmark/compare"
         schedule(args, ".", [sys.executable, "-B", "benchmark/compare/stage_release.py", "--worktree", str(stage)])
+        if not args.plan:
+            for name in sorted(names):
+                if (name.startswith("benchmark/compare/") and name.endswith((".go", "/go.mod", "/go.sum"))
+                        and Path(name).is_file() and not comparison_path(compare, name).is_file()):
+                    raise ValueError(f"missing staged source: {name}")
         if "benchmark/compare" in comparison_modules:
             schedule(args, compare, ["go", "run", "-mod=readonly", "./cmd/generate"], GOWORK="off")
         for directory in sorted(comparison_modules):
-            module = Path(directory).relative_to("benchmark/compare")
-            staged = compare.parent / module.name if module.parts[:1] == ("postgres",) else compare / module
+            staged = comparison_path(compare, directory)
             schedule(args, staged, ["go", "vet", "-mod=readonly", "./..."], GOWORK="off")
             if not args.static:
                 schedule(args, staged, ["go", "test", "-mod=readonly", "-vet=off", "./..."], GOWORK="off")
@@ -412,6 +480,7 @@ def check(args, scratch):
     go, docs, scripts, modules, full = classify(names, args.all)
     if args.run and not go:
         raise ValueError("--run requires changed Go files")
+    check_split_modules(args, scratch, names)
     affected = go_checks(args, scratch, go, full) if full or go else {}
     if args.run:
         return

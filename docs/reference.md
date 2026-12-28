@@ -1210,7 +1210,9 @@ From the core checkout, run `./scripts/check` with Python 3.9+, the project Go t
 
 A change to a Go test selects its package. Production changes also select reverse dependencies, test imports and known consumers of generated code. Unrecognized paths expand to full Go checks. The checker keeps build tags and parallelism and ignores inherited Go test filters and source overlays.
 
-Go stops at nested `go.mod` files. When adding a module, register its local and CI checks. Run `./scripts/check --module-layout` to verify the staged list. For benchmark changes, the checker stages the selected modules in a temporary workspace and runs their checks without changing dependency files or launching a benchmark campaign.
+Go stops at nested `go.mod` files. When adding a module, register its local and CI checks. Run `./scripts/check --module-layout` to verify the staged list. For changes to the CLI or a Go adapter, the default check and commit hook also resolve that module's dependencies outside `go.work` using temporary copies of its manifests. This catches missing requirements without editing your files.
+
+Changes to Go comparison code or its echo fixture run the affected modules in a temporary workspace without launching a benchmark campaign. Edits under `tests/kotlin-consumer/` run offline Gradle generation and compilation with the checked-in Schema served on a temporary loopback port.
 
 For an exact name such as `^TestTransactionResultTypes$`, the checker narrows vet and test to affected packages whose active test files contain that name. A wider pattern keeps all affected packages. A focused run needs a passing test with no skipped parent. Use the plain command to check the entire change before submitting.
 

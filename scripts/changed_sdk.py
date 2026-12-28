@@ -15,6 +15,7 @@ KOTLIN = "packages/kotlin"
 VSCODE = "editors/vscode"
 INTEROP = "tests/sdk-interop"
 KOTLIN_INTEROP = INTEROP + "/kotlin"
+KOTLIN_CONSUMER = "tests/kotlin-consumer"
 SDK_DIRS = tuple(directory + "/" for directory in (CLIENT, DART, KOTLIN, REACT, VITE, VSCODE))
 SDK_RELEASE_FILES = {f"{directory}/{name}" for directory in (CLIENT, REACT, VITE, DART, VSCODE)
                      for name in ("LICENSE", "NOTICE")}
@@ -32,9 +33,10 @@ DART_WEB_TESTS = ("test/int64_test.dart", "test/int64_codec_test.dart", "test/in
                   "test/codec_test.dart", "test/codec_text_test.dart", "test/unicode_test.dart")
 DART_WEB_INPUTS = {f"{DART}/lib/luxo_client.dart"} | {f"{DART}/{path}" for path in DART_WEB_TESTS} | {
     f"{DART}/lib/src/{name}.dart" for name in (
-        "codec", "error", "error_codec", "int64", "int64_validation", "json", "json_parameter_writer",
-        "json_parameters", "json_reader", "json_writer", "socket", "transport", "uint64", "unicode",
-        "wire_reader", "wire_writer",
+        "buffered_http_response", "codec", "deadline", "error", "error_codec", "int64",
+        "int64_validation", "json", "json_parameter_writer", "json_parameters", "json_reader",
+        "json_writer", "schema", "schema_ids", "selection", "socket", "transport", "uint64",
+        "unicode", "wire_reader", "wire_writer",
     )
 }
 KOTLIN_CI_INPUTS = (".gradle", ".gradle.kts", "/gradle.properties",
@@ -102,6 +104,12 @@ def sdk_checks(changed: list[str], *, go_interop=False, go_editor=False) -> list
             ":test", ":gradle-plugin:test",
             "--tests", "*LuxoGradlePluginTest", "--tests", "*SelectionCompilationTest",
         ]))
+    if under(KOTLIN_CONSUMER):
+        checks.append((KOTLIN_CONSUMER, [
+            "python3", "-B", "../../scripts/changed_sdk.py", "--kotlin-consumer",
+            "gradle", "--offline", "--no-daemon", "--warning-mode", "fail",
+            "--project-cache-dir", ".tmp/gradle-cache", "luxoGenerate", "compileKotlin",
+        ]))
     if kotlin_interop:
         gradle = ["gradle", "--offline", "-p", KOTLIN_INTEROP, "build", "--no-daemon", "--warning-mode", "fail"]
         for flags in ([], ["-gateway"], ["-enum-upgrade"], ["-enum-upgrade", "-gateway"]):
@@ -142,7 +150,74 @@ def dart_test_command(config: Path, tests: list[str]) -> list[str]:
     raise ValueError("package:test is missing from the Dart package configuration")
 
 
+def kotlin_consumer(command: list[str]) -> int:
+    import shutil
+    from tempfile import TemporaryDirectory
+
+    root = Path(__file__).resolve().parents[1]
+    scratch_root = root / ".tmp"
+    if scratch_root.is_symlink():
+        raise OSError("expected .tmp to be a directory in this checkout")
+    scratch_root.mkdir(exist_ok=True)
+    projects = {root / name for name in (KOTLIN, KOTLIN_CONSUMER, KOTLIN + "/gradle-plugin")}
+
+    def skip_outputs(directory, names):
+        skipped = {".gradle", ".kotlin", ".tmp", ".git"}
+        if Path(directory) in projects:
+            skipped.add("build")
+        return skipped
+
+    # Keep the consumer and its included Gradle build in the same layout, but
+    # keep old generated classes out of the compile and leave local builds intact.
+    with TemporaryDirectory(dir=scratch_root, prefix="kotlin-consumer-") as scratch:
+        snapshot = Path(scratch)
+        for name in ("VERSION", "LICENSE", "NOTICE"):
+            shutil.copyfile(root / name, snapshot / name)
+        for project in (KOTLIN, KOTLIN_CONSUMER):
+            shutil.copytree(root / project, snapshot / project, ignore=skip_outputs)
+        return compile_kotlin_consumer(command, snapshot / KOTLIN_CONSUMER)
+
+
+def compile_kotlin_consumer(command: list[str], directory: Path) -> int:
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import subprocess
+    from threading import Thread
+
+    schema = (directory / "src/main/luxo/luxo.schema.json").read_bytes()
+    endpoint = "/luxo.schema.json"
+
+    class SchemaHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path.partition("?")[0] != endpoint:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(schema)))
+            self.end_headers()
+            self.wfile.write(schema)
+
+    # Keep generation on the checked-in fixture without overwriting it or
+    # running the consumer's live protocol verification task.
+    with ThreadingHTTPServer(("127.0.0.1", 0), SchemaHandler) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
+        thread.start()
+        try:
+            return subprocess.run([
+                *command, f"-Pluxo.endpoint=http://127.0.0.1:{server.server_port}{endpoint}",
+                "-Pluxo.schemaFile=.tmp/luxo.schema.json",
+            ], cwd=directory, check=False, env={**os.environ, "LUXO_INTROSPECTION_KEY": ""}).returncode
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--kotlin-consumer"]:
+        try:
+            sys.exit(kotlin_consumer(sys.argv[2:]))
+        except OSError as error:
+            sys.exit(f"Cannot check the local Kotlin consumer: {error}")
     try:
         argv = dart_test_command(Path(".dart_tool/package_config.json"), sys.argv[1:])
         os.execvp(argv[0], argv)

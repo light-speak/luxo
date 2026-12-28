@@ -65,9 +65,35 @@ def copy_harness(compare, destination):
 
 def stage_worktree(compare, destination):
     """Lay out the comparison modules while binding Luxo to the current sources."""
+    if destination.resolve().is_relative_to(compare.resolve()):
+        raise ValueError('stage the worktree outside the comparison source directory')
     destination.mkdir(mode=0o700)
+    (destination / '.tmp').mkdir(mode=0o700)
     (destination / 'luxo').symlink_to(compare.parents[1], target_is_directory=True)
-    return copy_harness(compare, destination)
+    target = destination / 'benchmark' / 'compare'
+    # A developer checkout may add packages or embed new assets. The archived
+    # release runner's fixed file list must not decide which sources are tested.
+    caches = shutil.ignore_patterns('.git', '.tmp', '__pycache__', 'node_modules',
+                                   '.gradle', '.kotlin', '.dart_tool', '.build')
+
+    def omit_outputs(directory, names):
+        skipped = set(caches(directory, names))
+        relative = Path(directory).relative_to(compare)
+        if relative == Path('internal'):
+            skipped.add('generated')
+        if relative in (Path('browser'), Path('sdk/ts')):
+            skipped.add('dist')
+        return skipped
+
+    shutil.copytree(compare, target, ignore=omit_outputs, symlinks=True)
+    for directory in ('internal', 'postgres'):
+        if (target / directory).is_symlink():
+            raise ValueError(f'expected a directory in comparison staging: {directory}')
+    for module in QUERY_MODULES:
+        source = target / 'postgres' / module
+        if source.is_dir():
+            source.rename(target.parent / module)
+    return target
 
 
 def checkout_source(repository, target, revision):

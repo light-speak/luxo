@@ -96,6 +96,11 @@ class ChangedSDKTest(unittest.TestCase):
             "lib/luxo_client.dart", "lib/src/transport.dart", "lib/src/int64.dart",
             "lib/src/int64_validation.dart", "lib/src/unicode.dart", "lib/src/uint64.dart",
             "lib/src/json_parameters.dart", "test/int64_json_test.dart",
+            "lib/src/buffered_http_response.dart",
+            "lib/src/deadline.dart",
+            "lib/src/schema.dart",
+            "lib/src/schema_ids.dart",
+            "lib/src/selection.dart",
         ):
             with self.subTest(path=path):
                 checks = sdk_checks([f"{DART}/{path}"])
@@ -155,6 +160,17 @@ class ChangedSDKTest(unittest.TestCase):
             "--tests", "*LuxoGradlePluginTest", "--tests", "*SelectionCompilationTest",
         ])
         self.assertNotIn("build", argv)
+
+    def test_external_kotlin_consumer_selects_only_generation_and_compile(self):
+        root = "tests/kotlin-consumer"
+        for path in ("settings.gradle.kts", "src/main/kotlin/app/Main.kt", "src/main/luxo/luxo.schema.json"):
+            with self.subTest(path=path):
+                self.assertEqual(sdk_checks([root + "/" + path]), [
+                    (root, ["python3", "-B", "../../scripts/changed_sdk.py", "--kotlin-consumer",
+                            "gradle", "--offline", "--no-daemon", "--warning-mode", "fail",
+                            "--project-cache-dir", ".tmp/gradle-cache", "luxoGenerate", "compileKotlin"]),
+                ])
+        self.assertEqual(sdk_checks([root + "-other/build.gradle.kts"]), [])
 
     def test_kotlin_fixture_runs_all_live_topologies_without_other_sdks(self):
         for path in ("build.gradle.kts", "settings.gradle.kts", "src/main/kotlin/app/GoProtocolConsumer.kt"):

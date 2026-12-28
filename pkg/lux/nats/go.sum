@@ -1,6 +1,6 @@
 github.com/klauspost/compress v1.20.2 h1:v5tiZvm1KGLyg5d5oXdXe3lsSPrbEUiKoXGia//I7Qo=
 github.com/klauspost/compress v1.20.2/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
-github.com/light-speak/luxo v1.0.0-beta.3 h1:q7RSGoI550ctyxGn686ciJp0dXJGZxEt059uiHt/hHw=
+github.com/light-speak/luxo v1.0.0-beta.3 h1:0f8ijjOXN65sVXBaHsgyq+SMtZ0gWRtvbc/oqu/7W4g=
 github.com/light-speak/luxo v1.0.0-beta.3/go.mod h1:S2FGarP+3iiTMhQJMBr+3ISkzn0NH5LtzGapZGNrW9k=
 github.com/nats-io/nats.go v1.56.0 h1:z1p2yNGsIEoz1j6QhRMmZi4WEiaPBXBeg6qMIM27wzY=
 github.com/nats-io/nats.go v1.56.0/go.mod h1:y+DZoD1oBOYfZTU681eTUiUjI0vbqYGixNVFHcjHJ0k=

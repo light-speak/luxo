@@ -36,8 +36,10 @@ type listedPackage struct {
 	EmbedFiles   []string
 }
 
+var exitScope = os.Exit
+
 func main() {
-	os.Exit(scopeCommand(os.Args[1:], os.Stdout, os.Stderr, listBenchmarkInputs))
+	exitScope(scopeCommand(os.Args[1:], os.Stdout, os.Stderr, listBenchmarkInputs))
 }
 
 func scopeCommand(args []string, output, errorOutput io.Writer, lister dependencyLister) int {

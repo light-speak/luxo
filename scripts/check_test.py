@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -34,7 +35,8 @@ class CheckTest(unittest.TestCase):
         self.write("pkg/a/a.go", "package a\n\nconst X = 1\n")
         self.write("pkg/b/b.go", 'package b\n\nimport "example.org/check/pkg/a"\n\nconst Y = a.X\n')
         self.write("pkg/c/c.go", "package c\n")
-        self.write("cmd/luxo/go.mod", "module example.org/check/cmd/luxo\n\ngo 1.23\n")
+        self.write("cmd/luxo/go.mod", "module example.org/check/cmd/luxo\n\ngo 1.23\n\n"
+                   "require example.org/check v0.0.0\n")
         self.write("cmd/luxo/main.go", 'package main\n\nimport _ "example.org/check/pkg/b"\n\nfunc main() {}\n')
         self.write("scripts/example.go", "package scripts\n")
         for name in ("check", "pre-commit", "check-go.sh", "changed_go.py", "changed_sdk.py"):
@@ -98,6 +100,38 @@ class CheckTest(unittest.TestCase):
         self.assertFalse((self.root / "go.work").exists())
         self.assertFalse((self.root / "go.work.sum").exists())
 
+    def test_split_module_needs_its_own_requirements_for_sources_and_tests(self):
+        prefix = "github.com/light-speak/luxo"
+        plugin = prefix + "/pkg/lux/nats"
+        version = "1.0.0-test.1"
+        self.write("VERSION", version + "\n")
+        self.write("go.mod", f"module {prefix}\n\ngo 1.23\n")
+        self.write("pkg/b/b.go", "package b\n")
+        self.write("pkg/lux/nats/go.mod", f"module {plugin}\n\ngo 1.23\n")
+        self.write("pkg/lux/nats/nats.go", "package nats\n")
+        manifest = f"module {prefix}/cmd/luxo\n\ngo 1.23\n\nrequire {prefix} v{version}\n"
+        self.write("cmd/luxo/go.mod", manifest)
+        self.write("cmd/luxo/main.go", f'package main\n\nimport _ "{prefix}/pkg/a"\n\nfunc main() {{}}\n')
+        self.git("add", ".")
+        base = self.git("write-tree")
+        self.git("update-ref", "HEAD", self.git("commit-tree", base, "-p", "HEAD", "-m", "split modules"))
+        for filename in ("extra.go", "extra_test.go"):
+            with self.subTest(filename=filename):
+                file = "cmd/luxo/" + filename
+                self.write(file, f'package main\n\nimport _ "{plugin}"\n')
+                self.git("add", file)
+                self.assertIn(plugin, self.check(fail=True))
+                self.write("cmd/luxo/go.mod", manifest + f"require {plugin} v{version}\n")
+                self.assertIn(plugin, self.check("--staged", "--static", fail=True))
+                self.write("cmd/luxo/go.mod", manifest)
+                self.write(file, f'package main\n\nimport _ "{prefix}/pkg/b"\n')
+                self.git("add", file)
+                self.assertIn("-mod=readonly", self.check("--staged", "--static"))
+                self.assertFalse((self.root / "cmd/luxo/go.sum").exists())
+                self.assertEqual((self.root / "cmd/luxo/go.mod").read_text(), manifest)
+                (self.root / file).unlink()
+                self.git("add", "cmd/luxo")
+
     def test_hook_validates_index_not_unstaged_edits(self):
         self.write("pkg/a/a.go", "package a\nconst X=2\n")
         self.git("add", "pkg/a")
@@ -151,6 +185,17 @@ class CheckTest(unittest.TestCase):
         self.write("tests/sdk-interop/scoped.go", "//go:build ignore\n\npackage interop\n\nconst Z=43\n")
         self.git("add", "tests")
         self.assertIn("tests/sdk-interop/scoped.go", self.check(hook=True, fail=True))
+
+    def test_deleted_platform_file_is_checked_on_its_target(self):
+        goos = "windows" if os.name != "nt" else "linux"
+        impl = f"pkg/a/impl_{goos}.go"
+        self.write(impl, "package a\n\nconst platformValue = 1\n")
+        self.write(f"pkg/a/use_{goos}.go", "package a\n\nconst Value = platformValue\n")
+        self.git("add", "pkg/a")
+        self.git("update-ref", "HEAD", self.git("commit-tree", self.git("write-tree"), "-p", "HEAD", "-m", "platform"))
+        self.git("rm", impl)
+        self.assertIn(f"GOOS={goos}", self.check("--staged", "--plan"))
+        self.assertIn("undefined: platformValue", self.check(hook=True, fail=True))
 
     def test_focused_checks_never_claim_success_for_an_empty_selection(self):
         self.write("pkg/a/a_test.go", 'package a\n\nimport "testing"\n\nfunc TestGood(t *testing.T) {}\n')
@@ -360,6 +405,32 @@ class CheckTest(unittest.TestCase):
             self.assertIn(f"/{directory}] GOWORK=off go test -mod=readonly -vet=off ./...", plan)
         self.assertNotIn("lint.sh", plan)
 
+    def test_comparison_executes_untracked_root_tests_and_new_packages(self):
+        directory = "benchmark/compare"
+        self.write(f"{directory}/go.mod", "module example.org/bench\n\ngo 1.23\n")
+        self.write(f"{directory}/cmd/generate/main.go", "package main\n\nfunc main() {}\n")
+        script = Path(directory) / "stage_release.py"
+        shutil.copy(SCRIPTS.parent / script, self.root / script)
+        self.git("add", directory)
+        base = self.git("write-tree")
+        self.write(f"{directory}/regression_test.go", 'package bench\n\nimport "testing"\n\n'
+                   'func TestRegression(t *testing.T) { t.Fatal("root failure") }\n')
+        self.assertIn("root failure", self.check("--base", base, fail=True))
+        self.write(f"{directory}/tool/tool.go", "package tool\n\nvar Broken = undefinedSymbol\n")
+        self.assertIn("undefinedSymbol", self.check("--base", base, "--static", fail=True))
+        self.write(f"{directory}/internal/generated/extra.go", "package generated\n")
+        self.assertIn("missing staged source: benchmark/compare/internal/generated/extra.go",
+                      self.check("--base", base, fail=True))
+
+    def test_echo_fixture_runs_real_generator_without_core_suite(self):
+        self.write("benchmark/compare/go.mod", "module test.org/benchmark\n")
+        self.git("add", "benchmark/compare")
+        self.write("benchmark/compare/fixture/echo.luxo", "api echo() {}\n")
+        plan = self.check("--base", self.git("write-tree"), "--plan")
+        self.assertIn("go run -mod=readonly ./cmd/generate", plan)
+        self.assertIn("benchmark/compare] GOWORK=off go test -mod=readonly", plan)
+        self.assertNotIn("lint.sh", plan)
+
     def test_microservice_only_change_does_not_build_unrelated_fixtures(self):
         self.write("benchmark/compare/microservices/kitex/go.mod", "module test.org/kitex\n")
         plan = self.check("--plan")
@@ -421,6 +492,87 @@ class CheckTest(unittest.TestCase):
         self.assertIn("go run ./tests/sdk-interop", plan)
         for command in ("pnpm", "dart", "lint.sh"):
             self.assertNotIn(command, plan)
+
+    def test_external_kotlin_consumer_runs_offline_compilation_from_its_schema(self):
+        for name in ("VERSION", "LICENSE", "NOTICE"):
+            self.write(name, "fixture\n")
+        self.write("packages/kotlin/settings.gradle.kts", "")
+        self.write("packages/kotlin/gradle-plugin/build/stale.jar", "old")
+        self.write("tests/kotlin-consumer/.tmp/generated/Stale.kt", "old")
+        self.git("add", "VERSION", "LICENSE", "NOTICE", "packages/kotlin/settings.gradle.kts")
+        self.git("update-ref", "HEAD", self.git("commit-tree", self.git("write-tree"), "-p", "HEAD", "-m", "sdk"))
+        self.write(".git/info/exclude", "packages/kotlin/gradle-plugin/build/\n")
+        self.write("tests/kotlin-consumer/src/main/luxo/luxo.schema.json", '{"fixture":true}\n')
+        probe = self.root / ".tmp/kotlin-consumer.json"
+        self.env["KOTLIN_CONSUMER_PROBE"] = str(probe)
+        self.write(".tmp/bin/gradle", """#!/usr/bin/env python3
+from contextlib import closing
+import http.client
+import json
+import os
+from pathlib import Path
+import sys
+from urllib.parse import urlsplit
+
+args = sys.argv[1:]
+assert Path("../../packages/kotlin/settings.gradle.kts").exists()
+assert not Path("../../packages/kotlin/gradle-plugin/build/stale.jar").exists()
+assert not Path(".tmp/generated/Stale.kt").exists()
+Path(".tmp").mkdir(exist_ok=True)
+Path(".tmp/probe").write_text("local")
+endpoint = urlsplit(next(item.split("=", 1)[1] for item in args if item.startswith("-Pluxo.endpoint=")))
+with closing(http.client.HTTPConnection(endpoint.hostname, endpoint.port, timeout=5)) as conn:
+    conn.request("GET", endpoint.path + "?$schema")
+    response = conn.getresponse()
+    schema = response.read().decode()
+    status = response.status
+    conn.request("GET", "/other.json")
+    missing = conn.getresponse()
+    missing.read()
+    Path(os.environ["KOTLIN_CONSUMER_PROBE"]).write_text(json.dumps({
+        "args": args, "cwd": os.getcwd(), "host": endpoint.hostname, "port": endpoint.port,
+        "schema": schema, "status": status, "other": missing.status,
+    }))
+sys.exit(int(os.environ.get("KOTLIN_CONSUMER_EXIT", "0")))
+""")
+        (self.tools / "gradle").chmod(0o700)
+
+        plan = self.check("--plan")
+        self.assertIn("[tests/kotlin-consumer]", plan)
+        self.assertIn("luxoGenerate compileKotlin", plan)
+        for unexpected in ("go test", "go vet", "pnpm", "dart", ":gradle-plugin:test", "sdk-interop"):
+            self.assertNotIn(unexpected, plan)
+        self.assertFalse(probe.exists())
+        self.assertNotIn("gradle", self.check("--static", "--plan"))
+        self.check("--static")
+        self.assertFalse(probe.exists())
+
+        self.check()
+        run = json.loads(probe.read_text())
+        staged = Path(run["cwd"])
+        self.assertIn(self.root / ".tmp", staged.parents)
+        self.assertFalse(staged.exists())
+        self.assertFalse((self.root / "tests/kotlin-consumer/.tmp/probe").exists())
+        self.assertEqual((self.root / "tests/kotlin-consumer/.tmp/generated/Stale.kt").read_text(), "old")
+        self.assertEqual((run["host"], run["schema"], run["status"], run["other"]),
+                         ("127.0.0.1", '{"fixture":true}\n', 200, 404))
+        self.assertIn("--offline", run["args"])
+        self.assertIn("-Pluxo.schemaFile=.tmp/luxo.schema.json", run["args"])
+        self.assertIn("luxoGenerate", run["args"])
+        self.assertIn("compileKotlin", run["args"])
+        self.assertNotIn("build", run["args"])
+        with self.assertRaises(ConnectionRefusedError):
+            socket.create_connection((run["host"], run["port"]), timeout=1)
+        self.git("add", "tests/kotlin-consumer/src")
+        self.write("tests/kotlin-consumer/src/main/luxo/luxo.schema.json", '{"unstaged":true}\n')
+        self.check("--staged")
+        self.assertEqual(json.loads(probe.read_text())["schema"], run["schema"])
+        self.env["KOTLIN_CONSUMER_EXIT"] = "9"
+        self.assertIn("exit status 9", self.check(fail=True))
+        failed = json.loads(probe.read_text())
+        self.assertFalse(Path(failed["cwd"]).exists())
+        with self.assertRaises(ConnectionRefusedError):
+            socket.create_connection((failed["host"], failed["port"]), timeout=1)
 
     def test_mobile_examples_check_the_generated_endpoints_without_go_suites(self):
         for file in ("packages/dart/lib/src/codegen.dart", "packages/kotlin/src/main/kotlin/com/luxo/client/Codegen.kt"):
