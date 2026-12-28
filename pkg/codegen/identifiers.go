@@ -25,7 +25,7 @@ func receiverName(name string) string {
 }
 
 func validateStableIDs(ids StableIDs) error {
-	if _, err := wire.ValidateSpace("apis", ids.APIs, func(id int) int { return id }, codec.MaxAPIID); err != nil {
+	if _, err := wire.ValidateSpace("apis", ids.APIs, func(id int) int { return id }, codec.MaxAPIID, nil); err != nil {
 		return err
 	}
 	for _, group := range []struct {
@@ -41,7 +41,7 @@ func validateStableIDs(ids StableIDs) error {
 			if name == "" {
 				return fmt.Errorf("stable IDs %s has an empty declaration name", group.name)
 			}
-			if _, err := wire.ValidateSpace(name, assigned, func(id int) int { return id }, group.limit); err != nil {
+			if _, err := wire.ValidateSpace(name, assigned, func(id int) int { return id }, group.limit, nil); err != nil {
 				return fmt.Errorf("%s: %w", group.name, err)
 			}
 		}

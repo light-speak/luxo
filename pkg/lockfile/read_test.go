@@ -3,6 +3,8 @@ package lockfile
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -110,6 +112,37 @@ func TestReadLockRejectsTruncationAndIncorrectTypes(t *testing.T) {
 	}
 }
 
+func TestRepeatedLockNamesAreLocalAndOwned(t *testing.T) {
+	lf := New()
+	for i := range 160 {
+		key := fmt.Sprintf("field_%03d_key", i)
+		lf.Models[key] = &ModelLock{Service: "catalog", NextID: 4, Fields: map[string]Field{
+			"id": {ID: 1, Type: "Int"},
+			key:  {ID: 2, Type: "String"},
+			"标签": {ID: 3, Type: "String?"},
+		}}
+	}
+	raw, err := lf.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded := bytes.ReplaceAll(raw, []byte(`"id": {`), []byte(`"i\u0064": {`))
+	encoded = bytes.ReplaceAll(encoded, []byte(`"String"`), []byte(`"Str\u0069ng"`))
+	if bytes.Equal(encoded, raw) {
+		t.Fatal("fixture must contain escaped strings")
+	}
+	got, err := readLock(encoded)
+	clear(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roundTrip, err := got.Encode()
+	if err != nil || !bytes.Equal(roundTrip, raw) {
+		t.Fatalf("shared names changed the snapshot: %v", err)
+	}
+	assertBadRead(t, `{"version":3,"models":{"Entry":{"fields":{"id":{},"i\u0064":{}}}}}`, "duplicate lock name")
+}
+
 func TestReadLockPreservesDecodedNames(t *testing.T) {
 	raw := strings.ReplaceAll(completeLockJSON, "模型", `\ud83d\ude00`)
 	raw = strings.Replace(raw, `"名称"`, `"\u540d\u79f0"`, 1)
@@ -131,5 +164,75 @@ func TestReadLockCollectionBoundaries(t *testing.T) {
 	lf, err := readLock([]byte(`{"version":3,"next_api_id":-0,"models":{},"apis":{},"enums":{"E":[]}}`))
 	if err != nil || lf.NextAPIID != 0 || lf.Models == nil || lf.APIs == nil || lf.Enums["E"] != nil {
 		t.Fatalf("empty collections or signed zero changed: %v, %v", lf, err)
+	}
+}
+
+func TestReadLockKeepsSnapshotAndErrorAfterInputChanges(t *testing.T) {
+	valid := []byte(strings.Replace(completeLockJSON, `"type":"String"`, `"type":"\u0053tring"`, 1))
+	lf, err := readLock(valid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(valid)
+
+	invalid := []byte(strings.Replace(completeLockJSON, `"type":"String"`, `"type":"\uq000"`, 1))
+	partial, readErr := readLock(invalid)
+	var syntax *jsontext.SyntacticError
+	if partial != nil || !errors.As(readErr, &syntax) || syntax.ByteOffset == 0 {
+		t.Fatalf("expected syntax error with an offset, got %v, %v", partial, readErr)
+	}
+	message, offset, pointer := readErr.Error(), syntax.ByteOffset, syntax.JSONPointer
+	if !strings.Contains(message, "模型: 名称:") {
+		t.Fatalf("missing model and field context: %v", readErr)
+	}
+	clear(invalid)
+
+	again, err := readLock([]byte(completeLockJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if typ := lf.Models["模型"].Fields["名称"].Type; typ != "String" {
+		t.Fatalf("snapshot type changed after reading more input: %q", typ)
+	}
+	if got := lockJSON(t, again); got != lockJSON(t, lf) {
+		t.Fatalf("escaped and unescaped field types decode differently: %s", got)
+	}
+	if readErr.Error() != message || syntax.ByteOffset != offset || syntax.JSONPointer != pointer {
+		t.Fatalf("syntax error changed after reading more input: %v", readErr)
+	}
+}
+
+func TestLockInputReleasesBufferBetweenDecodes(t *testing.T) {
+	var src lockInput
+	for _, raw := range []string{completeLockJSON, `{"version":3,"models":{"truncated":`, completeLockJSON} {
+		data := []byte(raw)
+		lf, err := src.read(data)
+		clear(data)
+		if raw == completeLockJSON {
+			if err != nil || lf.Models["模型"].Fields["名称"].Type != "String" {
+				t.Fatalf("incomplete decoded snapshot: %v", err)
+			}
+		} else if err == nil || lf != nil {
+			t.Fatal("accepted truncated input")
+		}
+		if src.input.Cap() != 0 || src.decoder.InputOffset() != 0 || cap(src.decoder.UnreadBuffer()) != 0 {
+			t.Fatal("retained input data after decode")
+		}
+	}
+}
+
+func TestReadLockConcurrentInputs(t *testing.T) {
+	for i := range 8 {
+		t.Run(fmt.Sprint(i), func(t *testing.T) {
+			t.Parallel()
+			name := fmt.Sprintf("project_%d", i)
+			data := []byte(strings.ReplaceAll(completeLockJSON, "shop", name))
+			for range 32 {
+				lf, err := readLock(data)
+				if err != nil || lf.Models["模型"].Service != name || lf.APIs["read"].Service != name {
+					t.Fatalf("crossed lock input boundaries for %s: %v", name, err)
+				}
+			}
+		})
 	}
 }

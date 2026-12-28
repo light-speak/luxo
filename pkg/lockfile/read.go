@@ -6,12 +6,68 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
+	"sync"
 
 	"github.com/light-speak/luxo/internal/wire"
 )
 
+// Keep repeated names, service names and field types local to one decode.
+// A fixed table bounds scratch space even for files with only unique names.
+type lockReader struct {
+	decoder *jsontext.Decoder
+	names   [64]string
+}
+
+func (r *lockReader) intern(text string) string {
+	n := len(text)
+	if n == 0 {
+		return ""
+	}
+	// Check the full name on every hit. A collision only evicts the old entry.
+	index := uint(text[0]) + 3*uint(n) + 7*uint(text[n-1])
+	slot := &r.names[index%uint(len(r.names))]
+	if *slot != text {
+		*slot = strings.Clone(text)
+	}
+	return *slot
+}
+
+func (r *lockReader) readName() (string, error) {
+	t, err := readLockToken(r.decoder, '"')
+	if err != nil {
+		return "", err
+	}
+	return r.intern(t.String()), nil
+}
+
+// Reuse only the decoder's depth stacks. Names stay local to each read.
+type lockInput struct {
+	input   bytes.Buffer
+	decoder jsontext.Decoder
+}
+
+var lockInputs = sync.Pool{New: func() any { return new(lockInput) }}
+
 func readLock(data []byte) (*LockFile, error) {
-	d := jsontext.NewDecoder(bytes.NewBuffer(data), jsontext.AllowDuplicateNames(true))
+	src := lockInputs.Get().(*lockInput)
+	lf, err := src.read(data)
+	lockInputs.Put(src)
+	return lf, err
+}
+
+func (src *lockInput) read(data []byte) (*LockFile, error) {
+	src.input = *bytes.NewBuffer(data)
+	src.decoder.Reset(&src.input, jsontext.AllowDuplicateNames(true))
+	lf, err := decodeLock(&src.decoder)
+	// Both the buffer and decoder can reference the caller's entire lock.
+	src.input = bytes.Buffer{}
+	src.decoder.Reset(&src.input)
+	return lf, err
+}
+
+func decodeLock(d *jsontext.Decoder) (*LockFile, error) {
+	r := lockReader{decoder: d}
 	lf := new(LockFile)
 	err := readLockMembers(d, lockVersion|lockNextAPIID|lockModels|lockTypes|lockEvents|lockEnums|lockApis|lockRetiredParams, func(member lockMember) (err error) {
 		switch member {
@@ -21,19 +77,19 @@ func readLock(data []byte) (*LockFile, error) {
 				return versionError(lf.Version)
 			}
 		case lockNextAPIID:
-			lf.NextAPIID, err = readLockCounter(d)
+			lf.NextAPIID, err = r.readLockCounter()
 		case lockModels:
-			lf.Models, err = readLockMap(d, readModelLock)
+			lf.Models, err = readLockMap(&r, r.readModelLock)
 		case lockTypes:
-			lf.Types, err = readLockMap(d, readModelLock)
+			lf.Types, err = readLockMap(&r, r.readModelLock)
 		case lockEvents:
-			lf.Events, err = readLockMap(d, readModelLock)
+			lf.Events, err = readLockMap(&r, r.readModelLock)
 		case lockEnums:
-			lf.Enums, err = readLockMap(d, readNames)
+			lf.Enums, err = readLockMap(&r, r.readNames)
 		case lockApis:
-			lf.APIs, err = readLockMap(d, readAPILock)
+			lf.APIs, err = readLockMap(&r, r.readAPILock)
 		case lockRetiredParams:
-			lf.RetiredParams, err = readLockMap(d, readLockCounter)
+			lf.RetiredParams, err = readLockMap(&r, r.readLockCounter)
 		}
 		return err
 	})
@@ -49,25 +105,27 @@ func readLock(data []byte) (*LockFile, error) {
 	return lf, nil
 }
 
-func readModelLock(d *jsontext.Decoder) (*ModelLock, error) {
+func (r *lockReader) readModelLock() (*ModelLock, error) {
+	d := r.decoder
 	m := new(ModelLock)
 	err := readLockMembers(d, lockKind|lockService|lockNext|lockFields, func(member lockMember) (err error) {
 		switch member {
 		case lockKind:
 			m.Kind, err = readLockString(d)
 		case lockService:
-			m.Service, err = readLockString(d)
+			m.Service, err = r.readName()
 		case lockNext:
-			m.NextID, err = readLockCounter(d)
+			m.NextID, err = r.readLockCounter()
 		case lockFields:
-			m.Fields, err = readLockMap(d, readField)
+			m.Fields, err = readLockMap(r, r.readField)
 		}
 		return err
 	})
 	return m, err
 }
 
-func readAPILock(d *jsontext.Decoder) (*APILock, error) {
+func (r *lockReader) readAPILock() (*APILock, error) {
+	d := r.decoder
 	m := new(APILock)
 	err := readLockMembers(d, lockID|lockMode|lockAccess|lockService|lockNext|lockParams|lockResult|lockFilters|lockSorters, func(member lockMember) (err error) {
 		switch member {
@@ -78,17 +136,17 @@ func readAPILock(d *jsontext.Decoder) (*APILock, error) {
 		case lockAccess:
 			m.Access, err = readLockString(d)
 		case lockService:
-			m.Service, err = readLockString(d)
+			m.Service, err = r.readName()
 		case lockNext:
-			m.NextID, err = readLockCounter(d)
+			m.NextID, err = r.readLockCounter()
 		case lockParams:
-			m.Params, err = readLockMap(d, readField)
+			m.Params, err = readLockMap(r, r.readField)
 		case lockResult:
 			m.Result, err = readLockString(d)
 		case lockFilters:
-			m.Filters, err = readLockMap(d, readNames)
+			m.Filters, err = readLockMap(r, r.readNames)
 		case lockSorters:
-			m.Sorters, err = readNames(d)
+			m.Sorters, err = r.readNames()
 		}
 		return err
 	})
@@ -103,7 +161,8 @@ func readLabel[T ~uint8](d *jsontext.Decoder, parse func(string) (T, error)) (T,
 	return parse(value)
 }
 
-func readField(d *jsontext.Decoder) (Field, error) {
+func (r *lockReader) readField() (Field, error) {
+	d := r.decoder
 	var f Field
 	var options FieldOptions
 	err := readLockMembers(d, lockID|lockType|lockAccess|lockSource|lockRole|lockMissing, func(member lockMember) (err error) {
@@ -111,11 +170,11 @@ func readField(d *jsontext.Decoder) (Field, error) {
 		case lockID:
 			f.ID, err = readLockInt(d)
 		case lockType:
-			f.Type, err = readLockString(d)
+			f.Type, err = r.readName()
 		case lockAccess:
 			options.Access, err = readLabel(d, wire.ParseAccess)
 		case lockSource:
-			options.Source, err = readLockString(d)
+			options.Source, err = r.readName()
 		case lockRole:
 			options.Role, err = readLabel(d, wire.ParseRole)
 		case lockMissing:
@@ -157,7 +216,8 @@ func readMissing(d *jsontext.Decoder) (Missing, error) {
 	return m, err
 }
 
-func readNames(d *jsontext.Decoder) ([]string, error) {
+func (r *lockReader) readNames() ([]string, error) {
+	d := r.decoder
 	if _, err := readLockToken(d, '['); err != nil {
 		return nil, err
 	}
@@ -198,7 +258,8 @@ func readLockMembers(d *jsontext.Decoder, allowed lockMember, visit func(lockMem
 	}
 }
 
-func readLockMap[T any](d *jsontext.Decoder, read func(*jsontext.Decoder) (T, error)) (map[string]T, error) {
+func readLockMap[T any](r *lockReader, read func() (T, error)) (map[string]T, error) {
+	d := r.decoder
 	if _, err := readLockToken(d, '{'); err != nil {
 		return nil, err
 	}
@@ -211,11 +272,11 @@ func readLockMap[T any](d *jsontext.Decoder, read func(*jsontext.Decoder) (T, er
 		if end {
 			return values, nil
 		}
-		name := key.String()
+		name := r.intern(key.String())
 		if _, exists := values[name]; exists {
 			return nil, fmt.Errorf("duplicate lock name %q", name)
 		}
-		value, err := read(d)
+		value, err := read()
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
@@ -240,8 +301,8 @@ func readLockNameOrEnd(d *jsontext.Decoder, end jsontext.Kind) (jsontext.Token, 
 
 // The exhausted API and event counters are one past the largest signed
 // 32-bit ID, even when the compiler itself runs on a 32-bit host.
-func readLockCounter(d *jsontext.Decoder) (int64, error) {
-	t, err := readLockToken(d, '0')
+func (r *lockReader) readLockCounter() (int64, error) {
+	t, err := readLockToken(r.decoder, '0')
 	if err != nil {
 		return 0, err
 	}

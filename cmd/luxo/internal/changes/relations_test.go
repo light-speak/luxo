@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/light-speak/luxo/pkg/lockfile"
 	"github.com/light-speak/luxo/pkg/lux/schema"
 )
 
@@ -224,5 +225,170 @@ func TestChangedRelationsIdentifyModuleMove(t *testing.T) {
 	if len(details) != 1 || details[0].Before == details[0].After ||
 		!strings.Contains(details[0].Before, "shop") || !strings.Contains(details[0].After, "billing") {
 		t.Fatalf("module move must identify both endpoints: %+v", details)
+	}
+}
+
+func TestCompareRejectsDirectRelationMetadataContradictingLock(t *testing.T) {
+	direct := strings.Replace(relationFixture, "@via(memberships.team)", "@by(external -> owner)", 1)
+	base := compiledProject(t, direct)
+	for _, tc := range []struct {
+		name, model, field string
+		edit               func(*schema.Field)
+	}{
+		{"unknown local key", "User", "teams", func(field *schema.Field) { field.LocalKey = "missing" }},
+		{"unknown remote key", "User", "teams", func(field *schema.Field) { field.RemoteKey = "missing" }},
+		{"different key types", "User", "teams", func(field *schema.Field) { field.RemoteKey = "id" }},
+		{"a relation is not a key", "User", "teams", func(field *schema.Field) { field.LocalKey = "memberships" }},
+		{"wrong target service", "User", "teams", func(field *schema.Field) { field.TargetModule = "wrong" }},
+		{"missing target service", "User", "teams", func(field *schema.Field) { field.TargetModule = "" }},
+		{"unrelated resolver", "User", "teams", func(field *schema.Field) { field.ForeignKey = "owner" }},
+		{"single kind on list", "User", "teams", func(field *schema.Field) { field.RelationKind = schema.RelationHasOne }},
+		{"list kind on single", "Membership", "team", func(field *schema.Field) { field.RelationKind = schema.RelationHasMany }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := compiledProject(t, direct)
+			editPublicModelSchema(t, target, func(doc *schema.Schema) {
+				tc.edit(doc.Models[tc.model].FieldByName(tc.field))
+			})
+			for _, pair := range [][2]string{{base, target}, {target, base}, {target, target}} {
+				report, err := Compare(t.Context(), Input{Directory: pair[0]}, Input{Directory: pair[1]})
+				if err == nil || !strings.Contains(err.Error(), tc.model+"."+tc.field) || report.FormatVersion != 0 {
+					t.Fatalf("inconsistent direct relation yielded report %+v / %v", report, err)
+				}
+			}
+		})
+	}
+}
+
+func TestCompareChecksStoredRelationKeysIncludingHiddenColumns(t *testing.T) {
+	const src = `model Item @noTime {
+  id: Int @id
+  code: String @hidden
+  weight: Float
+  val entryCount: Int get @count(entries)
+  entries: [Entry] @by(code -> parent)
+}
+model Entry @noTime {
+  id: Int @id
+  parent: String? @hidden
+  quantity: Float
+}`
+	base := compiledProject(t, src)
+	if report := compareFixtures(t, base, base); len(report.Changes) != 0 {
+		t.Fatal("hidden stored keys must be checked against the lock")
+	}
+	for _, tc := range []struct{ local, remote string }{
+		{"entryCount", "id"},
+		{"weight", "quantity"},
+	} {
+		bad := compiledProject(t, src)
+		editPublicModelSchema(t, bad, func(doc *schema.Schema) {
+			field := doc.Models["Item"].FieldByName("entries")
+			field.LocalKey, field.RemoteKey = tc.local, tc.remote
+		})
+		report, err := Compare(t.Context(), Input{Directory: bad}, Input{Directory: bad})
+		if err == nil || !strings.Contains(err.Error(), "Item.entries") || report.FormatVersion != 0 {
+			t.Fatalf("accepted non-key columns %s -> %s: %v", tc.local, tc.remote, err)
+		}
+	}
+}
+
+func TestCompareChecksFederatedRelationResolver(t *testing.T) {
+	makeProject := func() string {
+		t.Helper()
+		return compiledFiles(t, lockfile.New(),
+			sourceFile{"origin/catalog/model.luxo", "model Product @noTime { sku: String @id }"},
+			sourceFile{"origin/review/model.luxo", "model Review @noTime { productSku: String }\nextend Product { reviews: [Review] }"})
+	}
+	base := makeProject()
+	target := makeProject()
+	if report := compareFixtures(t, base, target); len(report.Changes) != 0 {
+		t.Fatal("identical federated projects differ")
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*schema.Field)
+	}{
+		{"missing resolver", func(f *schema.Field) { f.ForeignKey = "" }},
+		{"wrong resolver", func(f *schema.Field) { f.ForeignKey = "productId" }},
+		{"wrong remote key", func(f *schema.Field) { f.RemoteKey = "productId" }},
+		{"wrong route", func(f *schema.Field) { f.ForeignKey, f.RemoteKey = "other", "other" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := makeProject()
+			editPublicModelSchema(t, bad, func(doc *schema.Schema) {
+				f := doc.Models["Product"].FieldByName("reviews")
+				if f.Module != "review" || f.RemoteKey != "productSku" || f.ForeignKey != f.RemoteKey {
+					t.Fatalf("unexpected generated relationship: %+v", f)
+				}
+				tc.edit(f)
+			})
+			report, err := Compare(t.Context(), Input{Directory: bad}, Input{Directory: bad})
+			if err == nil || !strings.Contains(err.Error(), "Product.reviews") || report.FormatVersion != 0 {
+				t.Fatalf("invalid route yielded report %d: %v", report.FormatVersion, err)
+			}
+		})
+	}
+}
+
+func TestCompareRejectsIneligibleSerialOwnerKey(t *testing.T) {
+	for _, candidate := range []string{"Int?", "Int", "[Int]", "String"} {
+		t.Run(candidate, func(t *testing.T) {
+			dir := compiledFiles(t, lockfile.New(),
+				sourceFile{"origin/catalog/model.luxo", "model Product @noTime { sku: Int @serial alias: " + candidate + " }"},
+				sourceFile{"origin/review/model.luxo", "model Review @noTime { productSku: Int }\nextend Product { reviews: [Review] @by(sku -> productSku) }"})
+			editPublicModelSchema(t, dir, func(doc *schema.Schema) {
+				model := doc.Models["Product"]
+				sku := model.FieldByName("sku")
+				sku.Directives, sku.PrimaryKey = nil, false
+				model.FieldByName("alias").PrimaryKey = true
+				model.FieldByName("reviews").LocalKey = "alias"
+			})
+			report, err := Compare(t.Context(), Input{Directory: dir}, Input{Directory: dir})
+			if err == nil || !strings.Contains(err.Error(), "Product.") || report.FormatVersion != 0 {
+				t.Fatalf("accepted %s as an implicit serial owner: %v", candidate, err)
+			}
+		})
+	}
+}
+
+func TestCompareChecksFederatedSingleOwnerKey(t *testing.T) {
+	for _, key := range []string{"@id", "@serial", "@id @serial"} {
+		t.Run(key, func(t *testing.T) {
+			makeProject := func() string {
+				t.Helper()
+				return compiledFiles(t, lockfile.New(),
+					sourceFile{"origin/catalog/model.luxo", "model Product @noTime { sku: Int " + key + " legacySku: Int }"},
+					sourceFile{"origin/review/model.luxo", "model Review @noTime { owner: Int }\nextend Product { latest: Review? @by(sku -> owner) }"})
+			}
+			base := makeProject()
+			if diff := compareFixtures(t, base, base); len(diff.Changes) != 0 {
+				t.Fatal("identical owner keys differ")
+			}
+			for _, tc := range []struct {
+				name string
+				edit func(*schema.Field)
+			}{
+				{"wrong owner key", func(f *schema.Field) { f.LocalKey = "legacySku" }},
+				{"wrong direction", func(f *schema.Field) { f.RelationKind = schema.RelationBelongsTo }},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					bad := makeProject()
+					editPublicModelSchema(t, bad, func(doc *schema.Schema) {
+						field := doc.Models["Product"].FieldByName("latest")
+						if field == nil || field.LocalKey != "sku" || field.RemoteKey != "owner" || field.RelationKind != schema.RelationHasOne {
+							t.Fatalf("unexpected generated relation: %+v", field)
+						}
+						tc.edit(field)
+					})
+					for _, pair := range [][2]string{{base, bad}, {bad, base}, {bad, bad}} {
+						report, err := Compare(t.Context(), Input{Directory: pair[0]}, Input{Directory: pair[1]})
+						if err == nil || !strings.Contains(err.Error(), "Product.latest") || report.FormatVersion != 0 {
+							t.Fatalf("invalid join yielded report %d: %v", report.FormatVersion, err)
+						}
+					}
+				})
+			}
+		})
 	}
 }
