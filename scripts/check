@@ -35,6 +35,10 @@ COMPARISON_POSTGRES_INPUTS = {COMPARISON_POSTGRES_RUNNER} | {
     COMPARISON_ROOT + "/fixture/" + name for name in ("posts.luxo", "posts_main.go.txt", "posts_test.go.txt")
 }
 COMPARISON_CONTRACT = COMPARISON_ROOT + "/postgres/contract"
+COMPARISON_LIST_TEMPLATES = {COMPARISON_ROOT + "/fixture/list/" + name for name in (
+    "compare_test.go.txt", "narrow_test.go.txt",
+)}
+COMPARISON_LIST_INPUTS = COMPARISON_LIST_TEMPLATES | {COMPARISON_ROOT + "/fixture/list/rows.luxo"}
 # The comparison compiler, transports and generated echo app. The independent
 # comparison check verifies that these roots cover the compiled fixture.
 COMPARISON_CORE_ROOTS = (
@@ -50,10 +54,9 @@ COMPARISON_SHARED_PACKAGES = {
     **{module: COMPARISON_DRIVER_PACKAGES for module in MICROSERVICE_MODULES},
     **{module: COMPARISON_CONTRACT_PACKAGES for module in COMPARISON_QUERY_MODULES},
 }
-COMPARISON_INPUTS = COMPARISON_POSTGRES_INPUTS | {
+COMPARISON_INPUTS = COMPARISON_POSTGRES_INPUTS | COMPARISON_LIST_INPUTS | {
     COMPARISON_STAGE,
     COMPARISON_ROOT + "/fixture/echo.luxo",
-    COMPARISON_ROOT + "/fixture/list/rows.luxo",
     COMPARISON_ROOT + "/postgres/gqlgen-pg/schema.graphqls",
 }
 SPLIT_EMBEDDED_INPUTS = {"pkg/lux/cache/redis/rate_limit.lua": "pkg/lux/cache/redis/rate_limit.go"}
@@ -420,7 +423,7 @@ def classify(names, full):
             raise ValueError(f"refusing to follow changed symlink {name!r}")
         if name.startswith("tests/go-consumer/"):
             modules.add("tests/go-consumer")
-        elif name == COMPARISON_STAGE or name in COMPARISON_POSTGRES_INPUTS:
+        elif name == COMPARISON_STAGE or name in COMPARISON_POSTGRES_INPUTS or name in COMPARISON_LIST_TEMPLATES:
             continue
         elif comparison_input(name):
             parent = next((d for d in Path(name).parents if (d / "go.mod").is_file()), None)
@@ -547,6 +550,27 @@ def check_comparison_shared_dependencies(compare, module, staged, packages):
         raise ValueError(f"Undeclared comparison Go dependencies for {module}: " + ", ".join(sorted(unknown)))
 
 
+def list_comparison_inputs_changed(names):
+    if names & (COMPARISON_LIST_INPUTS | {COMPARISON_STAGE, COMPARISON_ROOT + "/go.mod", COMPARISON_ROOT + "/go.sum"}):
+        return True
+    generators = (COMPARISON_ROOT + "/cmd/generate-list/", COMPARISON_ROOT + "/internal/fixturegen/")
+    return any(name.startswith(generators) and name.endswith(".go") and not name.endswith("_test.go") for name in names)
+
+
+def check_list_comparison_fixture(args, compare):
+    fixture = ".tmp/list-fixture"
+    generated = fixture + "/generated"
+    plugin = fixture + "/protoc-gen-go"
+    if not args.plan:
+        (compare / generated).mkdir(parents=True)
+    schedule(args, compare, ["go", "build", "-mod=readonly", "-o", plugin,
+                             "google.golang.org/protobuf/cmd/protoc-gen-go"], GOWORK="off")
+    schedule(args, compare, ["go", "run", "-mod=readonly", "./cmd/generate-list", "-out", generated,
+                             "-plugin", plugin], GOWORK="off")
+    schedule(args, compare, ["go", "test", "-mod=readonly", "-c", "-o", fixture + "/compare.test",
+                             "./" + generated], GOWORK="off")
+
+
 def independent_checks(args, modules, scratch, names):
     prefixes = tuple(module + "/" for module in modules)
     static_files(args, ["./" + f for f in sorted(names)
@@ -556,6 +580,7 @@ def independent_checks(args, modules, scratch, names):
     if stage_changed and not args.static:
         comparison_modules.update(module for module in COMPARISON_MODULES if (Path(module) / "go.mod").is_file())
     postgres_fixture = not args.static and (stage_changed or bool(names & COMPARISON_POSTGRES_INPUTS))
+    list_fixture = not args.static and list_comparison_inputs_changed(names)
     core_dependencies = None
     verify_comparison_graph = COMPARISON_ROOT in comparison_modules
     if not args.static and COMPARISON_ROOT not in comparison_modules:
@@ -563,7 +588,7 @@ def independent_checks(args, modules, scratch, names):
         if selected:
             comparison_modules.add(COMPARISON_ROOT)
             verify_comparison_graph = core_dependencies is not None
-    if comparison_modules or postgres_fixture:
+    if comparison_modules or postgres_fixture or list_fixture:
         stage = scratch / "comparison"
         compare = stage / COMPARISON_ROOT
         schedule(args, ".", [sys.executable, "-B", COMPARISON_STAGE, "--worktree", str(stage)])
@@ -576,6 +601,8 @@ def independent_checks(args, modules, scratch, names):
             schedule(args, compare, [sys.executable, "-B", str(runner), "--prepare-only", ".tmp/posts-fixture"])
             schedule(args, compare, ["go", "test", "-mod=readonly", "-c", "-o", ".tmp/posts-fixture/contract.test",
                                      "./.tmp/posts-fixture/generated"], GOWORK="off")
+        if list_fixture:
+            check_list_comparison_fixture(args, compare)
         if COMPARISON_ROOT in comparison_modules:
             schedule(args, compare, ["go", "run", "-mod=readonly", "./cmd/generate"], GOWORK="off")
         for directory in sorted(comparison_modules):

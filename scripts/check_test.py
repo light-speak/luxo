@@ -483,6 +483,63 @@ class CheckTest(unittest.TestCase):
                         self.assertNotIn("lint.sh", plan)
                     self.write(path, "original\n")
 
+    def test_list_comparison_assets_generate_and_compile_the_fixture(self):
+        self.independent_fixture()
+        inputs = ("benchmark/compare/fixture/list/rows.luxo", "benchmark/compare/fixture/list/compare_test.go.txt",
+                  "benchmark/compare/fixture/list/narrow_test.go.txt")
+        for path in inputs:
+            self.write(path, "original\n")
+        self.git("add", "benchmark/compare")
+        base = self.git("write-tree")
+        for path in inputs:
+            for change in ("modify", "remove"):
+                with self.subTest(path=path, change=change):
+                    if change == "remove":
+                        (self.root / path).unlink()
+                    else:
+                        self.write(path, "modified\n")
+                    for mode in ((), ("--independent",)):
+                        plan = self.check(*mode, "--base", base, "--plan")
+                        self.assertIn("stage_release.py --worktree", plan)
+                        self.assertIn("go build -mod=readonly -o .tmp/list-fixture/protoc-gen-go "
+                                      "google.golang.org/protobuf/cmd/protoc-gen-go", plan)
+                        self.assertIn("go run -mod=readonly ./cmd/generate-list -out .tmp/list-fixture/generated "
+                                      "-plugin .tmp/list-fixture/protoc-gen-go", plan)
+                        self.assertIn("go test -mod=readonly -c -o .tmp/list-fixture/compare.test "
+                                      "./.tmp/list-fixture/generated", plan)
+                        model_changed = path.endswith("/rows.luxo")
+                        self.assertEqual("go run -mod=readonly ./cmd/generate\n" in plan, model_changed, plan)
+                        self.assertEqual("go test -mod=readonly -vet=off ./..." in plan, model_changed, plan)
+                        self.assertNotIn("posts-fixture", plan)
+                        self.assertNotIn("lint.sh", plan)
+                self.write(path, "original\n")
+
+    def test_list_comparison_checks_only_its_generation_inputs(self):
+        self.independent_fixture()
+        base = self.git("write-tree")
+        for path, selected in (
+            ("benchmark/compare/stage_release.py", True),
+            ("benchmark/compare/cmd/generate-list/main.go", True),
+            ("benchmark/compare/internal/fixturegen/compile.go", True),
+            ("benchmark/compare/go.mod", True),
+            ("benchmark/compare/go.sum", True),
+            ("benchmark/compare/cmd/generate-list/main_test.go", False),
+            ("benchmark/compare/fixture/echo.luxo", False),
+            ("benchmark/compare/fixture/posts.luxo", False),
+            ("benchmark/compare/driver.go", False),
+            ("README.md", False),
+        ):
+            original = self.root / path
+            contents = original.read_text() if original.exists() else None
+            with self.subTest(path=path):
+                self.write(path, "changed\n")
+                plan = self.check("--independent", "--base", base, "--plan")
+                self.assertEqual("go run -mod=readonly ./cmd/generate-list" in plan, selected, plan)
+            if contents is None:
+                original.unlink()
+            else:
+                self.write(path, contents)
+
     def test_gqlgen_schema_checks_its_independent_module(self):
         directory = "benchmark/compare/postgres/gqlgen-pg"
         schema = f"{directory}/schema.graphqls"
@@ -723,7 +780,7 @@ class CheckTest(unittest.TestCase):
                 for mode in ((), ("--independent",)):
                     plan = self.check(*mode, "--base", base, "--plan")
                     for module in affected:
-                        self.assertEqual(plan.count(f"/{module}] GOWORK=off go test -mod=readonly"), 1, plan)
+                        self.assertEqual(plan.count(f"/{module}] GOWORK=off go test -mod=readonly -vet=off ./..."), 1, plan)
                     for module in unaffected:
                         self.assertNotIn(f"/{module}] GOWORK=off go test -mod=readonly", plan)
                     self.assertNotIn("lint.sh", plan)
