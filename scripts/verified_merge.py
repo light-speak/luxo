@@ -10,12 +10,24 @@ DART = {"sdk-dart (3.13.0)", "sdk-dart (3.13.4)"}
 VITE = "sdk-ts (vite-plugin)"
 TYPESCRIPT = {"sdk-ts (client)", "sdk-ts (react)", VITE}
 SDK_SCOPES = {"react-only": {"sdk-ts (react)"}, "typescript-only": TYPESCRIPT,
-              "dart-only": DART, "kotlin-only": {"sdk-kotlin"}}
+              "dart-only": DART, "kotlin-only": {"sdk-kotlin"},
+              "checks-only": set(), "checks-dart": DART,
+              "checks-kotlin": {"sdk-kotlin"}, "checks-mobile": DART | {"sdk-kotlin"}}
+
+
+def step_results(job):
+    steps = job.get("steps", [])
+    results = {step["name"]: step["conclusion"] for step in steps}
+    return results if len(steps) == len(results) else {}
+
+
+def successful_steps(job):
+    return {name for name, result in step_results(job).items() if result == "success"}
 
 
 def sdk_steps_passed(job, scope):
     name = job["name"]
-    steps = {s["name"] for s in job.get("steps", []) if s["conclusion"] == "success"}
+    steps = successful_steps(job)
     if name in DART:
         # The full VM suite includes go_interop_test.dart. Only a narrower
         # push can reuse an interop-only run, never the other way around.
@@ -59,10 +71,7 @@ def race_checks_passed(jobs, scope, race_scope):
 
 
 def consumer_steps_passed(job, scope):
-    steps = job.get("steps", [])
-    results = {step["name"]: step["conclusion"] for step in steps}
-    if len(steps) != len(results):
-        return False
+    results = step_results(job)
     interop = results.get("Check generated Go interoperability fixture")
     if interop != "success" and not (scope == "go-only" and interop == "skipped"):
         return False
@@ -79,6 +88,13 @@ def required_checks_passed(jobs, scope, race_scope="all"):
         if race_scope != "all":
             return False
         sdk = SDK_SCOPES[scope]
+        if scope.startswith("checks-"):
+            expected.update({"project-checks", "lint"})
+            if "Test local checkers and project rules" not in successful_steps(by_name.get("project-checks", {})):
+                return False
+            lint = {"Vet", "Gofmt check", "Gocyclo check", "Check independent Go modules", "Build"}
+            if not lint <= successful_steps(by_name.get("lint", {})):
+                return False
     else:
         if not consumer_steps_passed(by_name.get("external-go-consumer", {}), scope):
             return False
@@ -94,12 +110,11 @@ def required_checks_passed(jobs, scope, race_scope="all"):
 
 
 def sdk_merge(jobs, number):
-    # SDK-only jobs have no Go coverage archive. The classification step
+    # SDK and checker jobs have no Go coverage archive. The classification step
     # records the PR and synthetic merge without uploading a dummy artifact.
     pattern = re.compile(rf"Classify {number} at ({SHA.pattern})")
     matches = [match[1] for job in jobs if job["name"] == "pr-test-scope"
-               for step in job.get("steps", []) if step["conclusion"] == "success"
-               if (match := pattern.fullmatch(step["name"]))]
+               for step in successful_steps(job) if (match := pattern.fullmatch(step))]
     return matches[0] if len(matches) == 1 else None
 
 

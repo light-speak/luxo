@@ -136,6 +136,68 @@ class CheckTest(unittest.TestCase):
                 (self.root / file).unlink()
                 self.git("add", "cmd/luxo")
 
+    def test_local_zip_sums_keep_split_and_source_checks(self):
+        prefix, version = "github.com/light-speak/luxo", "v1.0.0-test.1"
+        old_sum = "h1:0f8ijjOXN65sVXBaHsgyq+SMtZ0gWRtvbc/oqu/7W4g="
+        new_sum = "h1:t6IemOalUAkA+THWydGd9Z6+//j1FTZ7bXsgY+b1/k4="
+        cli_sum = "cmd/luxo/go.sum"
+        pg_sum = "pkg/lux/pg/go.sum"
+        self.env.pop("CI", None)
+        self.env.pop("GITHUB_ACTIONS", None)
+        # Auto-selected Go toolchains need the installed checksum database,
+        # including when module downloads are disabled for a local plan.
+        self.env.update(GOENV="off", GOFLAGS="", GOSUMDB="sum.golang.org", REAL_GO=shutil.which("go"))
+        self.write(".tmp/bin/go", '#!/bin/sh\n'
+                   'if [ "$1" = work ]; then\n'
+                   '  [ "$GOSUMDB" = sum.golang.org ] && [ "$GOPROXY" = off ] || exit 7\n'
+                   'fi\nexec "$REAL_GO" "$@"\n')
+        (self.tools / "go").chmod(0o700)
+        self.write("VERSION", version[1:] + "\n")
+        self.write("go.mod", f"module {prefix}\n\ngo 1.27.4\n")
+        for module in ("cmd/luxo", "pkg/lux/pg"):
+            self.write(f"{module}/go.mod", f"module {prefix}/{module}\n\ngo 1.27.4\n"
+                       f"require {prefix} {version}\n")
+            self.write(f"{module}/go.sum", f"{prefix} {version} {old_sum}\n")
+        self.write("pkg/b/b.go", f'package b\nimport "{prefix}/pkg/a"\nconst Y = a.X\n')
+        self.write("cmd/luxo/main.go", f'package main\nimport _ "{prefix}/pkg/b"\nfunc main() {{}}\n')
+        self.write("pkg/lux/pg/pg.go", "package pg\n")
+        shutil.copy(SCRIPTS / "setup-modules.sh", self.root / "scripts")
+        for directory in ("scripts/benchscope", "internal/benchlayout"):
+            shutil.copytree(SCRIPTS.parent / directory, self.root / directory,
+                            ignore=shutil.ignore_patterns("*_test.go"))
+        self.git("add", ".")
+        tree = self.git("write-tree")
+        self.git("update-ref", "HEAD", self.git("commit-tree", tree, "-p", "HEAD", "-m", "release bindings"))
+        for name in (cli_sum, pg_sum):
+            self.write(name, f"{prefix} {version} {new_sum}\n")
+        pure = self.check("--plan")
+        self.assertNotIn("lint.sh", pure)
+        self.assertIn("TestGoAdapterCandidateBindings", pure)
+        self.assertEqual(pure.count("GOWORK=off go list -test -deps -mod=readonly"), 2)
+        self.write("pkg/a/a.go", "package a\nconst X = 2\n")
+        self.git("add", cli_sum, pg_sum, "pkg/a/a.go")
+        self.write(cli_sum, f"{prefix} {version}/go.mod {new_sum}\n")
+        staged = self.check("--staged", "--plan")
+        for directory in ("./pkg/a", "./pkg/b", "./cmd/luxo"):
+            self.assertIn(directory, staged)
+        self.assertNotIn("./pkg/c", staged)
+        self.assertNotIn("lint.sh", staged)
+        self.env["GOFLAGS"] = "-p=2"
+        parallel = self.check("--staged", "--plan")
+        self.assertIn("Local module graph unchanged after ZIP checksum updates", parallel)
+        self.assertNotIn("lint.sh", parallel)
+        self.env["GOFLAGS"] = "-p=2 -tags=another"
+        self.assertIn("lint.sh", self.check("--staged", "--plan"))
+        self.env["GOFLAGS"] = ""
+        self.assertIn("lint.sh", self.check("--plan"))
+        self.assertIn("lint.sh", self.check("--staged", "--all", "--plan"))
+        hook = self.check("--staged", "--static", "--plan")
+        self.assertIn("sh scripts/pre-commit --all", hook)
+        self.assertEqual(hook.count("GOWORK=off go list -test -deps -mod=readonly"), 2)
+        self.assertNotIn("Local module graph unchanged", hook)
+        self.env["CI"] = "true"
+        self.assertIn("lint.sh", self.check("--staged", "--plan"))
+
     def test_hook_validates_index_not_unstaged_edits(self):
         self.write("pkg/a/a.go", "package a\nconst X=2\n")
         self.git("add", "pkg/a")
@@ -1422,6 +1484,23 @@ sys.exit(int(os.environ.get("KOTLIN_CONSUMER_EXIT", "0")))
         with self.assertRaises(ConnectionRefusedError):
             socket.create_connection((failed["host"], failed["port"]), timeout=1)
 
+    def test_kotlin_gradle_inputs_select_the_environment_test_in_the_offline_plan(self):
+        wrapper = "packages/kotlin/gradle/wrapper/gradle-wrapper.properties"
+        plugin = "packages/kotlin/gradle-plugin/build.gradle.kts"
+        self.write(wrapper, "distributionUrl=gradle.zip\n")
+        self.write(plugin, "// Gradle plugin configuration\n")
+        plan = self.check("--plan")
+        self.assertIn(":test :gradle-plugin:test", plan)
+        self.assertNotIn("--tests", plan)
+        self.assertIn("BuildEnvironmentTest 离线执行", plan)
+        (self.root / wrapper).unlink()
+        (self.root / plugin).unlink()
+        self.write("packages/kotlin/src/main/kotlin/com/luxo/client/Codec.kt", "// Runtime only\n")
+        plan = self.check("--plan", "--all")
+        self.assertIn(":test :gradle-plugin:test --tests", plan)
+        self.assertNotIn("BuildEnvironmentTest", plan)
+        self.assertNotIn("go run ./tests/sdk-interop -run", plan)
+
     def test_dart_readme_checks_web_commands_only_for_the_relevant_guide(self):
         self.write("packages/dart/README.md", "Dart commands\n")
         plan = self.check("--plan")
@@ -1607,6 +1686,16 @@ exit 33
         self.git("update-ref", "HEAD", self.git("commit-tree", self.git("write-tree"), "-p", "HEAD", "-m", "runner"))
         self.write("pkg/a/contract_test.go", "package a\n")
         self.assertNotIn("./scripts/benchrun", self.check("--plan"))
+
+
+def load_tests(_loader, tests, _pattern):
+    shard = os.environ.get("LUXO_CHECK_TEST_SHARD")
+    if not shard:
+        return tests
+    if shard not in {"0", "1"}:
+        raise ValueError(f"Invalid checker test shard: {shard}")
+    cases = [case for group in tests for case in group]
+    return unittest.TestSuite(cases[int(shard)::2])
 
 
 if __name__ == "__main__":

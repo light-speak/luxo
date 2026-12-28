@@ -85,6 +85,43 @@ class TestVerifiedMerge(unittest.TestCase):
                     marker["name"] = invalid
                     self.assertIsNone(result())
 
+    def test_checker_merges_require_project_checks_lint_and_every_affected_sdk(self):
+        del self.records["actions/runs/42/artifacts?per_page=100"]
+        dart = ["sdk-dart (3.13.0)", "sdk-dart (3.13.4)"]
+        for scope, required in (("checks-only", []), ("checks-dart", dart),
+                                ("checks-kotlin", ["sdk-kotlin"]), ("checks-mobile", dart + ["sdk-kotlin"])):
+            with self.subTest(scope=scope):
+                self.scoped_jobs(required)
+                for job in self.jobs:
+                    job["steps"] = [s for s in job["steps"] if s["name"] != "Check mobile SDK examples"]
+                self.jobs.extend([
+                    dict(name="project-checks", conclusion="success",
+                         steps=[dict(name="Test local checkers and project rules", conclusion="success")]),
+                    dict(name="lint", conclusion="success",
+                         steps=[dict(name=step, conclusion="success") for step in (
+                             "Vet", "Gofmt check", "Gocyclo check", "Check independent Go modules", "Build")]),
+                ])
+
+                def result():
+                    return verified_run(self.records.__getitem__, PUSH, BASE, TREE, scope=scope)
+
+                self.assertEqual(result(), f"42 sdk-7-{MERGE}")
+                for job in self.jobs:
+                    job["conclusion"] = "skipped"
+                    self.assertIsNone(result(), job["name"])
+                    job["conclusion"] = "success"
+                    for step in job["steps"]:
+                        step["conclusion"] = "skipped"
+                        self.assertIsNone(result(), step["name"])
+                        step["conclusion"] = "success"
+                    steps = job["steps"]
+                    job["steps"] = []
+                    self.assertIsNone(result(), job["name"])
+                    job["steps"] = steps + [dict(steps[0], conclusion="skipped")]
+                    self.assertIsNone(result(), job["name"])
+                    job["steps"] = steps
+                self.assertIsNone(verified_run(self.records.__getitem__, PUSH, BASE, "f" * 40, scope=scope))
+
     def scoped_jobs(self, names):
         m = dict(name=f"Classify 7 at {MERGE}", conclusion="success")
         scope = dict(name="pr-test-scope", conclusion="success", steps=[m])

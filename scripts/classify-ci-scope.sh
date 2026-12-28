@@ -22,8 +22,13 @@ race_file='[A-Za-z0-9][A-Za-z0-9_.-]*\.go$'
 race_cli="^(cmd/luxo(/internal/changes)?|cmd/luxo-lsp|pkg/lsp)/$race_file"
 race_compiler="^pkg/(ast|semantic|parser|lexer|codegen|token|formatter)/$race_file"
 lock_contract='^(internal/wire/contract(_test)?|pkg/lockfile/(compatibility|contract_test|lockfile|read(_test)?|update(_test)?|validation(_test)?))\.go$'
+binary_input='^pkg/lux/(api/binary(_test|_selection_test)?|schema/(convert(_test|_json_test|_nested_test)?|json_encode(_test|_depth_test)?))\.go$'
+adapter_sums='^(cmd/luxo|pkg/lux/(pg|cache/redis|nats|storage/s3))/go\.sum$'
 shared_transport='^pkg/lux/(api|codec|errors|h2transport|luvia|rpc|schema|selection)/'
 wire_generator='^pkg/codegen/(read|write|handler|param_|stream|gateway_|.*(binary|codec|rpc|schema|wire))'
+checks=false
+check_dart=false
+check_kotlin=false
 go_source=false
 go_only=true
 interop_allowed=true
@@ -37,12 +42,33 @@ while IFS= read -r -d '' header; do
   old_mode="${BASH_REMATCH[1]}"
   new_mode="${BASH_REMATCH[2]}"
   status="${BASH_REMATCH[3]}"
+  IFS= read -r -d '' changed_path || full_scope
   case "$status:$old_mode:$new_mode" in
+    M:100755:100755)
+      [[ "$changed_path" == scripts/check ]] || full_scope
+      checks=true
+      continue ;;
     A:000000:100644|D:100644:000000|M:100644:100644) ;;
     *) full_scope ;;
   esac
 
-  IFS= read -r -d '' changed_path || full_scope
+  # Only edits to existing checker inputs qualify. Keep the Dart job
+  # that actually executes changed_sdk.py against the web suites.
+  if [[ "$status" == M ]]; then
+    case "$changed_path" in
+      scripts/changed_go.py|scripts/changed_go_test.py|scripts/changed_sdk_test.py|scripts/check_test.py|scripts/quality_test.go)
+        checks=true
+        continue ;;
+      scripts/changed_sdk.py|packages/dart/README.md)
+        checks=true
+        check_dart=true
+        continue ;;
+      packages/kotlin/README.md|packages/kotlin/gradle-plugin/build.gradle.kts)
+        checks=true
+        check_kotlin=true
+        continue ;;
+    esac
+  fi
   if [[ "$changed_path" == scripts/performance_test.go ||
         "$changed_path" =~ $tool_source || "$changed_path" =~ $layout_source ]]; then
     benchmarks=true
@@ -74,9 +100,11 @@ while IFS= read -r -d '' header; do
     file_scope=dart-only
   elif [[ "$changed_path" =~ $kotlin ]]; then
     file_scope=kotlin-only
-  elif [[ "$status" == M && "$changed_path" =~ $lock_contract ]]; then
-    # These lock catalog files affect generated services. Keep SDK
-    # interoperability and both Go race suites even for test-only changes.
+  elif [[ "$status" == M && ( "$changed_path" =~ $lock_contract ||
+          "$changed_path" =~ $binary_input || "$changed_path" =~ $adapter_sums ) ]]; then
+    # The live SDK tests exercise these Go inputs. Keep both Go race
+    # suites, module checks and the external consumer even for tests or
+    # checksums alone. Changes to SDK fixtures still require full coverage.
     go_source=true
     go_only=false
     race_scope=all
@@ -107,12 +135,36 @@ while IFS= read -r -d '' header; do
   else
     full_scope
   fi
-  [[ -z "$scope" || "$scope" == "$file_scope" ]] || full_scope
-  scope="$file_scope"
+  case "$scope:$file_scope" in
+    dart-only:kotlin-only|kotlin-only:dart-only)
+      # The checks-mobile scope runs both complete mobile SDK jobs.
+      checks=true
+      check_dart=true
+      check_kotlin=true
+      ;;
+    *)
+      [[ -z "$scope" || "$scope" == "$file_scope" ]] || full_scope
+      scope="$file_scope"
+      ;;
+  esac
 done
 
 [[ -z "$header" ]] || full_scope
-if [[ -n "$scope" ]]; then
+if [[ "$checks" == true ]]; then
+  [[ "$go_source" == false && "$docs" == false && "$benchmarks" == false ]] || full_scope
+  case "$scope" in
+    dart-only) check_dart=true ;;
+    kotlin-only) check_kotlin=true ;;
+    "") ;;
+    *) full_scope ;;
+  esac
+  case "$check_dart:$check_kotlin" in
+    true:true) scope=checks-mobile ;;
+    true:false) scope=checks-dart ;;
+    false:true) scope=checks-kotlin ;;
+    false:false) scope=checks-only ;;
+  esac
+elif [[ -n "$scope" ]]; then
   [[ "$go_source" == false && "$docs" == false && "$benchmarks" == false ]] || full_scope
 elif [[ "$go_source" == true ]]; then
   [[ "$interop_allowed" == true ]] || full_scope

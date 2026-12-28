@@ -111,6 +111,146 @@ func TestPerformanceDiscoveryReusesPlanner(t *testing.T) {
 	}
 }
 
+const discoveryPairEnvironment = "export GITHUB_OUTPUT=.tmp/outputs RUN_ATTEMPT=1 GOMAXPROCS=4\n"
+
+func TestPerformanceDiscoveryWaitsForBothPRRevisions(t *testing.T) {
+	script := performanceStep(t, "performance-scope", "Discover and plan benchmark batches")
+	for _, tc := range []struct {
+		name       string
+		base, head int
+	}{
+		{name: "success"},
+		{name: "base fails", base: 31},
+		{name: "head fails", head: 32},
+		{name: "both fail", base: 31, head: 32},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := performanceDiscoveryPairFixture(t)
+			env := fmt.Sprintf("export GITHUB_EVENT_NAME=pull_request BASE_STATUS=%d HEAD_STATUS=%d\n", tc.base, tc.head)
+			output, log, err := fixture.run(t, discoveryPairEnvironment+env+script)
+			if (err == nil) != (tc.base == 0 && tc.head == 0) {
+				t.Fatalf("discovery result: %v\n%s\n%s", err, output, log)
+			}
+			assertDiscoveryPairFinished(t, fixture, output, "base", tc.base)
+			assertDiscoveryPairFinished(t, fixture, output, "head", tc.head)
+			planned := tc.base == 0 && tc.head == 0
+			if !planned {
+				status := fmt.Sprintf("Benchmark discovery failed (base=%d, head=%d).\n", tc.base, tc.head)
+				if !strings.Contains(output, status) {
+					t.Fatalf("workflow did not report both exit codes:\n%s", output)
+				}
+			}
+			assertDiscoveryPairBuildLimits(t, log, "base", tc.base)
+			assertDiscoveryPairBuildLimits(t, log, "head", tc.head)
+			if strings.Contains(log, "benchplan --pr ") != planned ||
+				strings.Contains(readQualityFile(t, filepath.Join(string(fixture), ".tmp/outputs")), "artifact=benchmark-plan-1\n") != planned {
+				t.Fatalf("unexpected planner or workflow output:\n%s", log)
+			}
+		})
+	}
+}
+
+func TestPerformanceDiscoveryPreservesManualOrder(t *testing.T) {
+	fixture := performanceDiscoveryPairFixture(t)
+	script := performanceStep(t, "performance-scope", "Discover and plan benchmark batches")
+	output, log, err := fixture.run(t, discoveryPairEnvironment+"export GITHUB_EVENT_NAME=workflow_dispatch\n"+script)
+	if err != nil {
+		t.Fatalf("manual discovery: %v\n%s\n%s", err, output, log)
+	}
+	var seen []string
+	for _, line := range strings.Split(log, "\n") {
+		if evidence, found := strings.CutPrefix(line, "discovery "); found {
+			seen = append(seen, evidence)
+		}
+	}
+	want := "compile base a 4\nrun base a 4\ncompile head a 4\nrun head a 4\n" +
+		"compile base b 4\nrun base b 4\ncompile head b 4\nrun head b 4"
+	if strings.Join(seen, "\n") != want {
+		t.Fatalf("manual discovery order or settings changed:\n%s", strings.Join(seen, "\n"))
+	}
+}
+
+func performanceDiscoveryPairFixture(t *testing.T) qualityFixture {
+	t.Helper()
+	fixture := newQualityFixture(t)
+	fixture.write(t, "bin/mkdir", "#!/bin/sh\nexec /bin/mkdir \"$@\"\n")
+	fixture.write(t, "bin/cat", "#!/bin/sh\nexec /bin/cat \"$@\"\n")
+	fixture.write(t, ".tmp/benchmark-packages.txt", "pkg/a\npkg/b\n")
+	fixture.write(t, ".tmp/outputs", "")
+	stubDiscoveryPlanner(t, fixture, "")
+	fixture.write(t, ".tmp/bin/benchrun", `#!/bin/bash
+set -euo pipefail
+case "$1" in
+  performance-profile|isolation-profile) exit 0 ;;
+esac
+revision=${2##*/}
+package=${4##*/}
+case "$1" in
+  compile-performance*)
+    printf 'discovery compile %s %s %s\n' "$revision" "$package" "${GOMAXPROCS:-}" >> "$QUALITY_LOG"
+    if [[ "$GITHUB_EVENT_NAME" != pull_request || "$package" != a ]]; then exit 0; fi
+    : > "$revision.started"
+    for (( attempts=0; attempts<100; attempts++ )); do
+      if [[ -f base.started && -f head.started ]]; then break; fi
+      /bin/sleep 0.01
+    done
+    test -f base.started
+    test -f head.started
+    # Finish head after base to test a late success or failure on the other side.
+    if [[ "$revision" == head ]]; then
+      /bin/sleep 0.05
+      status="$HEAD_STATUS"
+    else
+      status="$BASE_STATUS"
+    fi
+    printf '%s first compile status %s\n' "$revision" "$status" >&2
+    : > "$revision.checked"
+    exit "$status"
+    ;;
+  run-performance)
+    printf 'discovery run %s %s %s\n' "$revision" "$package" "${GOMAXPROCS:-}" >> "$QUALITY_LOG"
+    if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+      test "$TMPDIR" = "$PWD/.tmp/test-tmp/$revision"
+    fi
+    if [[ "$package" == b ]]; then printf '%s finished all inventories\n' "$revision" >&2; fi
+    ;;
+esac
+`)
+	return fixture
+}
+
+func assertDiscoveryPairBuildLimits(t *testing.T, log, revision string, status int) {
+	t.Helper()
+	first := "discovery compile " + revision + " a 2\n"
+	if !strings.Contains(log, first) {
+		t.Fatalf("missing %s build process limit:\n%s", revision, log)
+	}
+	if status != 0 {
+		return
+	}
+	last := "discovery run " + revision + " a 2\n"
+	second := "discovery compile " + revision + " b 2\n"
+	if strings.Index(log, last) <= strings.Index(log, first) || strings.Index(log, second) <= strings.Index(log, last) {
+		t.Fatalf("%s inventory lost its flags or ran out of order:\n%s", revision, log)
+	}
+}
+
+func assertDiscoveryPairFinished(t *testing.T, fixture qualityFixture, output, revision string, status int) {
+	t.Helper()
+	if _, err := os.Stat(filepath.Join(string(fixture), revision+".checked")); err != nil {
+		t.Fatalf("%s was still running when discovery returned: %v\n%s", revision, err, output)
+	}
+	evidence := readQualityFile(t, filepath.Join(string(fixture), ".tmp/benchmark-inventory", revision, "discovery.log"))
+	diagnostic := fmt.Sprintf("%s first compile status %d\n", revision, status)
+	if !strings.Contains(evidence, diagnostic) || !strings.Contains(output, diagnostic) {
+		t.Fatalf("missing %s diagnostic in evidence or workflow log:\n%s\n%s", revision, evidence, output)
+	}
+	completed := revision + " finished all inventories\n"
+	if strings.Contains(evidence, completed) != (status == 0) {
+		t.Fatalf("wrong completion status for %s:\n%s", revision, evidence)
+	}
+}
+
 func TestPerformanceToolProbeReplaysOnlyItsPlan(t *testing.T) {
 	fixture := newQualityFixture(t)
 	fixture.write(t, ".tmp/benchmark-packages.txt", "")

@@ -91,12 +91,13 @@ jobs:
                  "$EVENT_BASE_SHA" "$TESTED_SHA" -- | bash -c "$classifier" -- --with-race); then
               case "$result" in
                 docs-only|benchmark-only|comparison-only|react-only|typescript-only|dart-only|kotlin-only|go-interop|go-only) kind="$result" ;;
+                checks-only|checks-dart|checks-kotlin|checks-mobile) kind="$result" ;;
                 'go-only none'|'go-only compiler'|'go-interop compiler') read -r kind race_scope <<< "$result" ;;
               esac
             fi
             proof_type=coverage
             case "$kind" in
-              react-only|typescript-only|dart-only|kotlin-only) proof_type=sdk ;;
+              react-only|typescript-only|dart-only|kotlin-only|checks-*) proof_type=sdk ;;
             esac
             if [[ "$EVENT_NAME" == push && "$kind" != comparison-only && -n "${CI_READ_TOKEN:-}" ]] &&
                git diff-index --cached --quiet "$EVENT_BASE_SHA" -- .github scripts/verified_merge.py scripts/classify-ci-scope.sh &&
@@ -118,7 +119,10 @@ jobs:
             docs-only|verified-merge|verified-sdk) skip="go lint performance ts dart kotlin" ;;
             go-only) skip="ts dart kotlin" ;;
             benchmark-only) skip="go ts dart kotlin" ;;
-            comparison-only) skip="go performance ts dart kotlin" ;;
+            comparison-only|checks-only) skip="go performance ts dart kotlin" ;;
+            checks-dart) skip="go performance ts kotlin" ;;
+            checks-kotlin) skip="go performance ts dart" ;;
+            checks-mobile) skip="go performance ts" ;;
           esac
           if [[ "$EVENT_NAME" == pull_request ]]; then
             case "$race_scope" in
@@ -135,7 +139,7 @@ jobs:
 
   project-checks:
     needs: pr-test-scope
-    if: ${{ needs.pr-test-scope.outputs.kind == 'docs-only' || needs.pr-test-scope.outputs.kind == 'benchmark-only' }}
+    if: ${{ needs.pr-test-scope.outputs.kind == 'docs-only' || needs.pr-test-scope.outputs.kind == 'benchmark-only' || startsWith(needs.pr-test-scope.outputs.kind, 'checks-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -151,6 +155,10 @@ jobs:
       - name: Check documentation release coordinates and Quick Start
         if: needs.pr-test-scope.outputs.kind == 'docs-only'
         run: ./scripts/check --base HEAD^1
+
+      - name: Test local checkers and project rules
+        if: startsWith(needs.pr-test-scope.outputs.kind, 'checks-')
+        run: GOWORK=off go test ./scripts -count=1
 
       - name: Check benchmark tooling and layout
         if: needs.pr-test-scope.outputs.kind == 'benchmark-only'
@@ -848,49 +856,81 @@ jobs:
               -test.count="$count" -test.cpu=2 -test.timeout=180s > "$stem.raw.log"
             .tmp/bin/benchplan --normalize "$stem.raw.log" "$stem.log"
           }
-          while IFS= read -r package; do
-            for revision in base head; do
-              stem=".tmp/benchmark-inventory/${revision}/${package//\//-}"
-              compile=compile-performance
-              if [[ "$revision" == base ]]; then
-                compile=compile-performance-baseline
-              fi
-              .tmp/bin/benchrun "$compile" ".tmp/${revision}" ".tmp/bin/${revision}" "${package}"
-              record_inventory "$revision" ".tmp/bin/${revision}" "$package" "$stem" default "$discovery_filter"
-              if [[ "$package" == pkg/lux/rpc ]]; then
-                .tmp/bin/benchrun compile ".tmp/${revision}" ".tmp/bin/ordinary-${revision}" "${package}"
-                record_inventory "$revision" ".tmp/bin/ordinary-${revision}" "$package" "$stem.ordinary"
-                .tmp/bin/benchplan --verify-equal-inventories "$stem.ordinary.log" "$stem.log"
-              fi
-              specification=$(.tmp/bin/benchrun isolation-profile "$package")
-              if [[ -n "$specification" ]]; then
-                while IFS=$'\t' read -r profile filter extra; do
-                  if [[ -z "$profile" || -z "$filter" || -n "$extra" ]]; then
-                    printf 'Invalid benchmark isolation row for %s\n' "$package" >&2
-                    exit 1
-                  fi
-                  if [[ -n "$probe_profile" ]]; then
-                    if [[ "$profile" != "$probe_profile" ]]; then continue; fi
-                    test "$filter" = "$discovery_filter"
-                  fi
-                  .tmp/bin/benchrun "$compile" ".tmp/${revision}" ".tmp/bin/${revision}" "${package}" "$profile"
-                  case "$profile" in
-                    codec-reader) exclusive_root=BenchmarkElementPayload ;;
-                    codegen-global-receiver) exclusive_root=BenchmarkGlobalReceiverName ;;
-                    luvia-gateway-identity) exclusive_root=BenchmarkGatewayIdentity ;;
-                    *) exclusive_root= ;;
-                  esac
-                  if [[ -n "$exclusive_root" ]]; then
-                    .tmp/bin/benchrun run-performance ".tmp/${revision}" ".tmp/bin/${revision}" "$package" "$profile" \
-                      -test.list='.*' > "$stem.$profile.roots"
-                    test "$(cat "$stem.$profile.roots")" = "$exclusive_root"
-                  fi
-                  record_inventory "$revision" ".tmp/bin/${revision}" "$package" "$stem.$profile" "$profile" "$filter"
-                  .tmp/bin/benchplan --verify-profile-inventory "$package" "$profile" "$stem.log" "$stem.$profile.log"
-                done <<< "$specification"
-              fi
-            done
-          done < "$packages"
+          discover_package() {
+            local revision="$1" package="$2"
+            local specification profile filter extra exclusive_root
+            local stem=".tmp/benchmark-inventory/${revision}/${package//\//-}"
+            local compile=compile-performance
+            if [[ "$revision" == base ]]; then
+              compile=compile-performance-baseline
+            fi
+            .tmp/bin/benchrun "$compile" ".tmp/${revision}" ".tmp/bin/${revision}" "${package}"
+            record_inventory "$revision" ".tmp/bin/${revision}" "$package" "$stem" default "$discovery_filter"
+            if [[ "$package" == pkg/lux/rpc ]]; then
+              .tmp/bin/benchrun compile ".tmp/${revision}" ".tmp/bin/ordinary-${revision}" "${package}"
+              record_inventory "$revision" ".tmp/bin/ordinary-${revision}" "$package" "$stem.ordinary"
+              .tmp/bin/benchplan --verify-equal-inventories "$stem.ordinary.log" "$stem.log"
+            fi
+            specification=$(.tmp/bin/benchrun isolation-profile "$package")
+            if [[ -n "$specification" ]]; then
+              while IFS=$'\t' read -r profile filter extra; do
+                if [[ -z "$profile" || -z "$filter" || -n "$extra" ]]; then
+                  printf 'Invalid benchmark isolation row for %s\n' "$package" >&2
+                  exit 1
+                fi
+                if [[ -n "$probe_profile" ]]; then
+                  if [[ "$profile" != "$probe_profile" ]]; then continue; fi
+                  test "$filter" = "$discovery_filter"
+                fi
+                .tmp/bin/benchrun "$compile" ".tmp/${revision}" ".tmp/bin/${revision}" "${package}" "$profile"
+                case "$profile" in
+                  codec-reader) exclusive_root=BenchmarkElementPayload ;;
+                  codegen-global-receiver) exclusive_root=BenchmarkGlobalReceiverName ;;
+                  luvia-gateway-identity) exclusive_root=BenchmarkGatewayIdentity ;;
+                  *) exclusive_root= ;;
+                esac
+                if [[ -n "$exclusive_root" ]]; then
+                  .tmp/bin/benchrun run-performance ".tmp/${revision}" ".tmp/bin/${revision}" "$package" "$profile" \
+                    -test.list='.*' > "$stem.$profile.roots"
+                  test "$(cat "$stem.$profile.roots")" = "$exclusive_root"
+                fi
+                record_inventory "$revision" ".tmp/bin/${revision}" "$package" "$stem.$profile" "$profile" "$filter"
+                .tmp/bin/benchplan --verify-profile-inventory "$package" "$profile" "$stem.log" "$stem.$profile.log"
+              done <<< "$specification"
+            fi
+          }
+          discover_revision() {
+            local revision="$1" package
+            # Limit the two workers, including Go commands started by inventory fixtures.
+            export GOMAXPROCS=2 TMPDIR="$PWD/.tmp/test-tmp/$revision"
+            mkdir -p "$TMPDIR"
+            while IFS= read -r package; do
+              discover_package "$revision" "$package"
+            done < "$packages"
+          }
+          if [[ "${GITHUB_EVENT_NAME:-}" == pull_request && -z "$probe_profile" ]]; then
+            base_log=.tmp/benchmark-inventory/base/discovery.log
+            head_log=.tmp/benchmark-inventory/head/discovery.log
+            discover_revision base > "$base_log" 2>&1 &
+            base_pid=$!
+            discover_revision head > "$head_log" 2>&1 &
+            head_pid=$!
+            base_status=0
+            head_status=0
+            wait "$base_pid" || base_status=$?
+            wait "$head_pid" || head_status=$?
+            cat "$base_log" "$head_log"
+            if (( base_status != 0 || head_status != 0 )); then
+              printf 'Benchmark discovery failed (base=%d, head=%d).\n' "$base_status" "$head_status" >&2
+              exit 1
+            fi
+          else
+            while IFS= read -r package; do
+              for revision in base head; do
+                discover_package "$revision" "$package"
+              done
+            done < "$packages"
+          fi
           matrix=$(.tmp/bin/benchplan "${plan_args[@]}")
           if [[ -n "$probe_profile" ]]; then
             # These samples check the tooling contract at one iteration. They never enter benchstat or its gates.

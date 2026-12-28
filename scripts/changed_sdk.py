@@ -48,8 +48,9 @@ DART_WEB_INPUTS = {f"{DART}/{path}" for path in (
 )} | {".node-version"}
 DART_SHARED_INPUT_DIRS = (f"{DART}/lib/", f"{DART}/test/support/")
 DART_VM_ONLY_LIB = (f"{DART}/lib/http2.dart", f"{DART}/lib/src/http2_", f"{DART}/lib/src/builder/")
-KOTLIN_CI_INPUTS = (".gradle", ".gradle.kts", "/gradle.properties",
-                    "/gradlew", "/gradlew.bat", "/BuildEnvironmentTest.kt")
+KOTLIN_SHARED_INPUTS = PROTOCOL_CORPUS | {"VERSION"}
+KOTLIN_GRADLE_DIRS = (KOTLIN + "/gradle/", KOTLIN + "/gradle-plugin/gradle/")
+KOTLIN_GRADLE_FILES = (".gradle", ".gradle.kts", "/gradle.properties", "/gradlew", "/gradlew.bat")
 
 
 def dart_vm_targets(paths, *, full):
@@ -139,7 +140,7 @@ def sdk_checks(changed: list[str], *, go_interop=False, go_editor=False,
             checks.append((DART, [*DART_TEST, "-p", "vm", "-j", "1", *tests]))
     if dart_web_changed(paths):
         checks.append((DART, [*DART_TEST, "-p", "node", "-c", "dart2js", "-j", "1", DART_WEB_SUITE]))
-    if protocol or "VERSION" in paths or under(KOTLIN):
+    if kotlin_affected(paths):
         checks.append((KOTLIN, kotlin_checks(set(changed), full=go_interop or go_editor)))
     if under(KOTLIN_CONSUMER):
         checks.append((KOTLIN_CONSUMER, [
@@ -156,10 +157,22 @@ def sdk_checks(changed: list[str], *, go_interop=False, go_editor=False,
     return checks
 
 
+def kotlin_affected(paths: set[str]) -> bool:
+    return bool(paths & KOTLIN_SHARED_INPUTS) or any(path.startswith(KOTLIN + "/") for path in paths)
+
+
+def kotlin_environment_changed(paths: set[str]) -> bool:
+    return bool(paths & KOTLIN_SHARED_INPUTS) or any(
+        path.startswith((KOTLIN_PLUGIN_TESTS, *KOTLIN_GRADLE_DIRS))
+        or (path.startswith(KOTLIN + "/") and path.endswith(KOTLIN_GRADLE_FILES))
+        for path in paths
+    )
+
+
 def kotlin_checks(paths: set[str], *, full: bool) -> list[str]:
     gradle = ["gradle", "--offline", "--no-daemon", "--warning-mode", "fail"]
     tasks = [":test", ":gradle-plugin:test"]
-    if not any(path.startswith(KOTLIN_PLUGIN_TESTS) for path in paths):
+    if not (full or kotlin_environment_changed(paths)):
         return [*gradle, *tasks, "--tests", "*LuxoGradlePluginTest", "--tests", "*SelectionCompilationTest"]
     if not full and len(paths) == 1 and paths <= KOTLIN_STANDALONE_TESTS:
         path = next(iter(paths))
@@ -169,21 +182,13 @@ def kotlin_checks(paths: set[str], *, full: bool) -> list[str]:
     return [*gradle, *tasks]
 
 
-def sdk_notes(changed: list[str]) -> list[str]:
+def sdk_notes(changed: list[str], *, full_kotlin=False) -> list[str]:
+    paths = set(changed)
     notes = []
-    if dart_web_changed(set(changed)):
+    if dart_web_changed(paths):
         notes.append("Dart 本地使用 Node 运行 dart2js 测试。Wasm 由 CI 验收，浏览器实测单独执行。")
-    if any(path.startswith(KOTLIN_PLUGIN_TESTS) for path in changed):
+    if kotlin_affected(paths - SDK_RELEASE_FILES) and (full_kotlin or kotlin_environment_changed(paths)):
         notes.append("Kotlin BuildEnvironmentTest 离线执行需要与 Wrapper 同版本的 Gradle。CI 保留完整验收。")
-        return notes
-    for path in changed:
-        if path == "VERSION" or path in PROTOCOL_CORPUS or (
-            path.startswith(KOTLIN + "/") and (
-                path.startswith(KOTLIN + "/gradle/") or path.endswith(KOTLIN_CI_INPUTS)
-            )
-        ):
-            notes.append("Kotlin BuildEnvironmentTest 需要完整 CI 验收，本地选测未覆盖。")
-            break
     return notes
 
 

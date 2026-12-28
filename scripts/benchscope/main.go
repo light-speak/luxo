@@ -54,6 +54,12 @@ func scopeCommand(args []string, output, errorOutput io.Writer, lister dependenc
 }
 
 func runScope(args []string, output io.Writer, lister dependencyLister) error {
+	if len(args) >= 4 && args[0] == "--verify-local-sums" {
+		if !onlyLocalModuleZipSumsChanged(args[1], args[2], args[3:]) {
+			return errors.New("could not verify a local workspace checksum rebinding")
+		}
+		return nil
+	}
 	if len(args) != 4 {
 		return errors.New("usage: benchscope <base-root> <head-root> <changed-files> <benchmark-packages>")
 	}
