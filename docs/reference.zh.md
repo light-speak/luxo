@@ -729,6 +729,30 @@ luxo context --behavior field:main/Account.teams --base-dir editors/vscode/examp
 
 `storage[].migrations` 按默认执行器的数字顺序追踪 `migrations/*.sql`。文件中第一个 `UP` 段参与推导列的变更历史，回退位置标记为 `down`。如果只能找到回滚语句，报告保留其位置，并标明正向迁移来源未知。模块子目录中的 SQL 单列在 `moduleReferences`。两处都包含文件名以点开头的 SQL，默认执行器只执行顶层文件。
 
+### 运行应用测试
+
+在应用的 Go 模块目录准备好依赖后运行。以下示例使用[示例应用](../tests/shadow-test-plan/testdata/checks/greeting_test.go)里的顶层测试 `TestGreeting`。
+
+```sh
+luxo test --gen TestGreeting     # 生成代码后，精确运行指定测试
+luxo test TestGreeting --json    # 核对生成物，再运行指定测试
+luxo test                        # 核对生成物，运行当前模块的全部测试
+```
+
+生成物过期时默认停止。指定 `--gen` 会先生成代码，保留正常的锁文件检查。两种方式都不会运行 `go mod tidy`。在应用 `go.mod` 所在目录执行。测试忽略外层工作区，按 Go 默认规则选用 vendor，保留私有模块配置。嵌套模块需分别运行。
+
+Luxo 用 `go list` 查找当前模块中生效的测试。指定名称时，只有声明了同名顶层测试的包才会运行。省略名称时检查 `./...`。依赖包里的测试不计入应用结果。
+
+生成时读取 `.env` 中的后端设置，不会把其中的变量导出给测试。测试环境变量和构建标签由调用方传入，例如 `GOFLAGS=-tags=integration luxo test`。命令忽略持久化的 `GOFLAGS`、`-deps` 等包列表选项、测试筛选、`-exec` 执行覆盖、源码覆盖层、替代模块文件和性能分析输出设置。
+
+指定名称时，若某个目录无法解析为 Go 包，只有能从测试文件中排除目标名称才会跳过该目录。所选包及其依赖的构建错误仍会阻止通过。
+
+在 Unix 上，中断测试会停止 Go 命令及其同组进程。其他平台只停止 Go 命令，子进程可能继续运行。
+
+按包路径和顶层测试名核对实际执行次数。同一目录下，包内测试和外部测试同名时，两项都必须运行。Go 报告子测试跳过时，整次检查不能通过。同名测试并行运行且无法判断跳过属于哪一项时，结果为 `incomplete`，已观察到的失败仍会列出。测试代码没有创建的动态子测试，包括 `TestMain` 自行筛掉的子测试，无法通过执行记录发现。
+
+`--json` 在命令选项解析成功后向标准输出写一份结果。日志和选项解析错误发往标准错误。测试结果为 `passed` 时退出码为 0。测试断言失败记为 `failed`。测试参数无效、没跑到用例、跳过测试或子测试、构建失败、执行不完整都记为 `incomplete`。`passed`、`failed` 和 `skipped` 列表按包路径和顶层测试名标识用例。子测试已失败而顶层结果缺失时，`failed_subtests` 单独记录观察到的子测试全名。指定测试通过只能证明该次选择的结果。Go 每个包只报告一个运行结果。顶层断言失败后，`TestMain` 在收尾阶段另行退出可能产生与单独断言失败相同的记录。
+
 ### 用影子模式核对选测计划
 
 `luxo changes tests` 从标准输入读取测试执行器的清单，输出 `plan.shadow` 为 `true` 的 JSON 计划。命令不会执行或跳过测试。两份快照都要有源码、v3 `luxo.lock` 和与编译器生成结果一致的 `luxo.schema.json`。快照参数与 `luxo changes` 相同。

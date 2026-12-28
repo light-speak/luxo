@@ -8,12 +8,51 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 )
+
+// ReadFile parses a dotenv file without reading or changing the process
+// environment. The first definition wins, as in Load. On Windows, keys
+// are uppercased to match case-insensitive environment lookups.
+func ReadFile(path string) (map[string]string, error) {
+	return readFile(path, runtime.GOOS == "windows")
+}
+
+func readFile(path string, foldKeys bool) (map[string]string, error) {
+	values := make(map[string]string)
+	err := visitFile(path, func(key, value string) error {
+		if strings.ContainsRune(key, 0) || strings.ContainsRune(value, 0) {
+			return errors.New("NUL in environment variable")
+		}
+		if foldKeys {
+			key = strings.ToUpper(key)
+		}
+		if _, exists := values[key]; !exists {
+			values[key] = value
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return values, nil
+}
 
 // Load reads a .env file at the given path and sets environment variables.
 // Existing environment variables are NOT overridden (system env wins).
 func Load(path string) error {
+	return visitFile(path, func(key, value string) error {
+		if _, exists := os.LookupEnv(key); !exists {
+			if err := os.Setenv(key, value); err != nil {
+				return fmt.Errorf("set variable: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+func visitFile(path string, visit func(string, string) error) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return fmt.Errorf("env: open %s: %w", path, err)
@@ -36,11 +75,8 @@ func Load(path string) error {
 			return fmt.Errorf("env: %s:%d: %w", path, lineNum, err)
 		}
 
-		// Do not override existing environment variables
-		if _, exists := os.LookupEnv(key); !exists {
-			if err := os.Setenv(key, value); err != nil {
-				return fmt.Errorf("env: %s:%d: set variable: %w", path, lineNum, err)
-			}
+		if err := visit(key, value); err != nil {
+			return fmt.Errorf("env: %s:%d: %w", path, lineNum, err)
 		}
 	}
 	return scanner.Err()

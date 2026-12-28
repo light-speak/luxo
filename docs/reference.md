@@ -809,6 +809,30 @@ In `luxo changes`, the `behavior` item lists changes found in verified Luxo sour
 
 `storage[].migrations` follows the default runner's numeric order for `migrations/*.sql`. The first `UP` section contributes to the forward history of a column. Rollback locations are labeled `down`. If a column appears only in rollback SQL, the report keeps those locations and marks its forward history as unknown. SQL in a module directory appears separately in `moduleReferences`. Both lists include dot-prefixed SQL filenames. The default runner executes only the top-level files.
 
+### Run application tests
+
+Run these commands in the application's Go module, with dependencies prepared. The example assumes a Go test named `TestGreeting`, like the one in the [sample application](../tests/shadow-test-plan/testdata/checks/greeting_test.go).
+
+```sh
+luxo test --gen TestGreeting     # Regenerate and run this exact top-level test
+luxo test TestGreeting --json    # Check generated files, then run the test
+luxo test                        # Check generated files and run the module suite
+```
+
+Stale generated files stop the run. `--gen` opts into the usual generation and lock checks. Neither mode runs `go mod tidy`. Start in the directory containing the application's `go.mod`. Tests ignore parent workspaces, follow Go's automatic vendor selection and preserve your private module settings. Run nested modules separately.
+
+Luxo uses `go list` to discover active tests in the current module. With an exact name, only packages declaring that test run. Omitting the name checks `./...`. Tests in dependencies never count toward the application's result.
+
+Generation reads backend settings from `.env` without exporting them to tests. Set test variables and build tags in the calling environment, for example `GOFLAGS=-tags=integration luxo test`. The runner ignores saved `GOFLAGS`, package listing flags such as `-deps`, test filters, `-exec` overrides, source overlays, alternate module files and profiling outputs.
+
+When package discovery fails, a named run can skip that directory only if its test files rule out the requested name. Errors building the selected packages or their dependencies still stop the run.
+
+On Unix, interrupting a test run stops the Go command and its process group. On other platforms cancellation targets the Go command alone. A child process may keep running.
+
+Luxo checks the number of results for each package and top-level test name. If an internal test and an external test share a name, both must run. A reported subtest skip blocks a pass. If parallel tests with the same name make attribution ambiguous, the run is `incomplete` and observed failures remain in the report. Dynamic subtests that test code never starts, including those filtered inside `TestMain`, are outside this check.
+
+`--json` writes one result to stdout after command options have been parsed. Logs and option parsing errors go to stderr. Only a `passed` result exits zero. A failed assertion gives `failed`. Invalid test arguments, missing results, skipped cases, build failures and incomplete runs give `incomplete`. The `passed`, `failed` and `skipped` lists identify top-level tests by package path and name. When a subtest fails and its top-level result is missing, `failed_subtests` records the observed subtest's full name separately. A focused pass covers only that selection. Go reports one outcome per package. After a top-level assertion failure, a separate teardown exit in `TestMain` can produce the same events as the assertion failure alone.
+
 ### Evaluate test selection in shadow mode
 
 `luxo changes tests` reads a runner inventory from stdin and prints a JSON plan with `plan.shadow` set to `true`. It never runs or skips tests. Both snapshots need source, a v3 `luxo.lock`, and a `luxo.schema.json` that matches the compiler output. Use the same snapshot flags as `luxo changes`.

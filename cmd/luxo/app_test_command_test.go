@@ -1,0 +1,779 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/light-speak/luxo/cmd/luxo/internal/testrun"
+	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/codegen"
+	"github.com/light-speak/luxo/pkg/lockfile"
+)
+
+func executeAppTests(t *testing.T, args ...string) (string, string, error) {
+	t.Helper()
+	cmd := newAppTestCommand()
+	var out, log bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&log)
+	cmd.SetArgs(args)
+	err := cmd.ExecuteContext(t.Context())
+	return out.String(), log.String(), err
+}
+
+func writeAppTestProject(t *testing.T) {
+	t.Helper()
+	writeGlobalGenerationProject(t, map[string]string{"shop/main": "api quantity(): Int {return 7}"})
+	core, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Use the checkout's prepared dependencies without relying on go.work.
+	module := contractFile(t, filepath.Join(core, "cmd/luxo/go.mod"))
+	_, requirements, _ := strings.Cut(string(module), "\n")
+	replacements := fmt.Sprintf("\nreplace github.com/light-speak/luxo => %q\nreplace github.com/light-speak/luxo/pkg/lux/pg => %q\n", core, filepath.Join(core, "pkg/lux/pg"))
+	writeCoverageFile(t, "go.mod", "module example.com/generated\n"+requirements+replacements)
+	writeCoverageFile(t, "go.sum", string(contractFile(t, filepath.Join(core, "cmd/luxo/go.sum"))))
+}
+
+func TestApplicationTestCommandRegistrationAndNames(t *testing.T) {
+	cmd, _, err := rootCmd.Find([]string{"test"})
+	if err != nil || cmd.Name() != "test" {
+		t.Fatalf("missing test command: %v", err)
+	}
+	for _, args := range [][]string{{"TestA", "TestB"}, {""}, {"TestA/absent"}, {"^Test.*"}, {"./..."}, {"Testlowercase"}, {"--allow-breaking"}} {
+		if _, _, err := executeAppTests(t, args...); err == nil {
+			t.Errorf("accepted invalid argument list %q", args)
+		}
+	}
+}
+
+func TestAppTestJSONArgumentErrors(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"invalid name", []string{"--json", "TestCurrent/subtest"}, "TestCurrent/subtest"},
+		{"too many names", []string{"--json", "TestCurrent", "TestOther"}, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			out, _, err := executeAppTests(t, test.args...)
+			var report appTestReport
+			decodeErr := json.Unmarshal([]byte(out), &report)
+			if err == nil || decodeErr != nil || report.Format != 1 || report.Status != "incomplete" ||
+				report.Test != test.want || report.Error != err.Error() {
+				t.Fatalf("argument error: %v, report: %s, decode error: %v", err, out, decodeErr)
+			}
+		})
+	}
+	for _, args := range [][]string{
+		{"TestCurrent/subtest"},
+		{"--json", "--unknown"},
+		{"--json=wrong"},
+	} {
+		if out, _, err := executeAppTests(t, args...); err == nil || out != "" {
+			t.Errorf("%q: expected a CLI error and empty stdout, got %v / %s", args, err, out)
+		}
+	}
+}
+
+func TestApplicationTestCommandChecksBeforeExecution(t *testing.T) {
+	writeGlobalGenerationProject(t, map[string]string{"shop/main": "api quantity(): Int {return 7}"})
+	t.Setenv("PATH", "")
+	out, _, err := executeAppTests(t, "--json")
+	if err == nil || !strings.Contains(err.Error(), "luxo.lock") || !strings.Contains(out, `"status":"incomplete"`) {
+		t.Fatalf("stale input did not stop the runner: %s %v", out, err)
+	}
+	if _, err := os.Lstat("luxo.lock"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("read-only mode changed the project: %v", err)
+	}
+	previous := os.Stdout
+	capture, err := os.CreateTemp(".", "actual-stdout-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer capture.Close()
+	os.Stdout = capture
+	defer func() { os.Stdout = previous }()
+	out, _, err = executeAppTests(t, "--gen", "--json")
+	if err == nil || !strings.Contains(err.Error(), "go") || !strings.Contains(out, `"status":"incomplete"`) {
+		t.Fatalf("missing Go tool accepted: %v / %s", err, out)
+	}
+	out, _, err = executeAppTests(t, "--json")
+	if err == nil || !strings.Contains(err.Error(), "start go test") || !strings.Contains(out, `"status":"incomplete"`) {
+		t.Fatalf("current files did not reach the Go runner: %v / %s", err, out)
+	}
+	if info, err := capture.Stat(); err != nil || info.Size() != 0 {
+		t.Fatalf("generation or verification leaked into JSON output: %v / %v", info, err)
+	}
+	if _, err := os.Stat("luxo.lock"); err != nil {
+		t.Fatal(err)
+	}
+	writeCoverageFile(t, "origin/shop/main.luxo", "api broken(")
+	before := contractFile(t, "luxo.lock")
+	if _, _, err := executeAppTests(t, "--gen"); err == nil || !bytes.Equal(before, contractFile(t, "luxo.lock")) {
+		t.Fatal("invalid generation should stop before running tests or updating the lock")
+	}
+}
+
+func TestApplicationRunsGeneratedHandlersAndReportsResults(t *testing.T) {
+	writeAppTestProject(t)
+	if err := runGen(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	source := strings.NewReplacer("VALUE_API", "quantity", "LABEL_API", "", "MODE_API", "", "EXPECTED_VALUE", "7").Replace(cliGlobalAssertions)
+	const path = "service/shop/luxo/quantity_test.go"
+	writeCoverageFile(t, path, source+`
+func TestSecond(t *testing.T) { t.Fatal("second test failed") }
+`)
+	t.Setenv("GOFLAGS", "-run=^TestUnknown$ -skip=^TestGeneratedGlobalCalls$")
+	for _, test := range []struct {
+		name, status, want string
+	}{
+		{"TestGeneratedGlobalCalls", "passed", "example.com/generated/service/shop/luxo/TestGeneratedGlobalCalls"},
+		{"TestUnknown", "incomplete", ""},
+		{"", "failed", "example.com/generated/service/shop/luxo/TestSecond"},
+	} {
+		args := []string{"--json"}
+		if test.name != "" {
+			args = append(args, test.name)
+		}
+		out, log, err := executeAppTests(t, args...)
+		var report struct {
+			Format int      `json:"format"`
+			Status string   `json:"status"`
+			Test   string   `json:"test"`
+			Passed []string `json:"passed"`
+			Failed []string `json:"failed"`
+		}
+		if e := json.Unmarshal([]byte(out), &report); e != nil || report.Format != 1 || report.Test != test.name || report.Status != test.status || (err == nil) != (test.status == "passed") {
+			t.Fatalf("%q: %v / %v\n%s\n%s", test.name, err, e, out, log)
+		}
+		if test.status == "passed" && (!slices.Equal(report.Passed, []string{test.want}) || len(report.Failed) != 0) {
+			t.Fatalf("incorrect focused results: %s", out)
+		}
+		if test.status == "failed" && (!slices.Equal(report.Failed, []string{test.want}) || !strings.Contains(log, "second test failed")) {
+			t.Fatalf("failure hidden: %s / %s", out, log)
+		}
+	}
+	writeCoverageFile(t, path, source)
+	out, log, err := executeAppTests(t, "--gen")
+	if err != nil || !strings.Contains(out, "1 passed") {
+		t.Fatalf("application verification: %v / %s / %s", err, out, log)
+	}
+	writeCoverageFile(t, path, source+"\nfunc TestIncomplete(t *testing.T) { t.SkipNow() }\n")
+	out, _, err = executeAppTests(t, "--json")
+	if err == nil || !strings.Contains(out, `"status":"incomplete"`) || !strings.Contains(out, "/TestIncomplete") {
+		t.Fatalf("skipped test was counted as passing: %v / %s", err, out)
+	}
+	writeCoverageFile(t, path, "package luxo\nfunc TestBroken(\n")
+	out, log, err = executeAppTests(t, "--json")
+	if err == nil || !strings.Contains(out, `"status":"incomplete"`) || !strings.Contains(log, "quantity_test.go") {
+		t.Fatalf("missing build diagnostics: %v / %s / %s", err, out, log)
+	}
+}
+
+func TestAppTestReportsFailedSubtestsWithoutParentResult(t *testing.T) {
+	writeAppTestProject(t)
+	if err := runGen(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	writeCoverageFile(t, "abort_test.go", `package generated
+import ("os"; "testing")
+func TestAbortNested(t *testing.T) {
+	t.Run("sub", func(t *testing.T) { t.Error("nested assertion failed") })
+	os.Exit(7)
+}
+func TestCompletedNested(t *testing.T) {
+	t.Run("sub", func(t *testing.T) { t.Error("nested assertion failed") })
+}
+`)
+
+	for _, tc := range []struct {
+		name, status     string
+		failed, subtests []string
+	}{
+		{"TestAbortNested", "incomplete", nil, []string{"example.com/generated/TestAbortNested/sub"}},
+		{"TestCompletedNested", "failed", []string{"example.com/generated/TestCompletedNested"}, nil},
+	} {
+		out, log, err := executeAppTests(t, "--json", tc.name)
+		var report struct {
+			Status         string   `json:"status"`
+			Failed         []string `json:"failed"`
+			FailedSubtests []string `json:"failed_subtests"`
+		}
+		if decodeErr := json.Unmarshal([]byte(out), &report); err == nil || decodeErr != nil ||
+			report.Status != tc.status || !slices.Equal(report.Failed, tc.failed) ||
+			!slices.Equal(report.FailedSubtests, tc.subtests) || !strings.Contains(log, "nested assertion failed") {
+			t.Fatalf("%s: %v, decode %v / %s / %s", tc.name, err, decodeErr, out, log)
+		}
+	}
+	out, _, err := executeAppTests(t, "TestAbortNested")
+	if err == nil || !strings.Contains(out, "0 failed") || !strings.Contains(out, "example.com/generated/TestAbortNested/sub") {
+		t.Fatalf("missing subtest assertion in the text report: %v / %s", err, out)
+	}
+}
+
+func TestApplicationTestDoesNotInheritBreakingGenerationFlags(t *testing.T) {
+	writeGlobalGenerationProject(t, map[string]string{"shop/main": "api quantity(): Int {return 7}"})
+	if err := runGen(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	const handler = "service/shop/luxo/handler.gen.go"
+	beforeLock, beforeHandler := contractFile(t, "luxo.lock"), contractFile(t, handler)
+	writeCoverageFile(t, "origin/shop/main.luxo", "api quantity(): String {return \"7\"}")
+	setGenerationFlag(t, "allow-breaking", "true")
+	t.Setenv("PATH", "")
+	for _, args := range [][]string{{"--json"}, {"--gen", "--json"}} {
+		out, _, err := executeAppTests(t, args...)
+		if err == nil || !strings.Contains(err.Error(), "breaking binary contract") || !strings.Contains(out, `"status":"incomplete"`) {
+			t.Fatalf("accepted breaking generation %v: %v / %s", args, err, out)
+		}
+		if !bytes.Equal(beforeLock, contractFile(t, "luxo.lock")) || !bytes.Equal(beforeHandler, contractFile(t, handler)) {
+			t.Fatalf("breaking generation changed application files %v", args)
+		}
+	}
+}
+
+func TestApplicationTestKeepsGoBuildFlags(t *testing.T) {
+	writeAppTestProject(t)
+	writeCoverageFile(t, "checks/tagged_test.go", `//go:build app_test_enabled
+
+package checks
+
+import "testing"
+
+func TestTagged(t *testing.T) {
+	if testing.Short() { t.Skip("short mode") }
+}
+
+func TestTaggedExtra(t *testing.T) { t.Fatal("must not match the focused test") }
+`)
+	t.Setenv("GOFLAGS", `-p=1 "-tags=app_test_enabled additional_tag" '-exec=missing-app-test-executor' -test.run=^TestMissing$ -skip=^TestTagged$ -short -failfast -list=. -bench=. -test.count=0 -test.cpu=1,2 -c`)
+	out, log, err := executeAppTests(t, "TestTagged", "--gen", "--json")
+	if err != nil || !strings.Contains(out, `"passed":["example.com/generated/checks/TestTagged"]`) || strings.Contains(log, "TestTaggedExtra") {
+		t.Fatalf("test flags interfered with the exact selection: %v / %s / %s", err, out, log)
+	}
+}
+
+func TestAppTestCommandOutputAndCancellation(t *testing.T) {
+	writeGlobalGenerationProject(t, map[string]string{"shop/main": "api quantity(): Int {return 7}"})
+	for _, args := range [][]string{{"--json"}, {}} {
+		cmd := newAppTestCommand()
+		cmd.SetArgs(args)
+		cmd.SetOut(checkFailWriter{})
+		cmd.SetErr(io.Discard)
+		if err := cmd.ExecuteContext(t.Context()); !errors.Is(err, io.ErrClosedPipe) {
+			t.Fatalf("missing output error: %v", err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	cmd := newAppTestCommand()
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"--gen"})
+	if err := cmd.ExecuteContext(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("lost cancellation: %v", err)
+	}
+}
+
+func TestAppTestVerifiesAllMatchingPackages(t *testing.T) {
+	writeAppTestProject(t)
+	if err := runGen(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	writeCoverageFile(t, "first/app_test.go", `package first
+import "testing"
+func TestWanted(t *testing.T) {}
+`)
+	writeCoverageFile(t, "second/app_test.go", `package second_test
+import ("flag"; "testing"; "os")
+func TestMain(m *testing.M) {
+	switch os.Getenv("LUXO_TEST_MAIN_MODE") {
+	case "omit": return
+	case "switch": flag.Parse(); flag.Set("test.run", "^TestOther$")
+	}
+	os.Exit(m.Run())
+}
+func TestWanted(t *testing.T) {}
+func TestOther(t *testing.T) {}
+`)
+	for _, mode := range []string{"omit", "switch", ""} {
+		t.Setenv("LUXO_TEST_MAIN_MODE", mode)
+		out, log, err := executeAppTests(t, "--json", "TestWanted")
+		if mode == "" {
+			if err != nil || !strings.Contains(out, `"passed":["example.com/generated/first/TestWanted","example.com/generated/second/TestWanted"]`) {
+				t.Fatalf("did not run both tests: %v / %s / %s", err, out, log)
+			}
+		} else if err == nil || !strings.Contains(out, `"status":"incomplete"`) || !strings.Contains(out, "second/TestWanted") {
+			t.Errorf("accepted missing test (%s): %v / %s / %s", mode, err, out, log)
+		}
+	}
+	t.Setenv("LUXO_TEST_MAIN_MODE", "omit")
+	if out, _, err := executeAppTests(t, "--json"); err == nil || !strings.Contains(out, "second/TestWanted") {
+		t.Errorf("full run missed a package: %v / %s", err, out)
+	}
+}
+
+func TestAppTestRunsOnlyAffectedPackages(t *testing.T) {
+	writeAppTestProject(t)
+	writeCoverageFile(t, "one/app_test.go", `package one
+import "testing"
+func TestExact(t *testing.T) {}
+`)
+	writeCoverageFile(t, "other/app_test.go", `package other
+import ("os"; "testing")
+func TestMain(*testing.M) {os.Exit(12)}
+func TestAnother(t *testing.T) {}
+`)
+	if out, log, err := executeAppTests(t, "--json", "--gen", "TestExact"); err != nil || !strings.Contains(out, "one/TestExact") {
+		t.Fatalf("unrelated package started: %v / %s / %s", err, out, log)
+	}
+}
+
+func TestAppTestFocusIgnoresOnlyUnrelatedPackageErrors(t *testing.T) {
+	writeAppTestProject(t)
+	writeCoverageFile(t, "one/app_test.go", `package one
+import "testing"
+func TestPrice(t *testing.T) {}
+`)
+	writeCoverageFile(t, "other/one.go", "package one\n")
+	writeCoverageFile(t, "other/two.go", "package two\n")
+	writeCoverageFile(t, "other/check_test.go", `package one
+import "testing"
+func TestElsewhere(t *testing.T) {}
+`)
+	if out, log, err := executeAppTests(t, "--gen", "--json", "TestPrice"); err != nil || !strings.Contains(out, "one/TestPrice") {
+		t.Errorf("unrelated package blocked a focused run: %v / %s / %s", err, out, log)
+	}
+	if out, _, err := executeAppTests(t, "--json"); err == nil || !strings.Contains(out, `"status":"incomplete"`) {
+		t.Errorf("full run ignored a package error: %v / %s", err, out)
+	}
+	writeCoverageFile(t, "other/check_test.go", `package one
+import "testing"
+func TestPrice(t *testing.T) {}
+`)
+	if out, _, err := executeAppTests(t, "--json", "TestPrice"); err == nil ||
+		!strings.Contains(out, `"status":"incomplete"`) || !strings.Contains(out, "found packages") {
+		t.Errorf("same name in invalid package: %v / %s", err, out)
+	}
+}
+
+func TestAppTestUsesUnmodifiedSources(t *testing.T) {
+	writeAppTestProject(t)
+	writeCoverageFile(t, "one/app_test.go", `package one
+import "testing"
+func TestDisk(t *testing.T) {t.Fatal("on disk")}
+`)
+	writeCoverageFile(t, "overlay.json", `{"Replace":{"one/app_test.go":"mock.txt"}}`)
+	writeCoverageFile(t, "mock.txt", `package one
+import "testing"
+func TestDisk(t *testing.T) {}
+`)
+	t.Setenv("GOFLAGS", "-overlay=overlay.json -test.trace=test.trace")
+	out, log, err := executeAppTests(t, "--json", "--gen", "TestDisk")
+	if err == nil || !strings.Contains(out, `"status":"failed"`) || !strings.Contains(log, "on disk") {
+		t.Errorf("did not validate the source on disk: %v / %s / %s", err, out, log)
+	}
+	if _, err := os.Lstat("test.trace"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("unexpected output file: %v", err)
+	}
+}
+
+func TestAppTestUsesCurrentModule(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	writeCoverageFile(t, "go.mod", "module example.com/app\n\ngo 1.27.4\n")
+	writeCoverageFile(t, "app_test.go", "package app\nimport \"testing\"\nfunc TestCurrent(t *testing.T) {}\n")
+	writeCoverageFile(t, "other/go.mod", "module example.com/other\n\ngo 1.27.4\n")
+	writeCoverageFile(t, "other/app_test.go", "package other\nimport \"testing\"\nfunc TestCurrent(t *testing.T) {t.Fatal(\"wrong module\")}\n")
+	const work = "go 1.27.4\n\nuse ./other\n"
+	writeCoverageFile(t, "go.work", work)
+	t.Setenv("GOWORK", "")
+	assertAppModuleTest(t, "TestCurrent")
+	if got := contractFile(t, "go.work"); !bytes.Equal(got, []byte(work)) {
+		t.Fatalf("go.work changed: %s", got)
+	}
+	for _, path := range []string{"go.sum", "go.work.sum"} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("unexpected checksum file %s: %v", path, err)
+		}
+	}
+}
+
+func TestAppTestNestedGoUsesCurrentModuleAndSources(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	writeCoverageFile(t, "go.mod", "module example.com/app\n\ngo 1.27.4\n")
+	writeCoverageFile(t, "alternate module.mod", "module example.com/other\n\ngo 1.27.4\n")
+	writeCoverageFile(t, "overlay file.json", `{"Replace":{"probe/main.go":"replacement.txt"}}`)
+	writeCoverageFile(t, "probe/main.go", `//go:build app_test_enabled && another_tag
+
+package main
+import "fmt"
+func main() { fmt.Println("on disk") }
+`)
+	writeCoverageFile(t, "replacement.txt", `package main
+import "fmt"
+func main() { fmt.Println("from overlay") }
+`)
+	writeCoverageFile(t, "app_test.go", `//go:build app_test_enabled && another_tag
+
+package app
+import ("os/exec"; "strings"; "testing")
+func TestNestedGo(t *testing.T) {
+    for _, check := range []struct { args []string; want string }{
+        {[]string{"list", "-m"}, "example.com/app"},
+        {[]string{"run", "./probe"}, "on disk"},
+    } {
+        got, err := exec.Command("go", check.args...).CombinedOutput()
+        if err != nil || strings.TrimSpace(string(got)) != check.want {
+            t.Fatalf("go %v: want %q, got %q (%v)", check.args, check.want, got, err)
+        }
+    }
+}
+`)
+	const build = `"-tags=app_test_enabled another_tag" -p=1`
+	for _, test := range []struct{ name, flags string }{
+		{"alternate module", `'--modfile=alternate module.mod'`},
+		{"overlay", `"-overlay=overlay file.json"`},
+		{"executor", `-exec=missing-app-test-executor`},
+		{"combined", `'--modfile=alternate module.mod' "-overlay=overlay file.json" -exec=missing-app-test-executor`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("GOFLAGS", build+" "+test.flags)
+			assertAppModuleTest(t, "TestNestedGo")
+		})
+	}
+}
+
+func TestAppTestRequiresCurrentModule(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	writeCoverageFile(t, "go.mod", "module example.com/parent\n\ngo 1.27.4\n")
+	writeCoverageFile(t, "app/origin/shop/main.luxo", "api quantity(): Int {return 7}")
+	writeCoverageFile(t, "app/app_test.go", "package app\nimport \"testing\"\nfunc TestCurrent(t *testing.T) {}\n")
+	t.Chdir("app")
+	for _, args := range [][]string{{"--json", "TestCurrent"}, {"--gen", "--json", "TestCurrent"}} {
+		out, log, err := executeAppTests(t, args...)
+		var report appTestReport
+		decodeErr := json.Unmarshal([]byte(out), &report)
+		if !errors.Is(err, os.ErrNotExist) || decodeErr != nil || report.Status != "incomplete" ||
+			!strings.Contains(report.Error, "read application go.mod") || log != "" {
+			t.Errorf("%q: missing application go.mod: %v / %s / %s", args, err, out, log)
+		}
+		for _, path := range []string{"luxo.lock", "luxo.schema.json", "service", "lucis", generationGuardPath} {
+			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%q: created %s before checking go.mod: %v", args, path, err)
+			}
+		}
+	}
+}
+
+func TestAppTestUsesDefaultVendor(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	t.Setenv("GOWORK", "off")
+	const module = `module example.com/app
+
+go 1.27.4
+
+require example.com/dep v1.0.0
+replace example.com/dep => ./dep
+`
+	writeCoverageFile(t, "go.mod", module)
+	writeCoverageFile(t, "dep/go.mod", "module example.com/dep\n\ngo 1.27.4\n")
+	writeCoverageFile(t, "dep/dep.go", "package dep\nconst Source = \"replacement\"\n")
+	writeCoverageFile(t, "vendor/example.com/dep/dep.go", "package dep\nconst Source = \"vendor\"\n")
+	writeCoverageFile(t, "vendor/modules.txt", "# example.com/dep v1.0.0 => ./dep\n## explicit; go 1.27.4\nexample.com/dep\n# example.com/dep => ./dep\n")
+	writeCoverageFile(t, "app_test.go", `//go:build app_test_enabled
+
+package app
+import ("testing"; "example.com/dep")
+func TestVendor(t *testing.T) {
+	if dep.Source != "vendor" { t.Fatalf("loaded %s", dep.Source) }
+}
+`)
+	t.Setenv("GOFLAGS", `"-tags=app_test_enabled another_tag" '--mod=mod'`)
+	assertAppModuleTest(t, "TestVendor")
+	if got := contractFile(t, "go.mod"); !bytes.Equal(got, []byte(module)) {
+		t.Fatalf("go.mod changed: %s", got)
+	}
+	writeCoverageFile(t, "vendor/modules.txt", "# example.com/dep => ./dep\n")
+	var log bytes.Buffer
+	if _, err := appTestSelection(t.Context(), "TestVendor", &log); err == nil || !strings.Contains(log.String(), "inconsistent vendoring") {
+		t.Fatalf("inconsistent vendor was accepted: %v / %s", err, &log)
+	}
+}
+
+func TestAppTestDiscoveryStaysInApplicationModule(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	writeCoverageFile(t, "go.mod", `module example.com/app
+
+go 1.27.4
+require example.com/dep v0.0.0
+replace example.com/dep => ./dep
+`)
+	writeCoverageFile(t, "dep/go.mod", "module example.com/dep\n\ngo 1.27.4\n")
+	writeCoverageFile(t, "dep/dep.go", "package dep\n")
+	writeCoverageFile(t, "dep/dep_test.go", `package dep
+import "testing"
+func TestQuantity(t *testing.T) { t.Fatal("outside the application") }
+func TestDependencyOnly(t *testing.T) {}
+`)
+	writeCoverageFile(t, "app.go", "package app\nimport _ \"example.com/dep\"\n")
+	writeCoverageFile(t, "app_test.go", `package app
+import "testing"
+func TestQuantity(t *testing.T) {}
+`)
+	for _, flags := range []string{"-deps", "--test", "'--deps=true' -test=true", "-m -versions", "-f={{.ImportPath}}"} {
+		t.Run(flags, func(t *testing.T) {
+			t.Setenv("GOFLAGS", flags)
+			if _, err := appTestSelection(t.Context(), "TestDependencyOnly", io.Discard); err == nil || !strings.Contains(err.Error(), "no Go test named") {
+				t.Errorf("dependency-only test was not rejected by name: %v", err)
+			}
+			for _, name := range []string{"", "TestQuantity"} {
+				s, err := appTestSelection(t.Context(), name, io.Discard)
+				if err != nil || s.Verify(testrun.Summary{Passed: []string{"example.com/app/TestQuantity"}}) != nil {
+					t.Errorf("unexpected selection for %q: %+v / %v", name, s, err)
+				}
+			}
+		})
+	}
+}
+
+func TestApplicationTestKeepsDotenvLocalToGeneration(t *testing.T) {
+	writeAppTestProject(t)
+	for _, key := range []string{"LUXO_APP_ONLY_VALUE", "LUXO_RATE_LIMIT_BACKEND", "GOFLAGS"} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("LUXO_FROM_CALLER", "explicit")
+	writeCoverageFile(t, ".env", "LUXO_APP_ONLY_VALUE=application\nGOFLAGS=-tags=hide_tests\nLUXO_FROM_CALLER=dotenv\nLUXO_RATE_LIMIT_BACKEND=redis\n")
+	writeCoverageFile(t, "origin/shop/main.luxo", "api quantity(): Int @rateLimit(max: 5, window: 3s) {return 7}")
+	writeCoverageFile(t, "app_test.go", `//go:build !hide_tests
+
+package app
+import ("os"; "testing")
+func TestCaller(t *testing.T) {
+    if _, leaked := os.LookupEnv("LUXO_APP_ONLY_VALUE"); leaked || os.Getenv("LUXO_FROM_CALLER") != "explicit" { t.Fatal("unexpected test environment") }
+}
+`)
+	for _, args := range [][]string{{"TestCaller", "--gen", "--json"}, {"TestCaller", "--json"}} {
+		out, log, err := executeAppTests(t, args...)
+		if err != nil || !strings.Contains(out, "example.com/generated/TestCaller") {
+			t.Fatalf("run %v: %s / %s / %v", args, out, log, err)
+		}
+		assertDeployArtifactContains(t, "lucis/gateway/main.gen.go", "redis.OpenRateLimit(")
+		if _, leaked := os.LookupEnv("LUXO_APP_ONLY_VALUE"); leaked {
+			t.Fatal("generation changed the caller's environment")
+		}
+	}
+}
+
+func TestAppTestIgnoresPersistedGoFlags(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOFLAGS", "")
+	goEnvFile, err := filepath.Abs("go.env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const persisted = "GOFLAGS=-n -exec=missing-app-test-executor\nGOPRIVATE=example.invalid\n"
+	writeCoverageFile(t, goEnvFile, persisted)
+	t.Setenv("GOENV", goEnvFile)
+	t.Setenv("GOPRIVATE", "")
+	writeCoverageFile(t, "go.mod", "module example.com/app\n\ngo 1.27.4\n")
+	writeCoverageFile(t, "app_test.go", `package app
+import ("os/exec"; "testing"; "strings")
+func TestPersistedFlags(t *testing.T) {
+    out, err := exec.Command("go", "env", "GOPRIVATE").Output()
+    if err != nil || strings.TrimSpace(string(out)) != "example.invalid" {
+        t.Fatal("private module configuration was lost", err)
+    }
+}
+`)
+	assertAppModuleTest(t, "TestPersistedFlags")
+	assertPublicationContent(t, goEnvFile, persisted)
+}
+
+func TestAppTestCountsInternalAndExternalDeclarations(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	writeCoverageFile(t, "go.mod", "module example.com/app\n\ngo 1.27.4\n")
+	for _, pkg := range []string{"app", "app_test"} {
+		writeCoverageFile(t, pkg+"_test.go", "package "+pkg+`
+import "testing"
+func TestSmoke(t *testing.T) {}
+func TestParallel(t *testing.T) { t.Parallel() }
+`)
+	}
+	for _, test := range []string{"TestSmoke", "TestParallel"} {
+		var log bytes.Buffer
+		selection, err := appTestSelection(t.Context(), test, &log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, readErr, waitErr := readAppGoTests(appGoTestCommand(t.Context(), test, selection.Packages), &log)
+		id := "example.com/app/" + test
+		if err := errors.Join(readErr, waitErr, selection.Verify(result)); err != nil || !slices.Equal(result.Passed, []string{id, id}) {
+			t.Errorf("same test name in internal and external packages: %v / %+v / %s", err, result, &log)
+		}
+		if err := selection.Verify(testrun.Summary{Passed: []string{id}}); err == nil {
+			t.Fatal("accepted only one of two expected test results")
+		}
+	}
+}
+
+func TestAppTestGoFlags(t *testing.T) {
+	for _, sample := range []struct{ input, want string }{
+		{"\t -mod=mod \n --mod=readonly\r-p=2", "-p=2"},
+		{`--test -deps -e --m -f=other -versions --retracted -u -reuse=file -compiled -export -find --json '-tags=one two'`, `'-tags=one two'`},
+		{"deps ---test -p=1", "deps ---test -p=1"},
+		{`'-mod=vendor'"-tags=one two" '-ldflags=-X name=value'`, `"-tags=one two" '-ldflags=-X name=value'`},
+		{`-tags=a"b -modfile=other.mod`, `-tags=a"b`},
+		{`-mod=mod '-tags=a`, `-mod=mod '-tags=a`},
+		{" \n", ""},
+	} {
+		if got := appTestGoFlags(sample.input); got != sample.want {
+			t.Errorf("GOFLAGS %q: got %q, want %q", sample.input, got, sample.want)
+		}
+	}
+}
+
+func assertAppModuleTest(t *testing.T, name string) {
+	t.Helper()
+	var log bytes.Buffer
+	selection, err := appTestSelection(t.Context(), name, &log)
+	if err != nil {
+		t.Fatalf("discover %s: %v / %s", name, err, &log)
+	}
+	summary, readErr, waitErr := readAppGoTests(appGoTestCommand(t.Context(), name, selection.Packages), &log)
+	if err := errors.Join(readErr, waitErr, selection.Verify(summary)); err != nil || !slices.Equal(summary.Passed, []string{"example.com/app/" + name}) {
+		t.Fatalf("run %s: %v / %+v / %s", name, err, summary, &log)
+	}
+}
+
+func TestAppTestSubprocessFailures(t *testing.T) {
+	t.Run("runner became unavailable after discovery", func(t *testing.T) {
+		cmd := exec.CommandContext(t.Context(), "./missing-app-test-binary")
+		_, readErr, waitErr := readAppGoTests(cmd, io.Discard)
+		if readErr != nil || !errors.Is(waitErr, os.ErrNotExist) {
+			t.Fatalf("lost startup error: %v / %v", readErr, waitErr)
+		}
+	})
+	t.Run("nonzero status with a passing event stream", func(t *testing.T) {
+		cmd := appTestProcess(t.Context(), "exit")
+		var log bytes.Buffer
+		summary, readErr, waitErr := readAppGoTests(cmd, &log)
+		status, err := appTestStatus(nil, readErr, waitErr, len(summary.Failed))
+		var exit *exec.ExitError
+		if status != "incomplete" || !errors.As(err, &exit) || exit.ExitCode() != 9 || readErr != nil ||
+			!slices.Equal(summary.Passed, []string{"test.example/app/TestApp"}) ||
+			!strings.Contains(log.String(), "stdout event") || !strings.Contains(log.String(), "stderr diagnostic") {
+			t.Fatalf("lost process failure or output: %s / %v / %+v / %s", status, err, summary, &log)
+		}
+	})
+	t.Run("cancel a running process", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		cmd := appTestProcess(ctx, "cancel")
+		var log bytes.Buffer
+		output := appTestWriter(func(data []byte) (int, error) {
+			n, err := log.Write(data)
+			if strings.Contains(log.String(), "cancel ready") {
+				cancel()
+			}
+			return n, err
+		})
+		summary, readErr, waitErr := readAppGoTests(cmd, output)
+		status, err := appTestStatus(ctx.Err(), readErr, waitErr, len(summary.Failed))
+		if status != "incomplete" || !errors.Is(err, context.Canceled) || waitErr == nil || len(summary.Passed) != 0 {
+			t.Fatalf("lost process cancellation: %s / %v / %v / %+v / %s", status, err, waitErr, summary, &log)
+		}
+	})
+	t.Run("descendant keeps stdout open", func(t *testing.T) {
+		cmd := appTestProcess(t.Context(), "descendant")
+		cmd.WaitDelay = 10 * time.Millisecond
+		summary, readErr, waitErr := readAppGoTests(cmd, io.Discard)
+		status, err := appTestStatus(nil, readErr, waitErr, len(summary.Failed))
+		if status != "incomplete" || !errors.Is(err, exec.ErrWaitDelay) || len(summary.Passed) != 1 {
+			t.Fatalf("lost wait delay: %s / %v / %+v", status, err, summary)
+		}
+	})
+}
+
+type appTestWriter func([]byte) (int, error)
+
+func (write appTestWriter) Write(data []byte) (int, error) { return write(data) }
+
+func appTestProcess(ctx context.Context, mode string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAppTestProcessHelper$")
+	cmd.Env = append(cmd.Environ(), "LUXO_TEST_APP_PROCESS="+mode)
+	return cmd
+}
+
+func TestAppTestProcessHelper(t *testing.T) {
+	mode := os.Getenv("LUXO_TEST_APP_PROCESS")
+	switch mode {
+	case "":
+		return
+	case "cancel":
+		fmt.Fprintln(os.Stderr, "cancel ready")
+		time.Sleep(3 * time.Second)
+	case "hold":
+		time.Sleep(500 * time.Millisecond)
+	case "exit", "descendant":
+		appTestWriteEvents()
+		if mode == "exit" {
+			fmt.Fprintln(os.Stderr, "stderr diagnostic")
+			os.Exit(9)
+		}
+		child := appTestProcess(t.Context(), "hold")
+		child.Stdout = os.Stdout
+		if err := child.Start(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.Exit(0)
+}
+
+func appTestWriteEvents() {
+	fmt.Print(`{"Action":"start","Package":"test.example/app"}
+{"Action":"run","Package":"test.example/app","Test":"TestApp"}
+{"Action":"output","Package":"test.example/app","Test":"TestApp","Output":"stdout event\n"}
+{"Action":"pass","Package":"test.example/app","Test":"TestApp"}
+{"Action":"pass","Package":"test.example/app"}
+`)
+}
+
+// Preserve the existing generation tests' access to the gen command options.
+func testGenerationOptions() generationOptions {
+	return generationOptions{allowBreaking: allowBreaking, baseLockPath: baseLockPath}
+}
+
+func planGeneration(plan *generationPlan) (int, int, error) {
+	return planGenerationWithOptions(plan, testGenerationOptions())
+}
+
+func (p *generationPlan) prepareUpdatedLockFile(files []*ast.File) (*lockfile.LockFile, *codegen.WirePlan, error) {
+	return p.prepareUpdatedLockFileWithOptions(files, testGenerationOptions())
+}
+
+func checkGeneratedFiles(ctx context.Context) error {
+	return checkGeneratedFilesWithOptions(ctx, testGenerationOptions())
+}
+
+func checkGeneratedFilesAtRoot(ctx context.Context, root *os.Root) error {
+	return checkGeneratedFilesAtRootWithOptions(ctx, root, testGenerationOptions())
+}

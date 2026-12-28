@@ -12,16 +12,16 @@ import (
 
 // Use the generation plan and its destination checks, without creating a
 // guard, recovering a journal, invoking a database or staging any output.
-func checkGeneratedFiles(ctx context.Context) (err error) {
+func checkGeneratedFilesWithOptions(ctx context.Context, options generationOptions) (err error) {
 	root, err := openGenerationRoot()
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, root.Close()) }()
-	return checkGeneratedFilesAtRoot(ctx, root)
+	return checkGeneratedFilesAtRootWithOptions(ctx, root, options)
 }
 
-func checkGeneratedFilesAtRoot(ctx context.Context, root *os.Root) error {
+func checkGeneratedFilesAtRootWithOptions(ctx context.Context, root *os.Root, options generationOptions) error {
 	if _, err := root.Lstat(generationTransactionPath); !errors.Is(err, os.ErrNotExist) {
 		if err != nil {
 			return err
@@ -29,7 +29,7 @@ func checkGeneratedFilesAtRoot(ctx context.Context, root *os.Root) error {
 		return fmt.Errorf("unfinished generation in %s; run luxo gen before checking", generationTransactionPath)
 	}
 	var plan generationPlan
-	if _, _, err := planGeneration(&plan); err != nil {
+	if _, _, err := planGenerationWithOptions(&plan, options); err != nil {
 		return err
 	}
 	if err := checkGenerationProject(root); err != nil {
@@ -56,6 +56,5 @@ func checkGeneratedFilesAtRoot(ctx context.Context, root *os.Root) error {
 	if len(stale) != 0 {
 		return fmt.Errorf("generated outputs differ / 生成产物与源码不一致: %s", strings.Join(stale, ", "))
 	}
-	fmt.Println("Generated outputs match / 生成产物与源码一致")
 	return nil
 }
