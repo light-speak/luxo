@@ -723,6 +723,54 @@ func TestIgnore(t *testing.T) {
         self.git("mv", script, "benchmark/compare/renamed.py")
         self.assertIn("stage_release.py", self.check("--independent", "--base", base, fail=True))
 
+    def test_comparison_checks_staged_input_content_and_deletion(self):
+        compare = "benchmark/compare"
+        module = f"{compare}/postgres/gqlgen-pg"
+        schema = f"{module}/schema.graphqls"
+        script = f"{compare}/stage_release.py"
+        self.write(f"{module}/go.mod", "module example.org/graphql\n\ngo 1.23\n")
+        self.write(f"{module}/schema.go", "package graphql\n")
+        self.write(schema, "legacy\n")
+        self.write(script, (SCRIPTS.parent / script).read_text().replace(
+            "            stage_worktree(compare, options.worktree)\n",
+            "            stage_worktree(compare, options.worktree)\n"
+            "            if os.environ.get('LUXO_CHECK_STALE_SCHEMA'):\n"
+            "                (options.worktree / 'benchmark/gqlgen-pg/schema.graphqls').write_text('legacy\\n')\n"))
+        self.git("add", compare)
+        base = self.git("write-tree")
+        self.write(schema, "wanted\n")
+        self.check("--independent", "--base", base)
+        self.env["LUXO_CHECK_STALE_SCHEMA"] = "1"
+        for deleted, message in ((False, "staged source differs"), (True, "unexpected staged source")):
+            with self.subTest(deleted=deleted):
+                if deleted:
+                    (self.root / schema).unlink()
+                output = self.check("--independent", "--base", base, fail=True)
+                self.assertIn(f"{message}: {schema}", output)
+                self.assertNotIn("GOWORK=off go vet", output)
+
+    def test_comparison_checks_unchanged_source_when_staging_script_changes(self):
+        compare = "benchmark/compare"
+        module = f"{compare}/postgres/gqlgen-pg"
+        schema = f"{module}/testdata/schema.txt"
+        script = f"{compare}/stage_release.py"
+        self.write(f"{module}/go.mod", "module example.org/graphql\n\ngo 1.23\n")
+        self.write(schema, "unchanged\n")
+        (self.root / compare / "browser").mkdir()
+        (self.root / compare / "browser/fixture").symlink_to("../postgres/gqlgen-pg/testdata/schema.txt")
+        self.write(f"{compare}/browser/dist/app.mjs", "// Build output.\n")
+        original = (SCRIPTS.parent / script).read_text()
+        self.write(script, original)
+        self.git("add", compare)
+        base = self.git("write-tree")
+        self.write(script, original.replace(
+            "            stage_worktree(compare, options.worktree)\n",
+            "            stage_worktree(compare, options.worktree)\n"
+            "            (options.worktree / 'benchmark/gqlgen-pg/testdata/schema.txt').write_text('corrupted\\n')\n"))
+        output = self.check("--independent", "--base", base, fail=True)
+        self.assertIn(f"staged source differs: {schema}", output)
+        self.assertNotIn("--prepare-only", output)
+
     def test_postgres_comparison_inputs_only_prepare_and_compile_the_fixture(self):
         self.independent_fixture()
         inputs = ("benchmark/compare/fixture/posts.luxo", "benchmark/compare/fixture/posts_main.go.txt",
@@ -1032,14 +1080,53 @@ func TestIgnore(t *testing.T) {
             imports = "".join(f'\t_ "example.org/check/{root}"\n' for root in sorted(packages))
             return "package compare\n\nimport (\n" + imports + ")\n"
 
+        self.write("pkg/through/through.go", "package through\n")
+        self.write(f"{compare}/postgres/contract/go.mod", "module example.org/contract\n\ngo 1.23\n")
+        self.write(f"{compare}/postgres/contract/shared.go",
+                   'package contract\n\nimport _ "example.org/check/pkg/through"\n')
+        with (self.root / compare / "go.mod").open("a") as mod:
+            mod.write("\nrequire example.org/contract v0.0.0\nreplace example.org/contract => ../contract\n")
         self.write(consumer, consumer_source(roots))
         self.git("add", compare, "pkg")
         base = self.git("write-tree")
         self.write(consumer, consumer_source((*roots, "pkg/c")))
         self.assertIn("Different core package dependencies in the generated comparison: pkg/c",
                       self.check("--independent", "--base", base, fail=True))
-        self.write(consumer, "// Comparison fixture.\n" + consumer_source(roots))
-        self.assertIn("benchmark/compare] GOWORK=off go test", self.check("--independent", "--base", base))
+        self.write(consumer, consumer_source(roots))
+        self.write(f"{compare}/consumer_test.go", consumer_source(["pkg/b"]))
+        self.write(f"{compare}/via_test.go", 'package compare\n\nimport _ "example.org/contract"\n')
+        self.write(f"{compare}/external_test.go", consumer_source(["pkg/c"]).replace("package compare", "package compare_test"))
+        selected = "benchmark/compare] GOWORK=off go test"
+        self.assertIn(selected, self.check("--independent", "--base", base))
+        self.git("add", compare)
+        with_tests = self.git("write-tree")
+        for path in ("pkg/a/a.go", "pkg/b/b.go", "pkg/c/c.go", "pkg/through/through.go"):
+            with self.subTest(path=path):
+                original = (self.root / path).read_text()
+                self.write(path, original + "\n")
+                self.assertIn(selected, self.check("--independent", "--base", with_tests, "--plan"))
+                self.write(path, original)
+        self.write("pkg/c/c.go", "package c\nconst N = 1\n")
+        self.assertIn(selected, self.check("--independent", "--base", with_tests))
+        self.write("pkg/c/c.go", "package c\n")
+        # A test import must never mask an unexpected production dependency.
+        self.write(consumer, consumer_source((*roots, "pkg/c")))
+        self.assertIn("Different core package dependencies in the generated comparison: pkg/c",
+                      self.check("--independent", "--base", with_tests, fail=True))
+
+        # An external import can still add a dependency outside the local
+        # selector. Fail when that edge is introduced, before it can be missed.
+        self.write(consumer, consumer_source(roots))
+        self.write("pkg/untracked/u.go", "package untracked\n")
+        self.write(".tmp/helper/go.mod", "module example.org/helper\n\ngo 1.23\n")
+        self.write(".tmp/helper/helper.go", 'package helper\n\nimport _ "example.org/check/pkg/untracked"\n')
+        with (self.root / compare / "go.mod").open("a") as mod:
+            mod.write('\nrequire example.org/helper v0.0.0\nreplace example.org/helper => "../../luxo/.tmp/helper"\n')
+        self.git("add", compare, "pkg")
+        with_helper = self.git("write-tree")
+        self.write(f"{compare}/via_test.go", 'package compare\n\nimport _ "example.org/helper"\n')
+        self.assertIn("Untracked core dependencies of comparison tests: pkg/untracked",
+                      self.check("--independent", "--base", with_helper, fail=True))
 
     def test_comparison_checks_changed_dependencies_and_ignores_unrelated_ones(self):
         directory = "benchmark/compare"

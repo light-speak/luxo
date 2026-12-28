@@ -13,6 +13,8 @@ func TestCIScopeRequiresOrdinaryFilesWithKnownConsumers(t *testing.T) {
 		return ":" + mode + object + object + " " + status + "\x00" + path + "\x00"
 	}
 	modified := func(path string) string { return record("100644 100644", "M", path) }
+	const dartFixture = "packages/dart/test/fixtures/go_consumer.dart.txt"
+	const viteFixture = "packages/vite-plugin/src/fixtures/go-consumer.ts.txt"
 	benchmarkFiles := modified("scripts/benchplan/inventory.go") + modified("scripts/performance_test.go")
 	transportBenchmarkFiles := modified("internal/benchlayout/layout_test.go") +
 		modified("internal/benchlayout/profile.go") +
@@ -67,6 +69,13 @@ func TestCIScopeRequiresOrdinaryFilesWithKnownConsumers(t *testing.T) {
 		{"generator affects consumers", modified("packages/vite-plugin/src/generator.ts"), "typescript-only"},
 		{"mixed TypeScript", modified("packages/react/src/test.ts") + modified("packages/client/src/client.ts"), "typescript-only"},
 		{"Dart SDK", modified("packages/dart/lib/src/transport.dart") + modified("packages/dart/test/transport_test.dart"), "dart-only"},
+		{"Dart consumer", modified(dartFixture) + modified("packages/dart/test/go_interop_test.dart"), "dart-only"},
+		{"Vite consumer", modified(viteFixture), "typescript-only"},
+		{"React plus Vite consumer", modified("packages/react/src/use-query.ts") + modified(viteFixture), "typescript-only"},
+		{"different consumers", modified(dartFixture) + modified(viteFixture), "full"},
+		{"unknown consumer", modified("packages/dart/test/fixtures/other.dart.txt"), "full"},
+		{"removed documented consumer", record("100644 000000", "D", dartFixture), "full"},
+		{"new consumer file", record("000000 100644", "A", viteFixture), "full"},
 		{"Kotlin SDK", modified("packages/kotlin/src/main/kotlin/com/luxo/client/Transport.kt") + modified("packages/kotlin/gradle-plugin/src/main/kotlin/Generate.kt"), "kotlin-only"},
 		{"changed package metadata", modified("packages/react/package.json"), "full"},
 		{"lock", modified("packages/react/pnpm-lock.yaml"), "full"},
@@ -271,6 +280,8 @@ func TestCISelectsOnlyIndependentChecks(t *testing.T) {
 		{"packages/react/src/use-mutation.ts", "react-only", "go lint performance dart kotlin"},
 		{"packages/client/src/client.ts", "typescript-only", "go lint performance dart kotlin"},
 		{"packages/vite-plugin/src/plugin.ts", "typescript-only", "go lint performance dart kotlin"},
+		{"packages/vite-plugin/src/fixtures/go-consumer.ts.txt", "typescript-only", "go lint performance dart kotlin"},
+		{"packages/dart/test/fixtures/go_consumer.dart.txt", "dart-only", "go lint performance ts kotlin"},
 		{"packages/dart/test/client_test.dart", "dart-only", "go lint performance ts kotlin"},
 		{"packages/kotlin/src/test/Auth.kt", "kotlin-only", "go lint performance ts dart"},
 		{"README_CN.md", "docs-only", "go lint performance ts dart kotlin"},

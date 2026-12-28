@@ -1127,7 +1127,9 @@ Go 遍历包时会跳过嵌套的 `go.mod`。新增模块时要登记本地和 C
 
 直接修改 SDK 会运行对应的本地检查。Go 改动间接影响客户端互通或编辑器时，计划会列出提示。加 `--all` 可用本机已有工具链一起验证。其他平台、性能和正式包消费仍由 CI 与发行验收覆盖。
 
-只改普通 Go 测试、CLI 或语言服务器（`cmd/luxo/`、`cmd/luxo-lsp/` 和 `pkg/lsp/`）时，CI 跳过 SDK 任务。`go-only` 允许同时调整 `scripts/benchrun/` 下的 Go 基准夹具。保留 Go 覆盖率、竞态、生成代码与外部 Go 消费、静态和性能检查。共享协议路径、嵌入式测试数据和 SDK 联调夹具仍执行更广的检查。
+只改普通 Go 测试、CLI 或语言服务器（`cmd/luxo/`、`cmd/luxo-lsp/` 和 `pkg/lsp/`）时，CI 跳过 SDK 任务。`go-only` 允许同时调整 `scripts/benchrun/` 下的 Go 基准夹具。保留 Go 覆盖率、竞态、生成代码与外部 Go 消费、静态和性能检查。
+
+只修改 [TypeScript](../packages/vite-plugin/src/fixtures/go-consumer.ts.txt) 或 [Dart](../packages/dart/test/fixtures/go_consumer.dart.txt) 的联调模板时，CI 只运行对应 SDK 的检查。本地 `./scripts/check` 只跑读取相应模板的联调用例。增删模板、修改共用协议夹具或同时修改多个 SDK 时仍执行更广的检查。
 
 符合条件的 Go PR 使用 `go-interop`，保留 Go 和 TypeScript 检查，让生成的 Dart 和 Kotlin 客户端调用真实服务。两个 Dart 版本都验证 VM、JavaScript 和 Wasm，Kotlin 验证两版枚举的直连和网关请求。HTTP、WebSocket、共享编解码、RPC、依赖、夹具、工作流或发行版本变化时扩大范围。
 

@@ -2,6 +2,7 @@
 """Run checks for worktree changes, or static checks for the exact index."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -602,6 +603,48 @@ def comparison_path(compare, name):
     return compare / relative
 
 
+def comparison_source_identity(path):
+    if path.is_symlink():
+        return os.readlink(path)
+    if not path.is_file():
+        return None
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(128 * 1024), b""):
+            digest.update(chunk)
+    return digest.digest()
+
+
+def comparison_staging_inputs(names):
+    inputs = {name for name in names if comparison_input(name)}
+    if COMPARISON_STAGE in names:
+        # A staging change can affect inputs that did not change in Git.
+        caches = {".git", ".tmp", "__pycache__", "node_modules", ".gradle", ".kotlin", ".dart_tool", ".build"}
+        outputs = ("internal/generated", "browser/dist", "sdk/ts/dist")
+        source_paths = paths("ls-files", "--cached", "--others", "--exclude-standard", COMPARISON_ROOT)
+        for name in names | source_paths:
+            if not name.startswith(COMPARISON_ROOT + "/"):
+                continue
+            relative = name.removeprefix(COMPARISON_ROOT + "/")
+            if caches.isdisjoint(relative.split("/")) and not any(
+                relative == output or relative.startswith(output + "/") for output in outputs
+            ):
+                inputs.add(name)
+    return {name: comparison_source_identity(Path(name)) for name in sorted(inputs)}
+
+
+def check_comparison_staging(compare, inputs):
+    for name, expected in inputs.items():
+        actual = comparison_source_identity(comparison_path(compare, name))
+        if actual == expected:
+            continue
+        if actual is None:
+            raise ValueError(f"missing staged source: {name}")
+        if expected is None:
+            raise ValueError(f"unexpected staged source: {name}")
+        raise ValueError(f"staged source differs: {name}")
+
+
 def comparison_dependents(names):
     production = {Path(name).parent.as_posix() for name in names
                   if comparison_input(name) and name.endswith(".go") and not name.endswith("_test.go")}
@@ -622,9 +665,9 @@ def comparison_core_changes(names):
             and name.endswith(".go") and not name.endswith("_test.go") and "/testdata/" not in name}
 
 
-def listed_package_directories(directory, *patterns, isolated_tests=False):
-    test_flags = ["-test"] if isolated_tests else []
-    env = dict(os.environ, GOWORK="off") if isolated_tests else os.environ
+def listed_package_directories(directory, *patterns, isolated=False, tests=False):
+    test_flags = ["-test"] if tests else []
+    env = dict(os.environ, GOWORK="off") if isolated else os.environ
     command = ["go", "list", "-mod=readonly", "-deps", *test_flags, "-json=Dir", *patterns]
     raw = subprocess.check_output(command, cwd=directory, env=env, stderr=subprocess.PIPE, text=True)
     directories = set()
@@ -650,27 +693,62 @@ def comparison_core_dependencies(scratch):
     return packages
 
 
+def comparison_imports(directory, pattern, fields, env):
+    # Unstaged replace paths point at the release layout. Only read import
+    # names here and resolve their core dependencies in our own workspace.
+    command = ["go", "list", "-mod=readonly", "-e", "-json=Error," + ",".join(fields), pattern]
+    raw = subprocess.check_output(command, cwd=directory, env=env, stderr=subprocess.PIPE, text=True)
+    for package in go_package_records(raw):
+        if "Error" in package:
+            raise ValueError(package["Error"]["Err"])
+        for field in fields:
+            yield from package.get(field, [])
+
+
+def comparison_test_dependencies(production):
+    env = dict(os.environ, GOWORK="off", GOPROXY="off")
+    prefix = subprocess.check_output(["go", "list", "-mod=readonly", "-m"], env=env, text=True).strip() + "/"
+    imports = set(comparison_imports(COMPARISON_ROOT, "./...", ("TestImports", "XTestImports"), env))
+    # Tests may reach core packages through an allowed sibling module.
+    for shared in COMPARISON_SHARED_PACKAGES[COMPARISON_ROOT]:
+        if Path(shared).is_dir():
+            imports.update(comparison_imports(shared, ".", ("Imports",), env))
+    roots = {path[len(prefix):] for path in imports if path.startswith((prefix + "pkg/", prefix + "internal/"))}
+    roots.difference_update(production)
+    if not roots:
+        return set()
+    directories = listed_package_directories(".", *("./" + path for path in sorted(roots)))
+    return comparison_core_packages(directories)
+
+
 def select_core_comparison(scratch, names):
     changed = comparison_core_changes(names)
     if not changed or not (Path(COMPARISON_ROOT) / "go.mod").is_file():
         return False, None
     try:
         dependencies = comparison_core_dependencies(scratch)
+        if changed & dependencies:
+            return True, dependencies
+        selected = bool(changed & comparison_test_dependencies(dependencies))
     except (OSError, ValueError, subprocess.CalledProcessError):
         print("Comparison Go dependency graph unavailable. Checking benchmark/compare.")
         return True, None
     # A removed file still belongs to its package. If a dependency disappears
     # entirely, its reachable importer or the comparison input also changed.
-    return bool(changed & dependencies), dependencies
+    return selected, dependencies
 
 
-def check_comparison_core_dependencies(packages, scratch, dependencies):
+def check_comparison_core_dependencies(staged, packages, scratch, dependencies):
     expected = dependencies if dependencies is not None else comparison_core_dependencies(scratch)
-    actual = comparison_core_packages(packages)
+    actual = comparison_core_packages(listed_package_directories(staged, "./...", isolated=True))
     if actual != expected:
         differences = actual ^ expected
         raise ValueError("Different core package dependencies in the generated comparison: " +
                          ", ".join(sorted(differences)))
+    # Catch new indirect test imports the lightweight selector cannot resolve.
+    test_only = comparison_core_packages(packages) - actual
+    if test_only and (missing := test_only - comparison_test_dependencies(expected)):
+        raise ValueError("Untracked core dependencies of comparison tests: " + ", ".join(sorted(missing)))
 
 
 def check_comparison_shared_dependencies(compare, module, staged, packages):
@@ -733,11 +811,10 @@ def independent_checks(args, modules, scratch, names):
     if comparison_modules or postgres_fixture or list_fixture:
         stage = scratch / "comparison"
         compare = stage / COMPARISON_ROOT
+        inputs = comparison_staging_inputs(names) if not args.plan else {}
         schedule(args, ".", [sys.executable, "-B", COMPARISON_STAGE, "--worktree", str(stage)])
         if not args.plan:
-            for name in sorted(names):
-                if comparison_input(name) and Path(name).is_file() and not comparison_path(compare, name).is_file():
-                    raise ValueError(f"missing staged source: {name}")
+            check_comparison_staging(compare, inputs)
         if postgres_fixture:
             runner = comparison_path(compare, COMPARISON_POSTGRES_RUNNER)
             schedule(args, compare, [sys.executable, "-B", str(runner), "--prepare-only", ".tmp/posts-fixture"])
@@ -756,10 +833,10 @@ def independent_checks(args, modules, scratch, names):
             if not args.static:
                 schedule(args, staged, ["go", "test", "-mod=readonly", "-vet=off", "./..."], GOWORK="off")
                 if not args.plan:
-                    packages = listed_package_directories(staged, "./...", isolated_tests=True)
+                    packages = listed_package_directories(staged, "./...", isolated=True, tests=True)
                     check_comparison_shared_dependencies(compare, directory, staged, packages)
                     if directory == COMPARISON_ROOT and verify_comparison_graph and (compare / "fixture/echo.luxo").is_file():
-                        check_comparison_core_dependencies(packages, scratch, core_dependencies)
+                        check_comparison_core_dependencies(staged, packages, scratch, core_dependencies)
     if "tests/go-consumer" not in modules or args.static:
         return
     workspace(scratch)

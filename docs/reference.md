@@ -1241,7 +1241,9 @@ For an exact name such as `^TestTransactionResultTypes$`, the checker narrows ve
 
 Direct SDK edits run their local checks. If a Go change affects client interoperability or the editor indirectly, the plan lists those checks. Use `--all` to run them locally with the installed toolchains. CI and release checks cover other platforms, performance and packaged consumers.
 
-CI skips the SDK jobs for Go changes confined to ordinary tests, the CLI and the language server (`cmd/luxo/`, `cmd/luxo-lsp/` and `pkg/lsp/`). This `go-only` scope allows companion Go fixtures under `scripts/benchrun/`. Go coverage, race tests, generated and external Go consumers, lint and performance checks still run. Shared wire paths, embedded test data and SDK fixtures retain wider checks.
+CI skips the SDK jobs for Go changes confined to ordinary tests, the CLI and the language server (`cmd/luxo/`, `cmd/luxo-lsp/` and `pkg/lsp/`). This `go-only` scope allows companion Go fixtures under `scripts/benchrun/`. Go coverage, race tests, generated and external Go consumers, lint and performance checks still run.
+
+Edits to the [TypeScript](../packages/vite-plugin/src/fixtures/go-consumer.ts.txt) or [Dart](../packages/dart/test/fixtures/go_consumer.dart.txt) consumer template alone run that SDK’s CI checks. Locally, `./scripts/check` runs the interop suite that reads each changed template. Adding or deleting a template, editing a shared wire fixture or mixing SDKs keeps the wider checks.
 
 For eligible Go pull requests, `go-interop` keeps the Go and TypeScript checks and runs generated Dart and Kotlin clients against real services. The two Dart versions exercise VM, JavaScript and Wasm. Kotlin covers direct and gateway requests with both enum revisions. Changes to HTTP, WebSocket, shared codecs, RPC, dependencies, fixtures, workflows or release versions require broader checks.
 

@@ -55,7 +55,8 @@ while IFS= read -r -d '' header; do
       benchmark/compare/internal/generated/*) full_scope ;;
     esac
     file_scope=comparison-only
-  elif [[ "$changed_path" =~ $typescript ]]; then
+  elif [[ "$changed_path" =~ $typescript ||
+          ( "$status" == M && "$changed_path" == packages/vite-plugin/src/fixtures/go-consumer.ts.txt ) ]]; then
     # React tests consume the client and generator. Neither imports React.
     if [[ "$changed_path" == packages/react/* && "$scope" != typescript-only ]]; then
       file_scope=react-only
@@ -63,7 +64,8 @@ while IFS= read -r -d '' header; do
       file_scope=typescript-only
       if [[ "$scope" == react-only ]]; then scope=typescript-only; fi
     fi
-  elif [[ "$changed_path" =~ $dart ]]; then
+  elif [[ "$changed_path" =~ $dart ||
+          ( "$status" == M && "$changed_path" == packages/dart/test/fixtures/go_consumer.dart.txt ) ]]; then
     file_scope=dart-only
   elif [[ "$changed_path" =~ $kotlin ]]; then
     file_scope=kotlin-only
