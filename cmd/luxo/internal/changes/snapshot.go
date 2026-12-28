@@ -26,12 +26,13 @@ import (
 const (
 	lockPath         = "luxo.lock"
 	schemaPath       = "luxo.schema.json"
+	contractsPath    = "luxo.contracts.json"
 	maxInputFile     = 16 << 20
 	maxSnapshotBytes = 64 << 20
 	maxSnapshotFiles = 16 << 10
 )
 
-var snapshotRoots = []string{lockPath, schemaPath, "origin", "service", "migrations", cachepolicy.Filename, "go.mod", "go.sum"}
+var snapshotRoots = []string{lockPath, schemaPath, contractsPath, "origin", "service", "migrations", cachepolicy.Filename, "go.mod", "go.sum"}
 var errInputLimit = errors.New("snapshot exceeds the input limit / 快照超过读取上限")
 
 // Input names the app root. Revision, if set, selects an object in its local
@@ -49,12 +50,14 @@ type Revision struct {
 }
 
 type snapshot struct {
-	revision Revision
-	files    map[string][sha256.Size]byte
-	lock     *lockfile.LockFile
-	schema   *schema.Schema
-	sources  map[string]string
-	cache    []byte
+	revision   Revision
+	files      map[string][sha256.Size]byte
+	lock       *lockfile.LockFile
+	schema     *schema.Schema
+	sources    map[string]string
+	cache      []byte
+	contracts  []byte
+	migrations map[string]string
 }
 
 type collector struct {
@@ -62,11 +65,22 @@ type collector struct {
 	artifacts   map[string][]byte
 	sources     map[string]string
 	cache       []byte
+	contracts   []byte
+	migrations  map[string]string
 	bytes       int64
 	withSources bool
+	behavior    bool
 }
 
 func readSnapshot(ctx context.Context, input Input, withSources bool) (snapshot, error) {
+	return readApplicationSnapshot(ctx, input, collector{withSources: withSources})
+}
+
+func readApplicationSnapshot(ctx context.Context, input Input, content collector) (snapshot, error) {
+	return readSnapshotWithKnownContracts(ctx, input, content, nil)
+}
+
+func readSnapshotWithKnownContracts(ctx context.Context, input Input, content collector, known *snapshot) (snapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return snapshot{}, err
 	}
@@ -74,25 +88,32 @@ func readSnapshot(ctx context.Context, input Input, withSources bool) (snapshot,
 	if err != nil {
 		return snapshot{}, err
 	}
-	content := collector{
-		files: make(map[string][sha256.Size]byte), artifacts: make(map[string][]byte),
-		sources: make(map[string]string), withSources: withSources,
+	content.files = make(map[string][sha256.Size]byte)
+	if !content.behavior {
+		content.artifacts = make(map[string][]byte)
+	}
+	if content.withSources {
+		content.sources = make(map[string]string)
 	}
 	rev, err := readInput(ctx, dir, input.Revision, &content)
 	if err != nil {
 		return snapshot{}, err
 	}
-	lf, doc, err := readContracts(content.artifacts)
-	if err != nil {
-		return snapshot{}, err
+	result := snapshot{revision: rev, files: content.files, sources: content.sources,
+		cache: content.cache, contracts: content.contracts, migrations: content.migrations}
+	if !content.behavior {
+		result.lock, result.schema, err = readContracts(&content, known)
+		if err != nil {
+			return snapshot{}, err
+		}
 	}
 	hash := sha256.New()
 	fmt.Fprintln(hash, "luxo-app-preview/v1")
 	for _, path := range slices.Sorted(maps.Keys(content.files)) {
 		fmt.Fprintf(hash, "%d:%s:%x\n", len(path), path, content.files[path])
 	}
-	rev.Digest = fmt.Sprintf("sha256:%x", hash.Sum(nil))
-	return snapshot{rev, content.files, lf, doc, content.sources, content.cache}, nil
+	result.revision.Digest = fmt.Sprintf("sha256:%x", hash.Sum(nil))
+	return result, nil
 }
 
 func readInput(ctx context.Context, dir, revision string, content *collector) (Revision, error) {
@@ -120,6 +141,7 @@ func readDirectory(ctx context.Context, dir string, content *collector) error {
 		return err
 	}
 	defer root.Close()
+	walk := content.walk(ctx, root)
 	for _, start := range snapshotRoots {
 		info, err := root.Lstat(start)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -134,7 +156,17 @@ func readDirectory(ctx context.Context, dir string, content *collector) error {
 		if snapshotDirectory(start) && !info.IsDir() {
 			return fmt.Errorf("snapshot path %s must be a directory / 快照路径须为目录", start)
 		}
-		if err := fs.WalkDir(root.FS(), start, content.walk(ctx, root)); err != nil {
+		if start == contractsPath && !info.Mode().IsRegular() {
+			return fmt.Errorf("snapshot path %s must be a regular file / 快照路径须为普通文件", start)
+		}
+		if info.Mode().IsRegular() {
+			// Reuse the metadata checked above. The reader still verifies
+			// the opened file and checks for changes after reading it.
+			err = walk(start, fs.FileInfoToDirEntry(info), nil)
+		} else {
+			err = fs.WalkDir(root.FS(), start, walk)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -237,7 +269,13 @@ func (c *collector) add(path string, data []byte) error {
 	c.files[path] = sha256.Sum256(data)
 	switch path {
 	case lockPath, schemaPath:
-		c.artifacts[path] = data
+		if !c.behavior {
+			c.artifacts[path] = data
+		}
+	case contractsPath:
+		if c.withSources {
+			c.contracts = data
+		}
 	case cachepolicy.Filename:
 		if c.withSources {
 			c.cache = data
@@ -245,6 +283,12 @@ func (c *collector) add(path string, data []byte) error {
 	default:
 		if c.withSources && strings.HasPrefix(path, "origin/") {
 			c.sources[path] = string(data)
+		}
+		if c.behavior && strings.HasPrefix(path, "migrations/") {
+			if c.migrations == nil {
+				c.migrations = make(map[string]string)
+			}
+			c.migrations[path] = string(data)
 		}
 	}
 	return nil
@@ -257,23 +301,23 @@ func selectedPath(path string) bool {
 	if strings.HasPrefix(path, "origin/") {
 		return projectfiles.IsSource(path)
 	}
+	// Both the runner's glob and module references include dot-prefixed SQL
+	// filenames. Skip hidden directories in Git snapshots as the walker does.
+	if strings.HasPrefix(path, "migrations/") {
+		dir, _ := filepath.Split(path)
+		return strings.HasSuffix(path, ".sql") && !strings.Contains(dir, "/.")
+	}
 	for part := range strings.SplitSeq(path, "/") {
 		if strings.HasPrefix(part, ".") {
 			return false
 		}
 	}
 	switch path {
-	case lockPath, schemaPath, cachepolicy.Filename, "go.mod", "go.sum":
+	case lockPath, schemaPath, contractsPath, cachepolicy.Filename, "go.mod", "go.sum":
 		return true
 	}
-	switch {
-	case strings.HasPrefix(path, "service/"):
-		return strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, ".gen.go") && !strings.HasSuffix(path, "_test.go")
-	case strings.HasPrefix(path, "migrations/"):
-		return strings.HasSuffix(path, ".sql")
-	default:
-		return false
-	}
+	return strings.HasPrefix(path, "service/") && strings.HasSuffix(path, ".go") &&
+		!strings.HasSuffix(path, ".gen.go") && !strings.HasSuffix(path, "_test.go")
 }
 
 func displayable(value string) bool {

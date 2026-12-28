@@ -113,7 +113,7 @@ func BenchmarkChangesReadPublicTypes(b *testing.B) {
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		lf, doc, err := readContracts(artifacts)
+		lf, doc, err := readContracts(&collector{artifacts: artifacts}, nil)
 		if err != nil || len(doc.Types) != 32 || len(lf.Enums) != 1 {
 			b.Fatalf("unexpected public types snapshot: %v", err)
 		}

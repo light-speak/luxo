@@ -117,6 +117,9 @@ func parseGitEntry(prefix, entry string) (gitBlob, bool, error) {
 	if snapshotDirectory(path) {
 		return gitBlob{}, false, fmt.Errorf("snapshot path %s must be a directory / 快照路径须为目录", path)
 	}
+	if strings.HasPrefix(path, contractsPath+"/") {
+		return gitBlob{}, false, fmt.Errorf("snapshot path %s must be a regular file / 快照路径须为普通文件", contractsPath)
+	}
 	if !selectedPath(path) {
 		return gitBlob{}, false, nil
 	}

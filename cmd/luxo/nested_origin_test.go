@@ -62,11 +62,11 @@ func TestChangesRespectsNestedOriginInEachSnapshot(t *testing.T) {
 	}
 	t.Chdir(dir)
 	runChangesGit(t, repo, "init", "-q")
-	changesRevision(t, dir, "base", "refs/heads/base")
+	base := changesRevision(t, dir, "base", "refs/heads/base")
 	putChangesFile(t, dir, source, "fn nested(): Int { return 2 }")
 	putChangesFile(t, dir, "origin/luxo.lock", "nested lock is not the outer contract")
-	changesRevision(t, dir, "nested", "refs/heads/nested")
-	check := func(wantChanges int, flags ...string) {
+	nested := changesRevision(t, dir, "nested", "refs/heads/nested")
+	check := func(includesNestedSource bool, targetCommit string, flags ...string) {
 		t.Helper()
 		var result changes.Report
 		args := append([]string{"--from", "base"}, flags...)
@@ -74,18 +74,54 @@ func TestChangesRespectsNestedOriginInEachSnapshot(t *testing.T) {
 			t.Fatal(err)
 		}
 		versions := result.Sources["application"]
-		if len(result.Changes) != wantChanges || (versions.Baseline.Digest == versions.Target.Digest) != (wantChanges == 0) {
-			t.Fatalf("changes %v: got %+v, want %d changes", args, result.Changes, wantChanges)
+		if versions.Baseline.Commit != base || versions.Target.Commit != targetCommit ||
+			versions.Baseline.Digest == "" || versions.Target.Digest == "" ||
+			(versions.Baseline.Digest != versions.Target.Digest) != includesNestedSource {
+			t.Fatalf("changes %v: unexpected snapshot identity: %+v", args, versions)
 		}
+		for _, side := range []string{"baseline", "target"} {
+			if lock := result.Evidence[side+":luxo.lock"]; lock.Kind != "wire_lock" || lock.Path != "luxo.lock" || lock.Side != side {
+				t.Fatalf("changes %v: %s used the wrong lock: %+v", args, side, lock)
+			}
+		}
+		if !includesNestedSource {
+			if len(result.Changes) != 0 {
+				t.Fatalf("changes %v: nested project leaked into the outer diff: %+v", args, result.Changes)
+			}
+			return
+		}
+		assertNestedSourceChanges(t, args, result.Changes, source)
 	}
-	check(0)
+	check(false, "")
 	if err := os.Remove("origin/luxo.lock"); err != nil {
 		t.Fatal(err)
 	}
-	changesRevision(t, dir, "module", "refs/heads/module")
-	check(1)
-	check(0, "--to", "nested")
+	module := changesRevision(t, dir, "module", "refs/heads/module")
+	check(true, "")
+	check(false, nested, "--to", "nested")
 	putChangesFile(t, dir, "origin/go.mod", "module example.org/nested")
-	check(1, "--to", "module")
-	check(0)
+	check(true, module, "--to", "module")
+	check(false, "")
+}
+
+func assertNestedSourceChanges(t *testing.T, args []string, found []changes.Change, source string) {
+	t.Helper()
+	if len(found) != 2 {
+		t.Fatalf("changes %v: want file and behavior changes, got %+v", args, found)
+	}
+	file, behavior := found[0], found[1]
+	if file.ID != "implementation" || len(file.Details) != 1 || file.Details[0].Subject != source ||
+		file.Details[0].Before != "缺少" || file.Details[0].After != "有文件" ||
+		!slices.Equal(file.Evidence, []string{"target:" + source}) {
+		t.Fatalf("changes %v: missing nested file evidence: %+v", args, file)
+	}
+	if behavior.ID != "behavior" || len(behavior.Details) != 1 ||
+		!slices.Equal(behavior.Evidence, []string{"target:" + source + ":1"}) {
+		t.Fatalf("changes %v: missing nested behavior evidence: %+v", args, behavior)
+	}
+	detail := behavior.Details[0]
+	if detail.Subject != "fn:origin/nested" || detail.Code != "behavior.changed" ||
+		detail.Before != "无" || detail.After != "return 2" || detail.Path != source || detail.Line != 1 {
+		t.Fatalf("changes %v: wrong declaration or source location: %+v", args, detail)
+	}
 }

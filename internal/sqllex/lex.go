@@ -15,6 +15,13 @@ func IsIdentifierByte(char byte) bool {
 
 // SkipComment returns the end of a PostgreSQL line or nested block comment.
 func SkipComment(statement string, index int) (int, bool) {
+	end, _ := ScanComment(statement, index)
+	return end, end != index
+}
+
+// ScanComment returns the end of a comment and whether it was closed.
+// A non-comment leaves the index unchanged.
+func ScanComment(statement string, index int) (end int, closed bool) {
 	if index+1 >= len(statement) {
 		return index, false
 	}
@@ -41,20 +48,27 @@ func SkipComment(statement string, index int) (int, bool) {
 			cursor--
 		}
 	}
-	return len(statement), true
+	return len(statement), false
 }
 
 // SkipLiteral returns the end of a quoted string, including dollar quotes.
 func SkipLiteral(statement string, index int) (int, bool) {
+	end, _ := ScanLiteral(statement, index)
+	return end, end != index
+}
+
+// ScanLiteral returns the end of a quoted string and whether it was closed.
+// A non-literal leaves the index unchanged.
+func ScanLiteral(statement string, index int) (end int, closed bool) {
 	if statement[index] == '\'' {
 		escapes := hasEscapePrefix(statement, index)
-		end := SkipQuoted(statement, index+1, '\'', escapes)
+		end, closed := ScanQuoted(statement, index+1, '\'', escapes)
 		if escapes {
 			for next := ContinuedString(statement, end); next != end; next = ContinuedString(statement, end) {
-				end = SkipQuoted(statement, next+1, '\'', true)
+				end, closed = ScanQuoted(statement, next+1, '\'', true)
 			}
 		}
-		return end, true
+		return end, closed
 	}
 	if statement[index] != '$' || !canStartDollarQuote(statement, index) {
 		return index, false
@@ -67,9 +81,9 @@ func SkipLiteral(statement string, index int) (int, bool) {
 		return index, false
 	}
 	delimiter := statement[index : delimiterEnd+1]
-	end := strings.Index(statement[delimiterEnd+1:], delimiter)
+	end = strings.Index(statement[delimiterEnd+1:], delimiter)
 	if end < 0 {
-		return len(statement), true
+		return len(statement), false
 	}
 	return delimiterEnd + 1 + end + len(delimiter), true
 }
@@ -113,6 +127,12 @@ func ContinuedString(statement string, end int) int {
 
 // SkipQuoted scans from just after an opening quote to the end of the token.
 func SkipQuoted(statement string, index int, quote byte, backslashEscapes bool) int {
+	end, _ := ScanQuoted(statement, index, quote, backslashEscapes)
+	return end
+}
+
+// ScanQuoted starts after the opening quote and reports whether it found the closing quote.
+func ScanQuoted(statement string, index int, quote byte, backslashEscapes bool) (end int, closed bool) {
 	for index < len(statement) {
 		if backslashEscapes && statement[index] == '\\' && index+1 < len(statement) {
 			index += 2
@@ -126,9 +146,9 @@ func SkipQuoted(statement string, index int, quote byte, backslashEscapes bool) 
 			index += 2
 			continue
 		}
-		return index + 1
+		return index + 1, true
 	}
-	return len(statement)
+	return len(statement), false
 }
 
 func isSQLDigit(char byte) bool {

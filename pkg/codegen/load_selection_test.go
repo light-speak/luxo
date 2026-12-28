@@ -1,6 +1,7 @@
 package codegen
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -701,4 +702,90 @@ func TestPrivateSQLSelectorsDoNotCollideWithModels(t *testing.T) {
 model ProductLoad @noTime { id: Int @id }
 api readSecret(id: Int): String { val product = (Product.load(id) ?: throw error.NotFound) return product.secret }
 `, "package generated\n", StableIDs{ModelFields: map[string]map[string]int{"Product": {"id": 1, "secret": 2, "loadSQLColumns": 3}, "ProductLoad": {"id": 1}}})
+}
+
+func TestInspectIndirectDTOSelectionRequiresASelectionAwareFunction(t *testing.T) {
+	result := analyzePermissionFixture(t, `model Child @noTime @soft { id: Int @id parentId: Int }
+model Parent @noTime { id: Int @id children: [Child] @by(id -> parentId) }
+type Envelope { item: Parent }
+fn fetched(id: Int): Envelope { return Envelope { item: Parent.find(id) } }
+fn forwarded(id: Int): Envelope { return fetched(id) }
+fn packed(item: Parent): Envelope { return Envelope { item: item } }
+api wrapped(id: Int): Envelope { return forwarded(id) }
+api childCount(id: Int): Int { return forwarded(id).item.children.size() }
+api wrapInput(item: Parent): Envelope { return packed(item) }`)
+	file := result.Files[0]
+	models := map[string]*ast.ModelDecl{"Parent": file.Models[1], "Child": file.Models[0]}
+	inputs := NewRelationLoadInputs(models, collectFunctionDeclarations(result))
+	for _, declaration := range file.APIs {
+		loads := inputs.Inspect(declaration.Body, declaration.ReturnType)
+		switch declaration.Name {
+		case "wrapped":
+			if len(loads) != 1 || !loads[0].Indirect || len(loads[0].Client) != 1 || len(loads[0].Client[0]) != 0 {
+				t.Errorf("indirect client selection = %+v", loads)
+			}
+		case "childCount":
+			if len(loads) != 1 || !loads[0].Indirect || len(loads[0].Business) != 1 ||
+				!slices.Equal(loads[0].Business[0], []string{"item", "children"}) {
+				t.Errorf("indirect business selection = %+v", loads)
+			}
+		case "wrapInput":
+			if len(loads) != 0 {
+				t.Errorf("pure DTO construction acquired a load: %+v", loads)
+			}
+		}
+	}
+}
+
+func TestRelationLoadInputsIgnoreDeclarationsWithoutQueries(t *testing.T) {
+	inputs := NewRelationLoadInputs(nil, nil)
+	if loads := inputs.Inspect(nil, nil); len(loads) != 0 {
+		t.Fatalf("bodyless declaration acquired relation loads: %+v", loads)
+	}
+	queries := queryDemands{&ast.Ident{Name: "payload"}: {model: "Envelope", client: true}}
+	if got := inputs.relationProjections(queries); len(got) != 0 || inputs.selectionSet {
+		t.Fatalf("a value reference triggered function analysis: %+v", got)
+	}
+}
+
+func TestInspectRelationLoadsUsesQueryBoundaries(t *testing.T) {
+	result := analyzePermissionFixture(t, `model Parent @noTime { id: Int @id child: Child? @by(id -> parentId) }
+model Child @noTime @soft { id: Int @id parentId: Int @unique }
+type Envelope { item: Parent }
+fn findParent(id: Int): Parent { return Parent.find(id) }
+api fixed(id: Int): Int? { return Parent.find(id).child?.id }
+api wrapped(id: Int): Envelope { return Envelope { item: Parent.find(id) } }
+api indirect(id: Int): Parent { return findParent(id) }
+api echo(item: Parent): Parent { return item }`)
+	file := result.Files[0]
+	models := map[string]*ast.ModelDecl{"Parent": file.Models[0], "Child": file.Models[1]}
+	inputs := NewRelationLoadInputs(models, map[string]*ast.FnDecl{"findParent": file.Functions[0]})
+	for _, declaration := range file.APIs {
+		loads := inputs.Inspect(declaration.Body, declaration.ReturnType)
+		if declaration.Name == "echo" {
+			if len(loads) != 0 {
+				t.Errorf("an API argument was mistaken for a database read: %+v", loads)
+			}
+			continue
+		}
+		if len(loads) != 1 || loads[0].Model != "Parent" || loads[0].At.Line == 0 {
+			t.Fatalf("%s: relation loads = %+v", declaration.Name, loads)
+		}
+		load := loads[0]
+		switch declaration.Name {
+		case "fixed":
+			if load.Indirect || len(load.Client) != 0 || len(load.Business) != 1 ||
+				!slices.Equal(load.Business[0], []string{"child", "id"}) {
+				t.Errorf("fixed relation demand = %+v", load)
+			}
+		case "wrapped":
+			if load.Indirect || len(load.Client) != 1 || len(load.Client[0]) != 0 {
+				t.Errorf("wrapped response demand = %+v", load)
+			}
+		case "indirect":
+			if !load.Indirect || len(load.Client) != 1 || len(load.Client[0]) != 0 {
+				t.Errorf("indirect response demand = %+v", load)
+			}
+		}
+	}
 }

@@ -1,11 +1,13 @@
 package codegen
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/token"
 )
 
 const businessAggregateSource = `
@@ -478,5 +480,78 @@ api queryFallback(id: Int): Ledger { return fallback(id) }`)
 		if got := strings.Contains(out.String(), "resolveLedgerComputed("); got != want {
 			t.Errorf("%s: response query %v, want %v", api.Name, got, want)
 		}
+	}
+}
+
+func TestBehaviorAggregateSnapshotPaths(t *testing.T) {
+	input := analyzePermissionFixture(t, behaviorAggregateSnapshotSource)
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	models := inferred.Models(input.Files)
+	cases := map[string][]string{
+		"literalSnapshot":         {""},
+		"implicitSnapshot":        {""},
+		"incompleteLiteral":       nil,
+		"incompleteBranch":        nil,
+		"nonaggregateSnapshot":    nil,
+		"snapshotAliasAfterGuard": {""},
+		"snapshotAliasAfterWrite": nil,
+		"orderedSnapshots":        {"left", "note.*", "right"},
+		"nestedSnapshots":         {"items.left"},
+		"mixedSnapshots":          {"right.*"},
+		"snapshotOrEmpty":         {""},
+		"snapshotOrCall":          nil,
+		"nullSnapshot":            {"*"},
+		"emptySnapshots":          {"items.*"},
+		"opaqueSnapshot":          nil,
+		"thrownSnapshot":          nil,
+	}
+	for _, api := range input.Files[0].APIs {
+		want, ok := cases[api.Name]
+		if !ok {
+			continue
+		}
+		t.Run(api.Name, func(t *testing.T) {
+			if got := AggregateSnapshotPaths(api.Body, models); !slices.Equal(got, want) {
+				t.Fatalf("snapshot paths = %q, want %q", got, want)
+			}
+		})
+		delete(cases, api.Name)
+	}
+	if len(cases) != 0 {
+		t.Fatalf("missing snapshot test declarations: %v", cases)
+	}
+}
+
+func TestBehaviorAggregateSnapshotPartialInputs(t *testing.T) {
+	input := analyzePermissionFixture(t, behaviorAggregateSnapshotSource)
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	models := inferred.Models(input.Files)
+	if got := AggregateSnapshotPaths(&ast.Block{}, models); len(got) != 0 {
+		t.Fatalf("empty body yielded snapshot paths: %q", got)
+	}
+
+	ledger := &ast.ObjectExpr{TypeName: "Ledger", Fields: []*ast.NamedArg{
+		{Name: "balance", Value: &ast.Literal{Kind: token.Int, Value: "42"}},
+		{Name: "quantity", Value: &ast.Literal{Kind: token.Int, Value: "1"}},
+	}}
+	for _, tc := range []struct {
+		name, path string
+		value      ast.Expr
+	}{
+		{"unresolved type", "", &ast.ObjectExpr{TypeName: "Unknown"}},
+		{"nonaggregate model", "", &ast.ObjectExpr{TypeName: "Entry"}},
+		{"relation inside a model", "entries", ledger},
+		{"missing wrapper field", "left", &ast.ObjectExpr{TypeName: "SnapshotBox"}},
+		{"ordinary scalar", "", &ast.Literal{Kind: token.Int, Value: "42"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if hasAggregateSnapshotAt(tc.value, tc.path, models) {
+				t.Fatal("partial input was taken as proof of an aggregate snapshot")
+			}
+		})
 	}
 }

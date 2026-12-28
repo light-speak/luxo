@@ -12,27 +12,47 @@ import (
 	"github.com/light-speak/luxo/pkg/lux/schema"
 )
 
-func readContracts(artifacts map[string][]byte) (*lockfile.LockFile, *schema.Schema, error) {
+func readContracts(content *collector, known *snapshot) (*lockfile.LockFile, *schema.Schema, error) {
+	artifacts := content.artifacts
 	for _, path := range []string{lockPath, schemaPath} {
 		if _, exists := artifacts[path]; !exists {
 			return nil, nil, fmt.Errorf("missing %s / 缺少同版生成的 %s", path, path)
 		}
 	}
-	lf, err := readV3Lock(artifacts[lockPath])
-	if err != nil {
-		return nil, nil, err
+	var lf *lockfile.LockFile
+	var doc *schema.Schema
+	if content.matchesArtifact(known, lockPath) {
+		lf = known.lock
 	}
-	doc := new(schema.Schema)
-	if err := json.Unmarshal(artifacts[schemaPath], doc, json.RejectUnknownMembers(true)); err != nil {
-		return nil, nil, fmt.Errorf("cannot read %s / Schema 无法读取", schemaPath)
+	if content.matchesArtifact(known, schemaPath) {
+		doc = known.schema
+	}
+	if lf != nil && doc != nil {
+		return lf, doc, nil
+	}
+	if lf == nil {
+		var err error
+		lf, err = readV3Lock(artifacts[lockPath])
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	newSchema := doc == nil
+	if newSchema {
+		doc = new(schema.Schema)
+		if err := json.Unmarshal(artifacts[schemaPath], doc, json.RejectUnknownMembers(true)); err != nil {
+			return nil, nil, fmt.Errorf("cannot read %s / Schema 无法读取", schemaPath)
+		}
 	}
 	if !matchesSchema(lf, doc) {
 		return nil, nil, fmt.Errorf("public API schema does not match the lock / 公开 API Schema 与锁不一致")
 	}
 	// API identities and parameter IDs are checked against the validated lock.
-	// Offline comparison needs declaration checks, not serving indexes.
-	if err := doc.ValidateDeclarations(); err != nil {
-		return nil, nil, fmt.Errorf("invalid %s / Schema 校验失败", schemaPath)
+	// The decoder checks declarations, not serving indexes.
+	if newSchema {
+		if err := doc.ValidateDeclarations(); err != nil {
+			return nil, nil, fmt.Errorf("invalid %s / Schema 校验失败", schemaPath)
+		}
 	}
 	if err := validatePublicModels(lf, doc); err != nil {
 		return nil, nil, err
@@ -41,6 +61,17 @@ func readContracts(artifacts map[string][]byte) (*lockfile.LockFile, *schema.Sch
 		return nil, nil, err
 	}
 	return lf, doc, nil
+}
+
+// Compare only lends artifacts it has already checked. Both snapshots still
+// read their own files before sharing a decoded artifact by its byte digest.
+func (c *collector) matchesArtifact(known *snapshot, path string) bool {
+	if known == nil {
+		return false
+	}
+	before, previouslyRead := known.files[path]
+	after, read := c.files[path]
+	return previouslyRead && read && before == after
 }
 
 func validatePublicModels(lf *lockfile.LockFile, doc *schema.Schema) error {

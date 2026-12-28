@@ -1,0 +1,110 @@
+package behavior
+
+import (
+	"slices"
+	"testing"
+)
+
+func TestRuntimeEntriesSeparateClockRandomAndKnownReads(t *testing.T) {
+	g := fixture(t, "draw", `
+model Ticket @noTime @crud(only: [create]) { id: UUID @id @auto note: String }
+type MathFixture { random: Int }
+fn random(): Int { return 7 }
+fn coin(): Boolean { return math.Random() < 0.5 }
+api draw(): Boolean { return coin() || coin() }
+api bucket(): Int { return math.randInt(1, 2) + math.RandInt(2, 3) }
+api nonce(): String { return crypto.randomHex(n: 4) }
+api salt(): Bytes { return crypto.randomBytes(4) }
+api both(limit: DateTime): Boolean { return time.now().before(limit) && math.random() < 0.5 }
+api issue(note: String): Ticket { return Ticket.create(note: note) }
+api readTicket(id: UUID): Ticket { return Ticket.find(id) }
+api stable(math: MathFixture): Int { return math.random + random() }
+api fixedMath(): Int { return math.absInt(-4) }
+`)
+	requireRuntimeEntries(t, g, []string{"api:draw/both"}, []string{
+		"api:draw/both",
+		"api:draw/bucket",
+		"api:draw/createTicket",
+		"api:draw/draw",
+		"api:draw/issue",
+		"api:draw/nonce",
+		"api:draw/salt",
+	})
+}
+
+func TestRuntimeEntriesFollowRandomListenersThroughPublishers(t *testing.T) {
+	g := fixture(t, "source", `
+event Changed(value: Int)
+api publish(value: Int): Int { emit Changed(value: value) return value }
+`, "consumer", `
+on Changed { val _ = math.random() }
+api watch: Int @stream(Changed)
+`)
+	requireRuntimeEntries(t, g, nil, []string{"api:source/publish"})
+}
+
+func TestRuntimeEntriesIncludeProtectedWritesOnlyWhenTheFieldCanBeWritten(t *testing.T) {
+	g := fixture(t, "vault", `
+model Credential @noTime @crud(only: [create, update, get]) {
+ id: Int @id
+ label: String
+ password: String? @hash @hidden
+ code: String? @encrypt
+}
+model Seed @noTime { id: Int @id password: String = "initial" @hash @hidden }
+model InternalSeed @noTime { id: Int @id code: String = "initial" @internal @encrypt }
+model NullSeed @noTime { id: Int @id code: String? = null @internal @encrypt }
+api setPassword(id: Int, value: String): Int { return Credential.where(id: id).update(password: value) }
+api setCode(id: Int, value: String): Int { return Credential.updateMany(where: it.id == id, code: value) }
+api createWithCode(id: Int, value: String): Credential { return Credential.create(id: id, label: "plain", code: value) }
+api createWithDefault(id: Int): Seed { return Seed.create(id: id) }
+api batchCredentials(rows: [Credential]): [Credential] { return Credential.createMany(rows) }
+api batchWithInternalDefault(rows: [InternalSeed]): [InternalSeed] { return InternalSeed.createMany(rows) }
+api batchWithNullDefault(rows: [NullSeed]): [NullSeed] { return NullSeed.createMany(rows) }
+api batchWithKnownCode(): [Credential] { return Credential.createMany([Credential { id: 1, label: "plain", code: "stored" }]) }
+api batchWithRuntimeRow(row: Credential): [Credential] { return Credential.createMany([row]) }
+api emptyBatch(): [Credential] { return Credential.createMany([]) }
+api plainBatch(): [Credential] { return Credential.createMany([Credential { id: 1, label: "plain", code: null }]) }
+api clearSecrets(id: Int): Int { return Credential.where(id: id).update(password: null, code: null) }
+api createWithNullDefault(id: Int): NullSeed { return NullSeed.create(id: id) }
+api createWithoutSecrets(id: Int): Credential { return Credential.create(id: id, label: "plain") }
+api rename(id: Int, label: String): Int { return Credential.where(id: id).update(label: label) }
+api read(id: Int): Credential { return Credential.find(id) }
+`)
+	requireRuntimeEntries(t, g, nil, []string{
+		"api:vault/batchCredentials",
+		"api:vault/batchWithInternalDefault",
+		"api:vault/batchWithKnownCode",
+		"api:vault/batchWithRuntimeRow",
+		"api:vault/createCredential",
+		"api:vault/createWithCode",
+		"api:vault/createWithDefault",
+		"api:vault/setCode",
+		"api:vault/setPassword",
+		"api:vault/updateCredential",
+	})
+}
+
+func TestRuntimeEntriesFollowProtectedListenerWritesToPublishers(t *testing.T) {
+	g := fixture(t, "source", `
+event Changed(value: Int)
+api publish(value: Int): Int { emit Changed(value: value) return value }
+`, "consumer", `
+model Audit @noTime { id: Int @id content: String @encrypt }
+on Changed { Audit.create(id: it.value, content: "stored") }
+api watch: Int @stream(Changed)
+`)
+	requireRuntimeEntries(t, g, nil, []string{"api:source/publish"})
+}
+
+func requireRuntimeEntries(t *testing.T, graph *Graph, wantClock, wantRandom []string) {
+	t.Helper()
+	runtimeGraph, ok := any(graph).(interface{ RuntimeEntries() ([]string, []string) })
+	if !ok {
+		t.Fatal("behavior graph does not report runtime-dependent entries")
+	}
+	clock, random := runtimeGraph.RuntimeEntries()
+	if !slices.Equal(clock, wantClock) || !slices.Equal(random, wantRandom) {
+		t.Fatalf("clock entries = %v, want %v; random entries = %v, want %v", clock, wantClock, random, wantRandom)
+	}
+}

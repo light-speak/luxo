@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/light-speak/luxo/internal/builtin"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/lux/str"
 )
@@ -16,8 +17,7 @@ func validatesWrite(f *ast.FieldDecl) bool {
 		return false
 	}
 	for _, d := range f.Directives {
-		switch d.Name {
-		case "email", "notBlank", "minLength", "maxLength", "pattern", "range":
+		if builtin.WriteValidation(d.Name) {
 			return true
 		}
 	}
