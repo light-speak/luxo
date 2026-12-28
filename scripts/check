@@ -921,6 +921,8 @@ def script_checks(args, docs, scripts, pinned, checked):
         schedule(args, ".", command, GOWORK="off")
         return
     selectors = [DOC_TESTS] if docs else []
+    if "packages/dart/README.md" in docs:
+        selectors.append("^TestDartCIPinsBothSupportedToolchains$")
     if pinned:
         print("  scripts — checks frozen compiler benchmark input in " + ", ".join(sorted(pinned)))
         selectors.append("^TestCompilerBenchmarksUseFrozenInput$")

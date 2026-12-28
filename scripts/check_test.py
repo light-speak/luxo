@@ -1422,6 +1422,15 @@ sys.exit(int(os.environ.get("KOTLIN_CONSUMER_EXIT", "0")))
         with self.assertRaises(ConnectionRefusedError):
             socket.create_connection((failed["host"], failed["port"]), timeout=1)
 
+    def test_dart_readme_checks_web_commands_only_for_the_relevant_guide(self):
+        self.write("packages/dart/README.md", "Dart commands\n")
+        plan = self.check("--plan")
+        self.assertIn("TestDartCIPinsBothSupportedToolchains", plan)
+        self.assertNotIn("lint.sh", plan)
+        (self.root / "packages/dart/README.md").unlink()
+        self.write("packages/react/README.md", "React commands\n")
+        self.assertNotIn("TestDartCIPinsBothSupportedToolchains", self.check("--plan"))
+
     def test_mobile_examples_check_the_generated_endpoints_without_go_suites(self):
         for file in ("packages/dart/lib/src/codegen.dart", "packages/kotlin/src/main/kotlin/com/luxo/client/Codegen.kt"):
             self.write(file, "// Test the default endpoint\n")

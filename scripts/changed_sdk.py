@@ -19,6 +19,11 @@ INTEROP = "tests/sdk-interop"
 INTEROP_TOOLS = {INTEROP + "/README.md", INTEROP + "/acceptance.sh"}
 KOTLIN_INTEROP = INTEROP + "/kotlin"
 KOTLIN_CONSUMER = "tests/kotlin-consumer"
+KOTLIN_PLUGIN_TESTS = KOTLIN + "/gradle-plugin/src/test/"
+KOTLIN_STANDALONE_TESTS = {
+    f"{KOTLIN_PLUGIN_TESTS}kotlin/com/luxo/gradle/{name}.kt"
+    for name in ("BuildEnvironmentTest", "LuxoGradlePluginTest", "SelectionCompilationTest")
+}
 SDK_DIRS = tuple(directory + "/" for directory in (CLIENT, DART, KOTLIN, REACT, VITE, VSCODE))
 SDK_RELEASE_FILES = {f"{directory}/{name}" for directory in (CLIENT, REACT, VITE, DART, VSCODE)
                      for name in ("LICENSE", "NOTICE")}
@@ -135,11 +140,7 @@ def sdk_checks(changed: list[str], *, go_interop=False, go_editor=False,
     if dart_web_changed(paths):
         checks.append((DART, [*DART_TEST, "-p", "node", "-c", "dart2js", "-j", "1", DART_WEB_SUITE]))
     if protocol or "VERSION" in paths or under(KOTLIN):
-        checks.append((KOTLIN, [
-            "gradle", "--offline", "--no-daemon", "--warning-mode", "fail",
-            ":test", ":gradle-plugin:test",
-            "--tests", "*LuxoGradlePluginTest", "--tests", "*SelectionCompilationTest",
-        ]))
+        checks.append((KOTLIN, kotlin_checks(set(changed), full=go_interop or go_editor)))
     if under(KOTLIN_CONSUMER):
         checks.append((KOTLIN_CONSUMER, [
             "python3", "-B", "../../scripts/changed_sdk.py", "--kotlin-consumer",
@@ -155,10 +156,26 @@ def sdk_checks(changed: list[str], *, go_interop=False, go_editor=False,
     return checks
 
 
+def kotlin_checks(paths: set[str], *, full: bool) -> list[str]:
+    gradle = ["gradle", "--offline", "--no-daemon", "--warning-mode", "fail"]
+    tasks = [":test", ":gradle-plugin:test"]
+    if not any(path.startswith(KOTLIN_PLUGIN_TESTS) for path in paths):
+        return [*gradle, *tasks, "--tests", "*LuxoGradlePluginTest", "--tests", "*SelectionCompilationTest"]
+    if not full and len(paths) == 1 and paths <= KOTLIN_STANDALONE_TESTS:
+        path = next(iter(paths))
+        if (Path(__file__).resolve().parents[1] / path).is_file():
+            # A Kotlin file can declare more than one test class.
+            return [*gradle, ":gradle-plugin:test"]
+    return [*gradle, *tasks]
+
+
 def sdk_notes(changed: list[str]) -> list[str]:
     notes = []
     if dart_web_changed(set(changed)):
         notes.append("Dart 本地使用 Node 运行 dart2js 测试。Wasm 由 CI 验收，浏览器实测单独执行。")
+    if any(path.startswith(KOTLIN_PLUGIN_TESTS) for path in changed):
+        notes.append("Kotlin BuildEnvironmentTest 离线执行需要与 Wrapper 同版本的 Gradle。CI 保留完整验收。")
+        return notes
     for path in changed:
         if path == "VERSION" or path in PROTOCOL_CORPUS or (
             path.startswith(KOTLIN + "/") and (
