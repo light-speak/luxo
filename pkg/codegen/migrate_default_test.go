@@ -133,6 +133,7 @@ model PositiveDefaults @noTime { id: Int @id count: Int = 010 real: Float = 0.1 
 `
 
 func TestGeneratedDatabaseDefaults(t *testing.T) {
+	preserveDedicatedPostgresFixture(t)
 	input := analyzePermissionFixture(t, databaseDefaultSource)
 	if len(input.Errors) != 0 {
 		t.Fatal(input.Errors)
@@ -177,17 +178,13 @@ import (
  "net/http/httptest"
  "testing"
  "time"
- "github.com/light-speak/luxo/internal/testutil"
  "github.com/light-speak/luxo/pkg/lux"
  "github.com/light-speak/luxo/pkg/lux/api"
  "github.com/light-speak/luxo/pkg/lux/codec"
  "github.com/light-speak/luxo/pkg/lux/pg"
- "github.com/testcontainers/testcontainers-go"
- "github.com/testcontainers/testcontainers-go/modules/postgres"
 )
 func TestDatabaseDefaults(t *testing.T) {
- container,err:=postgres.Run(t.Context(),testutil.PostgresImage(),postgres.WithDatabase("luxo_test"),postgres.WithUsername("test"),postgres.WithPassword("test"),postgres.BasicWaitStrategies());testcontainers.CleanupContainer(t,container);if err!=nil{t.Fatal(err)}
- connection,err:=container.ConnectionString(t.Context(),"sslmode=disable");if err!=nil{t.Fatal(err)}
+ connection:=fixturePostgresConnection(t)
  db,err:=pg.NewDB(t.Context(),connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
  app:=NewFromDB(db)
  migrate:=func(t *testing.T,name string){t.Helper();if _,err:=pg.Exec(t.Context(),db,defaultMigrations[name]);err!=nil{t.Fatal("generated default SQL failed",err,defaultMigrations[name])}}

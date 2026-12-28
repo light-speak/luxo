@@ -125,6 +125,33 @@ func runGeneratedProtocolPackage(t *testing.T, source, assertions string, legacy
 	}
 }
 
+// Keep explicitly selected database images and generated benchmarks on a dedicated server.
+func preserveDedicatedPostgresFixture(t *testing.T) {
+	t.Helper()
+	if os.Getenv("LUXO_TEST_POSTGRES_IMAGE") != "" || os.Getenv("LUXO_GENERATED_BENCHMARK") != "" {
+		t.Setenv("LUXO_TEST_DATABASE_URL", "")
+	}
+}
+
+func TestDedicatedGeneratedPostgresFixture(t *testing.T) {
+	const configured = "postgres://fixture.invalid/luxo_test"
+	for _, sample := range []struct{ name, image, benchmark, wantURL string }{
+		{"configured", "", "", configured},
+		{"explicit_image", "postgres:17-alpine", "", ""},
+		{"benchmark", "", "BenchmarkTypedGroupHTTP", ""},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			t.Setenv("LUXO_TEST_DATABASE_URL", configured)
+			t.Setenv("LUXO_TEST_POSTGRES_IMAGE", sample.image)
+			t.Setenv("LUXO_GENERATED_BENCHMARK", sample.benchmark)
+			preserveDedicatedPostgresFixture(t)
+			if got := os.Getenv("LUXO_TEST_DATABASE_URL"); got != sample.wantURL {
+				t.Fatalf("fixture URL = %q, want %q", got, sample.wantURL)
+			}
+		})
+	}
+}
+
 func writeProtocolFixture(t *testing.T, source, assertions string) string {
 	t.Helper()
 	root, err := filepath.Abs("../../.tmp")
