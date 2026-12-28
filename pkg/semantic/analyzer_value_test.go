@@ -65,6 +65,19 @@ func TestWhenBlocksPreserveDatabaseContext(t *testing.T) {
 	}
 }
 
+func TestWhenQueryUsesNarrowedCallerBinding(t *testing.T) {
+	const before = `model Entry @noTime { id: Int @id }
+api probe(key: Int?, value: Int): Int {
+  if key != null {
+    return when { value > 0 -> { `
+	const after = `Entry.find(id: key).id } else -> { 0 } }
+  }
+  return 0
+}`
+	expectNoErrors(t, analyze(t, before+after))
+	expectError(t, analyze(t, before+`val key: Int? = null `+after), "filter field 'id' expects 'Int', got 'Int?'")
+}
+
 func TestWhenAndTransactionRetainCollectionQueryRestriction(t *testing.T) {
 	for _, body := range []string{
 		`values.forEach { value -> when { flag -> { Entry.find(id: value) } else -> {} } }`,

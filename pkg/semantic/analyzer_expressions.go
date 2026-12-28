@@ -563,7 +563,7 @@ func (a *Analyzer) checkLiteralExpr(e *ast.Literal) *ResolvedType {
 
 func (a *Analyzer) checkIdentExpr(e *ast.Ident, scope *Scope, use identifierUse) *ResolvedType {
 	e.NarrowedTag = false
-	sym := scope.Lookup(e.Name)
+	sym, narrowed := scope.lookupBinding(e.Name)
 	if use == valueUse {
 		sym = a.valueBinding(sym)
 	}
@@ -597,9 +597,9 @@ func (a *Analyzer) checkIdentExpr(e *ast.Ident, scope *Scope, use identifierUse)
 	}
 	// Preserve lexical shadowing and null narrowing without treating a function's
 	// return type as the type of an uncalled function value.
-	if resolved := scope.LookupNarrowed(e.Name); resolved != nil {
-		e.NarrowedTag = sym != nil && sym.Type != nil && sym.Type.Nullable && !resolved.Nullable
-		return a.checkQueryBuilderCapture(e, scope, resolved)
+	if narrowed != nil {
+		e.NarrowedTag = sym != nil && sym.Type != nil && sym.Type.Nullable && !narrowed.Nullable
+		return a.checkQueryBuilderCapture(e, scope, narrowed)
 	}
 	if sym != nil {
 		if sym.queryBounds == offsetWindow {
