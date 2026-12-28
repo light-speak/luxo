@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -344,14 +345,9 @@ func (state migrationStateStage) checkDestination() error {
 	if err != nil {
 		return err
 	}
-	if path == state.target {
-		switch {
-		case state.info == nil && info == nil:
-			return nil
-		case state.info != nil && info != nil && os.SameFile(state.info, info) &&
-			state.info.Size() == info.Size() && state.info.Mode() == info.Mode() && state.info.ModTime().Equal(info.ModTime()):
-			return nil
-		}
+	if path == state.target && (state.info == nil && info == nil ||
+		state.info != nil && sameGenerationOutputObservation(state.info, info)) {
+		return nil
 	}
 	return fmt.Errorf("migration state changed during generation: %s", state.target)
 }
@@ -375,17 +371,22 @@ func loadMigrationState(dir *os.Root) (migrationStateStage, *codegen.SchemaState
 		return state, nil, fmt.Errorf("migration state must be a regular file")
 	}
 	state.info = info
-	var data []byte
-	if state.linked {
-		data, err = os.ReadFile(state.target)
-	} else {
-		data, err = dir.ReadFile(state.target)
-	}
+	file, err := state.openExisting(os.O_RDONLY)
 	if err != nil {
 		return state, nil, err
 	}
-	current, err := codegen.UnmarshalState(data)
+	current, err := readMigrationStateFile(file, info.Size())
 	return state, current, err
+}
+
+func readMigrationStateFile(file *os.File, size int64) (*codegen.SchemaState, error) {
+	// A shortened snapshot must not become a different, valid JSON document.
+	data := make([]byte, size)
+	_, readErr := io.ReadFull(file, data)
+	if err := errors.Join(readErr, file.Close()); err != nil {
+		return nil, err
+	}
+	return codegen.UnmarshalState(data)
 }
 
 func (state *migrationStateStage) prepare(data []byte) error {
@@ -515,17 +516,31 @@ func (state migrationStateStage) mode() (os.FileMode, error) {
 	if state.info == nil {
 		return 0644, nil
 	}
-	var file *os.File
-	var err error
-	if state.linked {
-		file, err = os.OpenFile(state.target, os.O_WRONLY, 0)
-	} else {
-		file, err = state.root.OpenFile(state.target, os.O_WRONLY, 0)
-	}
+	file, err := state.openExisting(os.O_WRONLY)
 	if err != nil {
 		return 0, err
 	}
 	return state.info.Mode().Perm(), file.Close()
+}
+
+// A regular file may be replaced by a pipe after lookup. Open without waiting
+// for a peer, then check the descriptor before reading or staging any output.
+func (state migrationStateStage) openExisting(access int) (*os.File, error) {
+	var file *os.File
+	var err error
+	if state.linked {
+		file, err = os.OpenFile(state.target, access|migrationStateOpenFlags, 0)
+	} else {
+		file, err = state.root.OpenFile(state.target, access|migrationStateOpenFlags, 0)
+	}
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err != nil || !sameGenerationOutputObservation(state.info, info) {
+		return nil, errors.Join(fmt.Errorf("migration state changed during generation: %s", state.target), err, file.Close())
+	}
+	return file, nil
 }
 
 func printDiffOps(ops []codegen.DiffOp) {

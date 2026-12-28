@@ -879,6 +879,8 @@ Regenerate the chart with `luxo deploy helm` after upgrading the CLI. Keep overr
 
 For a slow `user` module, use `--set modules.user.startupProbe.failureThreshold=120` for about 10 minutes. Both `periodSeconds` and `failureThreshold` must be positive integers. Allow extra time for image pulls and readiness in the rollout timeout.
 
+Set the CLI’s `DATABASE_PREFIX` to the full database name. Changing it does not filter modules. Each generated module image copies the project’s entire `migrations/` directory. If databases contain different subsets of tables, disable startup migrations and check `origin/`, the migration directory and the state snapshot against each database before applying its migrations.
+
 By default, each database-backed replica runs automatic migrations. For managed releases, provision the databases first and run migrations once per target database before rolling out. Use the release's migration files and the same database settings as the chart. For a single `user` module with prefix `demo` and a prepared `production.yaml`, run the following from the project root.
 
 ```sh

@@ -94,10 +94,20 @@ go mod tidy
 Review the SQL before starting the app. The default `AUTO_MIGRATE=true` applies it on startup. Enable SQL logging locally to see which columns each call reads.
 
 ```bash
+command -v luxo
 DEBUG_SQL=true luxo run
 ```
 
-**4. Create a task and read it back.** Leave the app running and open a second terminal in `demo/`. Use the ID returned by the first call if it differs from `1`.
+**4. Create a task and read it back.** Leave the server running and open another Bash session in `demo/`. Repeat the PATH setup above starting at `luxo_bin=`. For a source build, put the same checkout’s `bin/` first on PATH.
+
+Check that the CLI path matches the first terminal and the version is `1.0.0-beta.3`.
+
+```bash
+command -v luxo
+luxo --version
+```
+
+If the first call returns a different ID, replace `1` in the second command.
 
 ```bash
 luxo call createTodo 'title=Ship Luxo' --select id,title

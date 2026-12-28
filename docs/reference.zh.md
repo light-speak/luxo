@@ -795,6 +795,8 @@ PostgreSQL 的独立事务外语句和迁移历史分开提交。失败可能发
 
 慢启动的 `user` 模块可以用 `--set modules.user.startupProbe.failureThreshold=120` 将窗口延长到约 10 分钟。`periodSeconds` 和 `failureThreshold` 均须为正整数。发布超时还应为镜像拉取和就绪检查留出时间。
 
+CLI 的 `DATABASE_PREFIX` 填完整数据库名。切换它不会筛选模块。每个生成的模块镜像都复制项目的整个 `migrations/` 目录。若各库只存各自模块的表，请关闭启动迁移，逐库核对 `origin/`、迁移目录和状态快照，只运行与该库匹配的迁移。
+
 默认情况下，使用数据库的每个副本启动时都会尝试迁移。托管环境应先建库，使用本次发布的迁移文件和与 Chart 一致的数据库配置，逐库执行迁移。假设只有一个 `user` 模块，数据库前缀为 `demo`，已准备好 `production.yaml`，在项目根目录执行以下命令。
 
 ```sh

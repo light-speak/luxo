@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -534,6 +535,28 @@ func TestMigrationStateCommitPreservesPermissions(t *testing.T) {
 	files, err := os.ReadDir("migrations")
 	if err != nil || len(files) != 2 {
 		t.Fatalf("staging files leaked: %v %v", files, err)
+	}
+}
+
+func TestMigrationStateRejectsShortenedSnapshot(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	const name = "migrations/.state.json"
+	const content = `{"models":{}}`
+	writeCoverageFile(t, name, content+"\n")
+	file, err := os.OpenFile(name, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if err := file.Truncate(int64(len(content))); err != nil {
+		t.Fatal(err)
+	}
+	state, err := readMigrationStateFile(file, int64(len(content)+1))
+	if state != nil || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("truncated but parseable JSON accepted: state=%v err=%v", state, err)
+	}
+	if _, err := file.Stat(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("snapshot descriptor was not closed: %v", err)
 	}
 }
 

@@ -16,9 +16,11 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	pgdialect "github.com/light-speak/luxo/pkg/lux/dialect/pg"
 	"github.com/spf13/cobra"
+	"golang.org/x/sys/unix"
 )
 
 // The size limit applies only to the already compiled child test process.
@@ -489,5 +491,95 @@ func TestMigrationGenerationLockRejectsDirectoryPermissions(t *testing.T) {
 				t.Fatalf("lost filesystem permission error: %v", err)
 			}
 		})
+	}
+}
+
+func TestMigrationStateRejectsChangedTargetBeforeSQL(t *testing.T) {
+	for _, kind := range []string{"direct", "linked"} {
+		for _, replacement := range []string{"fifo", "fifo_with_reader", "file"} {
+			t.Run(kind+"/"+replacement, func(t *testing.T) {
+				target := "migrations/.state.json"
+				if kind == "linked" {
+					target, _ = prepareMigrationStateSymlink(t, "external")
+				} else {
+					enterCacheGenerationScratch(t)
+					writeCoverageFile(t, target, `{"models":{}}`)
+				}
+				err := withMigrationDirectory(t.Context(), func(dir *os.Root) error {
+					state, current, err := loadMigrationState(dir)
+					if err != nil {
+						t.Fatal(err)
+					}
+					swapMigrationState(t, target, replacement)
+					done := make(chan error, 1)
+					called := false
+					go func() {
+						_, err := state.publish(current, func() (string, error) {
+							called = true
+							return "", errors.New("unexpected SQL writer")
+						})
+						done <- err
+					}()
+					select {
+					case err = <-done:
+						if called || err == nil {
+							t.Fatalf("replacement reached SQL output: called=%v err=%v", called, err)
+						}
+					case <-time.After(3 * time.Second):
+						// Release a blocked writer before reporting a regression.
+						if replacement == "fifo" {
+							openMigrationPipeReader(t, target)
+							<-done
+						}
+						t.Fatal("migration preparation blocked on the replacement")
+					}
+					return err
+				})
+				if err == nil {
+					t.Fatal("accepted a replacement state file")
+				}
+				assertPublicationMissing(t, migrationGenerationLockPath)
+				assertMigrationStateReplacement(t, target, replacement)
+			})
+		}
+	}
+}
+
+func swapMigrationState(t *testing.T, target, replacement string) {
+	t.Helper()
+	if err := os.Rename(target, target+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if replacement == "file" {
+		writeCoverageFile(t, target, "replacement")
+		return
+	}
+	if err := unix.Mkfifo(target, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if replacement == "fifo_with_reader" {
+		openMigrationPipeReader(t, target)
+	}
+}
+
+func openMigrationPipeReader(t *testing.T, target string) {
+	t.Helper()
+	reader, err := os.OpenFile(target, os.O_RDONLY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reader.Close() })
+}
+
+func assertMigrationStateReplacement(t *testing.T, target, replacement string) {
+	t.Helper()
+	if replacement == "file" {
+		assertPublicationContent(t, target, "replacement")
+	} else if info, err := os.Lstat(target); err != nil || info.Mode()&os.ModeNamedPipe == 0 {
+		t.Fatalf("replacement pipe lost: %v %v", info, err)
+	}
+	files, err := filepath.Glob(filepath.Join(filepath.Dir(target), ".state-*.tmp"))
+	if err != nil || len(files) != 0 {
+		t.Fatalf("staging files left behind: %v %v", files, err)
 	}
 }
