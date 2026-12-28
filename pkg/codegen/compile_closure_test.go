@@ -211,6 +211,7 @@ func TestGeneratedWhenBranchBindingIsolation(t *testing.T) {
 }
 
 func TestGeneratedChannelNullableBinding(t *testing.T) {
+	batch := newGeneratedCompilationBatch(t)
 	for _, factory := range []struct{ name, declaration, initialize, receive, support string }{
 		{"declared", "", "val channel: Channel<Int?> = Channel(1)\nif flag { channel <- value }", "<-channel", whenBindingEmptyApp},
 		{"function", channelBindingFunctionSource, "val channel = source(flag, value)", "<-channel", whenBindingEmptyApp},
@@ -233,14 +234,16 @@ func TestGeneratedChannelNullableBinding(t *testing.T) {
  }`},
 		} {
 			t.Run(factory.name+"/"+sample.name, func(t *testing.T) {
-				runWhenBindingFixture(t, whenBindingFixture{
+				generated, additional := generateWhenBindingFixture(t, whenBindingFixture{
 					declaration: factory.declaration, initialize: factory.initialize,
 					body:      strings.ReplaceAll(sample.body, "<-channel", factory.receive),
 					appSource: factory.support, cases: "{true,nil,42},{true,&input,8},{false,nil,0},{false,&input,0}",
 				})
+				batch.add(t, generated, whenBranchBindingAssertions, additional...)
 			})
 		}
 	}
+	batch.run(t)
 }
 
 func TestGeneratedWhenChannelResult(t *testing.T) {
@@ -414,6 +417,12 @@ type whenBindingFixture struct {
 
 func runWhenBindingFixture(t *testing.T, fixture whenBindingFixture) {
 	t.Helper()
+	generated, additional := generateWhenBindingFixture(t, fixture)
+	runGeneratedCompilation(t, generated, whenBranchBindingAssertions, additional...)
+}
+
+func generateWhenBindingFixture(t *testing.T, fixture whenBindingFixture) (*GenerateResult, []string) {
+	t.Helper()
 	source := fixture.declaration + "\nfn choose(flag: Boolean, value: Int?): Int {\n" +
 		fixture.initialize + "\n" + fixture.body + "}\n" +
 		"api probe(flag: Boolean, value: Int?): Int { return choose(flag, value) }"
@@ -421,9 +430,9 @@ func runWhenBindingFixture(t *testing.T, fixture whenBindingFixture) {
 	if appSource == "" {
 		appSource = whenBindingEmptyApp
 	}
-	runGeneratedFixture(t, source, whenBranchBindingAssertions,
-		StableIDs{APIs: map[string]int{"probe": 1}, APIParams: map[string]map[string]int{"probe": {"flag": 1, "value": 2}}},
-		whenBranchBindingHTTPAssertions, appSource, whenBindingCasesSource(fixture.cases))
+	ids := StableIDs{APIs: map[string]int{"probe": 1}, APIParams: map[string]map[string]int{"probe": {"flag": 1, "value": 2}}}
+	return generateCompilationFixture(t, source, ids),
+		[]string{whenBranchBindingHTTPAssertions, appSource, whenBindingCasesSource(fixture.cases)}
 }
 
 func whenBindingCasesSource(values string) string {

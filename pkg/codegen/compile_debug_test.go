@@ -113,6 +113,7 @@ func TestEventDebug(t *testing.T){
 }
 
 func TestDebugReceiverBoundaries(t *testing.T) {
+	batch := newGeneratedCompilationBatch(t)
 	capture := debugCaptureSource()
 	for _, sample := range []struct{ name, source, assertion string }{
 		{"empty", `fn probe(): [Int] { return [].d }`, `value,err:=app.probe(t.Context());if err!=nil||len(value)!=0{t.Fatal(value,err)}`},
@@ -130,7 +131,8 @@ fn probe(value: DebugModel): Int { return value.d }`, `value,err:=app.probe(t.Co
 fn probe(value: DebugFields?): Int? { return value?.d }`, `value,err:=app.probe(t.Context(),nil);if err!=nil||value!=nil{t.Fatal(value,err)};value,err=app.probe(t.Context(),&DebugFields{D:7});if err!=nil||value==nil||*value!=7{t.Fatal(value,err)}`},
 	} {
 		t.Run(sample.name, func(t *testing.T) {
-			runGeneratedFixture(t, sample.source, `package generated
+			ids := StableIDs{ModelFields: map[string]map[string]int{"DebugFields": {"d": 1, "i": 2, "w": 3, "e": 4}, "DebugModel": {"id": 1, "d": 2}}}
+			batch.add(t, generateCompilationFixture(t, sample.source, ids), `package generated
 import("bytes";"os";"strings";"testing";"github.com/light-speak/luxo/pkg/lux/luxolog")
 `+capture+`
 func TestDebugReceiver(t *testing.T){old:=luxolog.GetLevel();defer luxolog.SetLevel(old);app:=&App{}
@@ -142,9 +144,10 @@ func TestDebugReceiver(t *testing.T){old:=luxolog.GetLevel();defer luxolog.SetLe
   if level==luxolog.LevelDebug&&empty&&!strings.Contains(output,"[]"){t.Fatal("empty diagnostic missing",output)}
  }
 }
-`, StableIDs{ModelFields: map[string]map[string]int{"DebugFields": {"d": 1, "i": 2, "w": 3, "e": 4}, "DebugModel": {"id": 1, "d": 2}}})
+`)
 		})
 	}
+	batch.run(t)
 }
 
 func TestDebugCompilerGuards(t *testing.T) {
