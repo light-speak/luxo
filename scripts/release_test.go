@@ -345,6 +345,51 @@ func TestSDKLocalEndpointsMatchScaffold(t *testing.T) {
 	}
 }
 
+func TestSkillQuickStartSelectsInstalledCLI(t *testing.T) {
+	guide := readQualityFile(t, "../.agents/skills/luxo/references/quick-start.md")
+	install, _, _ := strings.Cut(guide, "For an untagged build")
+	for _, step := range []string{
+		"go install github.com/light-speak/luxo/cmd/luxo@v" + candidateVersion(t),
+		`luxo_bin="$(go env GOBIN)"`,
+		`if [ -z "$luxo_bin" ]; then`,
+		`gopath="$(go env GOPATH)"`,
+		`luxo_bin="${gopath%%:*}/bin"`,
+		`export PATH="$luxo_bin:$PATH"`,
+		"luxo --version",
+	} {
+		_, rest, ok := strings.Cut(install, step)
+		if !ok {
+			t.Fatalf("published CLI setup is missing %q or lists it out of order", step)
+		}
+		install = rest
+	}
+}
+
+func TestTypeScriptQuickStartCompilesGeneratedSources(t *testing.T) {
+	for _, file := range []string{"../README.md", "../README_CN.md"} {
+		doc := readQualityFile(t, file)
+		for _, line := range []string{
+			"import { LuxoClient } from './generated/client.js'",
+			"console.log(todo)",
+			"node generate.mjs",
+			"pnpm exec tsc --ignoreConfig --target ES2022 --module NodeNext --outDir .tmp/luxo-example main.mts",
+			"node .tmp/luxo-example/main.mjs",
+		} {
+			if !strings.Contains(doc, "\n"+line+"\n") {
+				t.Errorf("%s is missing %q", file, line)
+			}
+		}
+		if !strings.Contains(doc, "`../demo/luxo.schema.json`") {
+			t.Errorf("%s must resolve the schema from the sibling client directory", file)
+		}
+	}
+	guide := readQualityFile(t, "../.agents/skills/luxo/references/quick-start.md")
+	const compile = "pnpm exec tsc --ignoreConfig --target ES2022 --module NodeNext --outDir dist generated/client.ts"
+	if strings.Count(guide, compile) != 2 {
+		t.Error("compile both generated SDK revisions independently of the consumer's tsconfig.json")
+	}
+}
+
 func TestDartREADMEGeneratedClientQuickStart(t *testing.T) {
 	readme := readQualityFile(t, "../packages/dart/README.md")
 	codegen := readQualityFile(t, "../packages/dart/lib/src/codegen.dart")
@@ -366,6 +411,14 @@ func TestDartREADMEGeneratedClientQuickStart(t *testing.T) {
 	} {
 		if !strings.Contains(generation, command) {
 			t.Errorf("Dart quick start must show %q", command)
+		}
+	}
+	_, tracking, _ := strings.Cut(readme, "\n## Compile-time Field Tracking\n")
+	tracking, _, _ = strings.Cut(tracking, "\n## ")
+	for _, suffix := range []string{"", " --compile exe --output .tmp/release/app"} {
+		command := "dart run luxo_client:build --entry bin/your_app.dart" + suffix
+		if !strings.Contains(tracking, "\n"+command+"\n") {
+			t.Errorf("use the Dart project entry point in %q", command)
 		}
 	}
 	files := regexp.MustCompile(`File\('\$outDir/([^']+)'\)\.writeAsStringSync`).FindAllStringSubmatch(codegen, -1)

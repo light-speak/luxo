@@ -302,11 +302,19 @@ class CheckTest(unittest.TestCase):
         self.write(".tmp/bin/gocyclo", "#!/bin/sh\nexit 1\n")
         self.assertIn("gocyclo", self.check("--static", fail=True))
 
+    def test_skill_quick_start_checks_the_published_cli_without_full_go(self):
+        self.write(".agents/skills/luxo/references/quick-start.md", "update\n")
+        plan = self.check("--base", self.base, "--plan")
+        self.assertIn("TestSkillQuickStartSelectsInstalledCLI", plan)
+        self.assertNotIn("outside the local dependency graph", plan)
+        self.assertNotIn("lint.sh", plan)
+
     def test_doc_and_react_do_not_start_unrelated_suites(self):
         self.write("README.md", "update\n")
         plan = self.check("--base", self.base, "--plan")
         self.assertIn("TestQuickStart", plan)
         self.assertIn("TestREADMEStreamExamples", plan)
+        self.assertIn("TestReadmeStreamsWithMultipleAuthSubjects", plan)
         self.assertNotIn("TestReferenceAPIs", plan)
         self.assertNotIn("lint.sh", plan)
         self.write("packages/react/src/use-query.ts", "")

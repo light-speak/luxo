@@ -529,13 +529,13 @@ isolated project snapshot. Your original source files are not modified. The
 default generated client location is `lib/src/luxo/client.dart`.
 
 ```bash
-dart run luxo_client:build --entry bin/main.dart
+dart run luxo_client:build --entry bin/your_app.dart
 ```
 
 Export a native AOT executable from the same call-site-transformed snapshot:
 
 ```bash
-dart run luxo_client:build --entry bin/main.dart --compile exe --output .tmp/release/app
+dart run luxo_client:build --entry bin/your_app.dart --compile exe --output .tmp/release/app
 ```
 
 The output is project-relative, must not already exist, and is published only
