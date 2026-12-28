@@ -63,18 +63,21 @@ class BuildEnvironmentTest {
         val temporary = File(source, ".tmp").apply { mkdirs() }.canonicalFile
         check(temporary.parentFile == source)
         val scratch = Files.createTempDirectory(temporary.toPath(), "test-environment-").toFile()
-        try {
-            block(prepare(source, scratch))
-        } finally {
+        val project = File(scratch, "packages/kotlin")
+        AutoCloseable {
             check(scratch.canonicalFile.parentFile == temporary)
+            stopFixtureDaemon(project)
             Files.walk(scratch.toPath()).use { paths ->
                 paths.sorted(Comparator.reverseOrder()).forEach { Files.delete(it) }
             }
+        }.use {
+            prepare(source, scratch, project)
+            block(project)
         }
     }
 
-    private fun prepare(source: File, scratch: File): File {
-        val project = File(scratch, "packages/kotlin").apply { mkdirs() }
+    private fun prepare(source: File, scratch: File, project: File) {
+        check(project.mkdirs())
         File(source, "build.gradle.kts").copyTo(File(project, "build.gradle.kts"))
         File(project, "settings.gradle.kts").writeText(File(source, "settings.gradle.kts").readText()
             .replace("include(\"gradle-plugin\")", "") + "\nbuildCache { local { directory = file(\".tmp/build-cache\") } }\n")
@@ -84,7 +87,7 @@ class BuildEnvironmentTest {
         val corpus = File(scratch, "pkg/lux/codec/testdata/protocol-v1.json").apply { parentFile.mkdirs() }
         File(source, "../../pkg/lux/codec/testdata/protocol-v1.json").copyTo(corpus)
         File(project, "gradle.properties").writeText(
-            "org.gradle.jvmargs=-Xmx512m -Djava.io.tmpdir=${scratch.absolutePath}\norg.gradle.daemon.idletimeout=1000\n")
+            "org.gradle.jvmargs=-Xmx512m -Djava.io.tmpdir=${scratch.absolutePath}\norg.gradle.daemon.idletimeout=30000\n")
         File(project, "src/test/kotlin/FixtureInvocationTest.kt").apply { parentFile.mkdirs() }.writeText("""
             import java.io.File
             import kotlin.test.Test
@@ -92,29 +95,69 @@ class BuildEnvironmentTest {
             class FixtureInvocationTest {
                 @Test fun recordsInvocation() {
                     Json.parseToJsonElement(File("../../pkg/lux/codec/testdata/protocol-v1.json").readText())
-                    File("invocations.txt").appendText("ran" + System.lineSeparator())
+                    val renewal = listOf("LUXO_WS_RENEWAL_URL", "LUXO_WS_RENEWAL_STREAM")
+                        .joinToString("\t") { System.getenv(it).orEmpty() }
+                    File("invocations.txt").appendText(renewal + System.lineSeparator())
                 }
             }
         """.trimIndent())
-        return project
     }
 
     private fun assertInvocation(project: File, environment: Map<String, String>, outcome: Outcome, count: Int) {
         val result = run(project, environment)
         assertContains(result.lineSequence().toList(), "> Task :test" + outcome.suffix, result)
-        assertEquals(count, File(project, "invocations.txt").readLines().size, result)
+        val invocations = File(project, "invocations.txt").readLines()
+        assertEquals(count, invocations.size, result)
+        if (outcome == Outcome.SUCCESS) {
+            val expected = listOf("LUXO_WS_RENEWAL_URL", "LUXO_WS_RENEWAL_STREAM")
+                .joinToString("\t") { environment[it].orEmpty() }
+            assertEquals(expected, invocations.last(), result)
+        }
     }
 
-    private fun run(project: File, environment: Map<String, String>, expectedExit: Int = 0): String {
+    private fun run(project: File, environment: Map<String, String>, expectedExit: Int = 0): String =
+        runGradle(project, environment, expectedExit, listOf("test", "--daemon", "--build-cache",
+            "-Pkotlin.compiler.execution.strategy=in-process"))
+
+    private fun fixtureDaemonRegistry(project: File) = File(project, ".tmp/fixture-daemons")
+
+    private fun stopFixtureDaemon(project: File) {
+        val registry = fixtureDaemonRegistry(project)
+        if (!registry.isDirectory) return
+        check(registry.canonicalFile == registry.absoluteFile)
+        val daemonLog = Regex("""daemon-([1-9][0-9]*)\.out\.log""")
+        val daemons = registry.walkTopDown().mapNotNull { file ->
+            val pid = daemonLog.matchEntire(file.name)?.groupValues?.get(1)?.toLongOrNull()
+                ?: return@mapNotNull null
+            val daemon = ProcessHandle.of(pid).orElse(null) ?: return@mapNotNull null
+            val started = daemon.info().startInstant().orElse(null)
+            if (started == null) {
+                check(!daemon.isAlive) { "Could not verify fixture daemon $pid" }
+                return@mapNotNull null
+            }
+            // A process started after the last daemon log write owns a reused PID.
+            daemon.takeUnless { started.isAfter(Files.getLastModifiedTime(file.toPath()).toInstant()) }
+        }.toList()
+        runGradle(project, environment(), 0, listOf("--stop"))
+        // Gradle may acknowledge the stop while JVM shutdown hooks still use the fixture.
+        for (daemon in daemons) {
+            daemon.onExit().get(15, TimeUnit.SECONDS)
+        }
+    }
+
+    private fun runGradle(project: File, environment: Map<String, String>, expectedExit: Int, arguments: List<String>): String {
         val source = File(System.getProperty("luxo.testRootProjectDir"))
         val windows = System.getProperty("os.name").startsWith("Windows")
         val wrapper = File(source, if (windows) "gradlew.bat" else "gradlew").absolutePath
         val launcher = if (windows) listOf("cmd", "/c", wrapper) else listOf(wrapper)
-        val arguments = listOf("test", "--offline", "--no-daemon", "--build-cache", "--console=plain", "--no-watch-fs",
+        // The dependency cache is shared with the owning build. The daemon
+        // registry belongs only to this fixture, including when stopping it.
+        val options = listOf("--offline", "--console=plain", "--no-watch-fs",
             "--gradle-user-home", System.getProperty("luxo.testGradleUserHome"),
-            "-Pkotlin.compiler.execution.strategy=in-process")
-        val log = File(project, ".tmp/invocation.log").apply { parentFile.mkdirs() }
-        val builder = ProcessBuilder(launcher + arguments).directory(project).redirectErrorStream(true).redirectOutput(log)
+            "-Dorg.gradle.daemon.registry.base=${fixtureDaemonRegistry(project).absolutePath}")
+        val logName = if ("--stop" in arguments) "stop" else "invocation"
+        val log = File(project, ".tmp/$logName.log").apply { parentFile.mkdirs() }
+        val builder = ProcessBuilder(launcher + options + arguments).directory(project).redirectErrorStream(true).redirectOutput(log)
         builder.environment().apply { clear(); putAll(environment) }
         val process = builder.start()
         try {
