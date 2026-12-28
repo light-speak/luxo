@@ -260,10 +260,7 @@ class ChangedSDKTest(unittest.TestCase):
         self.assertIn("--offline", argv)
         self.assertIn(":test", argv)
         self.assertIn(":gradle-plugin:test", argv)
-        self.assertEqual(argv[argv.index(":test"):], [
-            ":test", ":gradle-plugin:test",
-            "--tests", "*LuxoGradlePluginTest", "--tests", "*SelectionCompilationTest",
-        ])
+        self.assertEqual(argv[argv.index(":test"):], [":test", ":gradle-plugin:test"])
         self.assertNotIn("build", argv)
 
     def test_kotlin_known_plugin_test_runs_all_classes_in_the_plugin_task(self):
@@ -311,23 +308,36 @@ class ChangedSDKTest(unittest.TestCase):
                 mixed = sdk_checks([f"{KOTLIN_INTEROP}/{path}", "tests/sdk-interop/main.go"])
                 self.assertEqual([(directory, argv) for directory, argv in mixed if directory == "."], commands)
 
-    def test_kotlin_gradle_environment_tests_report_the_ci_boundary(self):
-        for path in (
-            "VERSION", "pkg/lux/codec/testdata/protocol-v1.json",
-            f"{KOTLIN}/build.gradle.kts", f"{KOTLIN}/gradle/wrapper/gradle-wrapper.properties",
-            f"{KOTLIN}/gradle-plugin/src/test/kotlin/com/luxo/gradle/BuildEnvironmentTest.kt",
-        ):
-            with self.subTest(path=path):
-                notes = sdk_notes([path])
-                self.assertEqual(len(notes), 1)
-                self.assertIn("BuildEnvironmentTest", notes[0])
-                self.assertIn("CI", notes[0])
-                if path.startswith(KOTLIN_PLUGIN_TEST):
-                    self.assertIn("离线", notes[0])
-                    self.assertNotIn("未覆盖", notes[0])
-                else:
-                    self.assertIn("未覆盖", notes[0])
-        self.assertEqual(sdk_notes([f"{KOTLIN}/src/main/kotlin/com/luxo/client/Codec.kt"]), [])
+    def test_kotlin_shared_environment_inputs_run_all_plugin_tests_and_report_offline_requirement(self):
+        files = (
+            "VERSION", "pkg/lux/codec/testdata/protocol-v1.json", "pkg/lux/codec/testdata/sealed-v1.json",
+            f"{KOTLIN}/build.gradle.kts", f"{KOTLIN}/settings.gradle.kts", f"{KOTLIN}/gradle.properties",
+            f"{KOTLIN}/gradle-plugin/build.gradle.kts", f"{KOTLIN}/gradle-plugin/gradle.properties",
+            f"{KOTLIN}/gradle-plugin/gradle/libs.versions.toml", f"{KOTLIN}/gradle/libs.versions.toml",
+            f"{KOTLIN}/gradlew", f"{KOTLIN}/gradlew.bat",
+            f"{KOTLIN}/gradle/wrapper/gradle-wrapper.properties", f"{KOTLIN}/gradle/wrapper/gradle-wrapper.jar",
+        )
+        expected = [(KOTLIN, [*KOTLIN_GRADLE, ":test", ":gradle-plugin:test"])]
+        for paths in [[path] for path in files] + [[files[1], files[-1]]]:
+            with self.subTest(paths=paths):
+                self.assertEqual([entry for entry in sdk_checks(paths) if entry[0] == KOTLIN], expected)
+                self.assertEqual(len(sdk_notes(paths)), 1)
+                self.assertIn("BuildEnvironmentTest", sdk_notes(paths)[0])
+                self.assertIn("离线", sdk_notes(paths)[0])
+                self.assertNotIn("未覆盖", sdk_notes(paths)[0])
+        self.assertIn("离线", sdk_notes([KOTLIN_PLUGIN_TEST + "BuildEnvironmentTest.kt"])[0])
+
+    def test_kotlin_runtime_keeps_the_filter_unless_its_selected_check_is_full(self):
+        runtime = f"{KOTLIN}/src/main/kotlin/com/luxo/client/Codec.kt"
+        tasks = [*KOTLIN_GRADLE, ":test", ":gradle-plugin:test"]
+        filtered = [*tasks, "--tests", "*LuxoGradlePluginTest", "--tests", "*SelectionCompilationTest"]
+        self.assertEqual(sdk_checks([runtime]), [(KOTLIN, filtered)])
+        self.assertEqual(sdk_notes([runtime]), [])
+        self.assertEqual([entry for entry in sdk_checks([runtime], go_interop=True) if entry[0] == KOTLIN],
+                         [(KOTLIN, tasks)])
+        self.assertIn("BuildEnvironmentTest", sdk_notes([runtime], full_kotlin=True)[0])
+        self.assertFalse(any(directory == KOTLIN for directory, _ in sdk_checks([], go_interop=True)))
+        self.assertEqual(sdk_notes([], full_kotlin=True), [])
 
     def test_vscode_uses_node_tests_without_building_a_binary(self):
         check = [(VSCODE, ["npm", "test"])]

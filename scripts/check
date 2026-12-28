@@ -570,6 +570,72 @@ def comparison_input(name):
     )
 
 
+def workspace_module_files(files, vendor):
+    root = Path.cwd()
+    if any(Path(name).exists() or Path(name).is_symlink() for name in vendor):
+        return None
+    result = {}
+    for name in files:
+        path = root / name
+        if path.resolve() != path:
+            return None
+        if path.exists():
+            if not path.is_file():
+                return None
+            result[name] = path.read_bytes()
+    return result
+
+
+def verified_workspace_sums(scratch, names, base):
+    sums = names & {module + "/go.sum" for module in MODULES[1:]}
+    setup = Path("scripts/setup-modules.sh")
+    tool = "scripts/benchscope"
+    if not sums or not base or str(setup) in names or any(name.startswith(tool + "/") for name in names):
+        return set()
+    files = {"VERSION"} | {(Path(module) / name).as_posix()
+                           for module in MODULES for name in ("go.mod", "go.sum")}
+    vendor = {(Path(module) / "vendor").as_posix() for module in MODULES}
+    # Respect toolchain verification even when the cached Go version is
+    # selected automatically. Disabling it can break offline go work init.
+    env = dict(os.environ, GOWORK="off", GOPROXY="off", GIT_NO_LAZY_FETCH="1")
+    # Build parallelism does not affect go mod graph. Keep it for the actual checks.
+    flags = shlex.split(env.get("GOFLAGS", ""), posix=False)
+    env["GOFLAGS"] = " ".join(flag for flag in flags if not re.fullmatch(r"-p=[1-9][0-9]*", flag)) or " "
+    git_command = ["git", "-C", str(ROOT)]
+    base_root, head_root = scratch / "sum-base", scratch / "sum-head"
+    try:
+        after = workspace_module_files(files, vendor)
+        if after is None:
+            return set()
+        before = {}
+        records = subprocess.check_output(
+            [*git_command, "ls-tree", "-z", "--full-tree", base, "--", *sorted(files | vendor)], env=env)
+        for record in filter(None, records.split(b"\0")):
+            metadata, name = record.decode().split("\t", 1)
+            mode, kind, oid = metadata.split()
+            if mode != "100644" or kind != "blob" or name not in files:
+                return set()
+            before[name] = subprocess.check_output([*git_command, "cat-file", "blob", oid], env=env)
+        for directory, inputs in ((base_root, before), (head_root, after)):
+            directory.mkdir()
+            for name, content in inputs.items():
+                path = directory / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+            subprocess.run(["sh", str(setup.resolve()), str(directory)], env=env, check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["go", "run", "-mod=readonly", "-buildvcs=false", "./" + tool, "--verify-local-sums",
+                        str(base_root), str(head_root), *sorted(sums)], env=env, check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if workspace_module_files(files, vendor) == after:
+            return sums
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError):
+        # A missing baseline, unsupported Go environment or unavailable graph
+        # leaves the original full check in place.
+        pass
+    return set()
+
+
 def classify(names, full):
     from changed_sdk import INTEROP_TOOLS, KOTLIN_CONSUMER, KOTLIN_INTEROP, NODE_CONFIG, SDK_DIRS, SDK_RELEASE_FILES
     go, docs, scripts = [], [], []
@@ -875,12 +941,13 @@ def sdk_suite(args, scratch, names, affected):
             print("SDK interoperability: covered by PR checks. Use --all to run locally.")
         if editor and not any(name.startswith(("pkg/lsp/", "cmd/luxo-lsp/")) for name in names):
             print("VS Code: use --all to test the downstream editor locally.")
-    for note in sdk_notes(names):
+    go_interop = args.all and interop
+    go_editor = args.all and editor
+    for note in sdk_notes(names, full_kotlin=go_interop or go_editor):
         print(note)
     # Mixed Dart and Go changes keep the interop test inside the selected VM
     # suite even when the other downstream SDKs are left to the PR checks.
-    commands = sdk_checks(names, go_interop=args.all and interop, go_editor=args.all and editor,
-                          full_dart_vm=interop)
+    commands = sdk_checks(names, go_interop=go_interop, go_editor=go_editor, full_dart_vm=interop)
     if any(directory in (VITE, DART, KOTLIN, ".") for directory, _ in commands):
         workspace(scratch)
     if any(name.endswith(("pnpm-lock.yaml", "pubspec.lock", "package-lock.json")) for name in names):
@@ -961,7 +1028,12 @@ def check(args, scratch):
         check_split_modules(args, scratch, names)
         independent_checks(args, comparison, scratch, names)
         return
-    go, docs, scripts, modules, full = classify(names, args.all)
+    rebound = set()
+    if not (args.all or args.static or args.quick or os.getenv("CI") or os.getenv("GITHUB_ACTIONS")):
+        rebound = verified_workspace_sums(scratch, names, base)
+    if rebound:
+        print("Local module graph unchanged after ZIP checksum updates for " + ", ".join(sorted(rebound)))
+    go, docs, scripts, modules, full = classify(names - rebound, args.all)
     if args.quick:
         outside = sorted(f for f in names.difference(go) if f.endswith("_test.go") and Path(f).is_file())
         if outside:
@@ -982,6 +1054,9 @@ def check(args, scratch):
     if args.static:
         return
     if not full and affected is not None:
+        if rebound and "scripts" not in affected and not scripts:
+            schedule(args, ".", ["go", "test", "./scripts", "-count=1", "-run",
+                                 "^TestGoAdapterCandidateBindings$"], GOWORK="off")
         if not pinned:
             script_checks(args, docs, scripts, pinned, affected)
         example_checks(args, scratch, names, affected)

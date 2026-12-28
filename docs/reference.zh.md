@@ -1123,6 +1123,8 @@ TypeScript 快测使用本地依赖，运行 `packages/client`、`packages/react
 
 只改 Go 测试时选本包。改生产代码会追踪反向依赖、测试导入以及已知的生成代码使用方。无法确定范围时扩大到完整 Go 检查。检查器保留构建标签和并行设置，忽略继承的 Go 用例过滤和源码替换参数。
 
+CLI 或适配器只更新本地 Luxo 模块的 ZIP 校验和时，默认检查会对比变更前后的依赖图，保留独立模块检查。有源码改动时，继续检查受影响的调用方。依赖图无法核实时运行全量 Go 检查。发版时另行核对归档内容。
+
 Go 遍历包时会跳过嵌套的 `go.mod`。新增模块时要登记本地和 CI 检查，运行 `./scripts/check --module-layout` 核对暂存区的模块清单。改动 CLI 或 Go 适配器时，默认检查和提交钩子还会用依赖文件的临时副本，在 `go.work` 之外解析该模块的依赖，发现漏写的声明，不改原文件。
 
 受影响的 Go 横评模块在临时工作区运行 vet 和测试。性能横评单独执行。修改共用的准备脚本会检查所有横评模块。只修改 PostgreSQL 横评模型、模板或对应的准备脚本时，仅重新生成和编译样例，无需启动数据库。修改列表编解码模型或模板时，重新生成 Luxo 和 Protobuf 源码，运行编解码往返和窄字段投影测试。修改模型还会核对编译器契约。修改其生成器、共用夹具准备代码或横评模块元数据也会执行这一检查。CI 用 `--base` 检查整次推送或 PR 的改动。浅克隆缺少基准提交时，`--independent` 检查 CLI 及所有已登记的适配器和 Go 横评模块。
@@ -1139,7 +1141,9 @@ PR 只修改 CLI 和语言服务器包内的普通 Go 文件时，跳过编译�
 
 只修改 [TypeScript](../packages/vite-plugin/src/fixtures/go-consumer.ts.txt) 或 [Dart](../packages/dart/test/fixtures/go_consumer.dart.txt) 的联调模板时，CI 只运行对应 SDK 的检查。本地 `./scripts/check` 只跑读取相应模板的联调用例。增删模板、修改共用协议夹具或同时修改多个 SDK 时仍执行更广的检查。
 
-符合条件的 Go PR 使用 `go-interop`，保留 Go 和 TypeScript 检查，让生成的 Dart 和 Kotlin 客户端调用真实服务。两个 Dart 版本都验证 VM、JavaScript 和 Wasm，Kotlin 验证两版枚举的直连和网关请求。HTTP、WebSocket、共享编解码、RPC、依赖、夹具、工作流或发行版本变化时扩大范围。
+符合条件的 Go PR 使用 `go-interop`，保留 Go 检查并用生成的客户端调用真实服务。Vite 验证 TypeScript，两个 Dart 版本均验证 VM、JavaScript 和 Wasm，Kotlin 验证两版枚举的直连和网关请求。修改已纳入的 Binary 字段选择、JSON 转换、锁文件契约或五个嵌套 Go 模块的校验和时，两组 Go 竞态检查都保留。修改共享协议夹具、其他传输实现、模块声明、工作流或发行版本时扩大范围。
+
+只修改 `scripts/check` 及其测试时，CI 运行项目规则测试和静态检查。修改 `changed_sdk.py` 时追加 Dart 检查，修改 Kotlin 插件的构建脚本时追加 Kotlin 检查。CI 使用基线提交中的分类规则，修改分类器本身的 PR 会扩大检查范围。
 
 合并时核对被测源码树、两个父提交和实际通过的 SDK 步骤。只修改 SDK 时可直接复用对应测试结果。涉及 Go 的变更仍需匹配的覆盖文件。证据不足时重新执行检查。只有同一 PR 的新提交可以取消其旧检查。
 

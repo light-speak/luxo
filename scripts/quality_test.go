@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -974,8 +975,26 @@ esac
 }
 
 func TestLocalChangeChecks(t *testing.T) {
-	if output, err := exec.Command("python3", "-B", "-m", "unittest", "check_test", "changed_go_test", "changed_sdk_test").CombinedOutput(); err != nil {
-		t.Fatalf("local checks: %v\n%s", err, output)
+	checks := []string{"check_test", "changed_go_test", "changed_sdk_test"}
+	runChecks := func(t *testing.T, modules []string, env ...string) {
+		t.Helper()
+		args := append([]string{"-B", "-m", "unittest"}, modules...)
+		command := exec.CommandContext(t.Context(), "python3", args...)
+		command.Env = append(os.Environ(), env...)
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("local checks: %v\n%s", err, output)
+		}
+	}
+	if runtime.GOMAXPROCS(0) < 4 {
+		runChecks(t, checks, "LUXO_CHECK_TEST_SHARD=")
+		return
+	}
+	// Checker cases own their Git worktrees. Limit each worker's Go subprocesses.
+	for shard, modules := range [][]string{checks, checks[:1]} {
+		t.Run(fmt.Sprint(shard), func(t *testing.T) {
+			t.Parallel()
+			runChecks(t, modules, "GOMAXPROCS=2", fmt.Sprintf("LUXO_CHECK_TEST_SHARD=%d", shard))
+		})
 	}
 }
 

@@ -92,7 +92,28 @@ func TestCIScopeRequiresOrdinaryFilesWithKnownConsumers(t *testing.T) {
 		{"docs and production", modified("README.md") + modified("pkg/lux/pg/db.go"), "go-interop"},
 		{"docs and benchmark code", modified("README_CN.md") + benchmarkFiles, "full"},
 		{"deleted public reference", record("100644 000000", "D", "docs/reference.md"), "full"},
-		{"changed package installation guide", modified("packages/dart/README.md"), "full"},
+		{"Dart install docs", modified("packages/dart/README.md"), "checks-dart"},
+		{"Kotlin install docs", modified("packages/kotlin/README.md"), "checks-kotlin"},
+		{"local checker", record("100755 100755", "M", "scripts/check") + modified("scripts/check_test.py"), "checks-only"},
+		{"Dart web metadata", modified("scripts/changed_sdk.py") + modified("scripts/changed_sdk_test.py"), "checks-dart"},
+		{"plugin and checks", modified("scripts/quality_test.go") + modified("packages/kotlin/gradle-plugin/build.gradle.kts") +
+			modified("packages/kotlin/gradle-plugin/src/test/kotlin/com/luxo/gradle/BuildEnvironmentTest.kt"), "checks-kotlin"},
+		{"mobile and checks", modified("scripts/changed_sdk.py") + modified("packages/kotlin/gradle-plugin/build.gradle.kts") +
+			modified("packages/dart/README.md") + record("100755 100755", "M", "scripts/check") +
+			modified("packages/kotlin/gradle-plugin/src/test/kotlin/com/luxo/gradle/BuildEnvironmentTest.kt") +
+			modified("scripts/quality_test.go") + modified("scripts/check_test.py") + modified("scripts/changed_sdk_test.py"), "checks-mobile"},
+		{"reverse mobile union", modified("packages/kotlin/src/test/Test.kt") + modified("scripts/changed_sdk.py"), "checks-mobile"},
+		{"checker mode changed", record("100755 100644", "M", "scripts/check"), "full"},
+		{"unexpected executable", record("100755 100755", "M", "scripts/check_test.py"), "full"},
+		{"unexpected regular file", modified("scripts/check"), "full"},
+		{"deleted checker", record("100644 000000", "D", "scripts/changed_sdk.py"), "full"},
+		{"deleted mobile guide", record("100644 000000", "D", "packages/dart/README.md"), "full"},
+		{"checker with production", modified("scripts/changed_go.py") + modified("pkg/codegen/types.go"), "full"},
+		{"checker with module", modified("scripts/check_test.py") + modified("pkg/lux/pg/go.sum"), "full"},
+		{"checker with proof", modified("scripts/check_test.py") + modified("scripts/verified_merge.py"), "full"},
+		{"checker with benchmark", benchmarkFiles + modified("scripts/check_test.py"), "full"},
+		{"checker with docs", modified("README.md") + modified("scripts/check_test.py"), "full"},
+		{"checker with Node", modified("packages/client/src/request.ts") + modified("scripts/check_test.py"), "full"},
 		{"symlink in public docs", record("100644 120000", "T", "docs/reference.md"), "full"},
 		{"empty", "", "full"},
 		{"Go runtime", benchmarkFiles + modified("pkg/lux/codec/wire.go"), "full"},
@@ -107,10 +128,21 @@ func TestCIScopeRequiresOrdinaryFilesWithKnownConsumers(t *testing.T) {
 		{"new Go source", record("000000 100644", "A", "pkg/semantic/branch.go"), "go-interop"},
 		{"new API transport", record("000000 100644", "A", "pkg/lux/api/handler.go"), "full"},
 		{"shared error and frame identifiers", modified("pkg/lux/api/protocol.go"), "full"},
-		{"shared binary input", modified("pkg/lux/api/binary.go") + modified("pkg/semantic/analyzer.go"), "full"},
+		{"binary selection and compiler", modified("pkg/lux/api/binary.go") + modified("pkg/semantic/analyzer.go"), "go-interop"},
+		{"binary selection with SDK", modified("pkg/lux/api/binary_selection_test.go") + modified("packages/react/src/use-query.ts"), "full"},
+		{"new binary implementation", record("000000 100644", "A", "pkg/lux/api/binary.go"), "full"},
+		{"deleted conversion", record("100644 000000", "D", "pkg/lux/schema/convert.go"), "full"},
+		{"other schema file", modified("pkg/lux/schema/json_encode_extra.go"), "full"},
+		{"nested dependency list", modified("pkg/lux/pg/go.sum") + modified("pkg/lux/pg/go.mod"), "full"},
+		{"new nested checksum file", record("000000 100644", "A", "cmd/luxo/go.sum"), "full"},
+		{"unlisted nested checksum file", modified("pkg/lux/new/go.sum"), "full"},
+		{"nested checksums and SDK", modified("pkg/lux/nats/go.sum") + modified("packages/dart/lib/client.dart"), "full"},
+		{"nested checksums and wire", modified("pkg/lux/api/protocol.go") + modified("cmd/luxo/go.sum"), "full"},
 		{"deleted transport", record("100644 000000", "D", "pkg/lux/luvia/http_transport.go"), "full"},
 		{"shared selection", modified("pkg/lux/selection/selection.go"), "full"},
-		{"shared schema", modified("pkg/lux/schema/convert.go") + modified("README.md"), "full"},
+		{"schema conversion and docs", modified("pkg/lux/schema/convert.go") + modified("README.md"), "go-interop"},
+		{"selection and new wire fixture", modified("pkg/lux/api/binary.go") + modified("pkg/lux/codec/testdata/protocol-v1.json"), "full"},
+		{"wire fixture before conversion", modified("pkg/lux/codec/testdata/sealed-v1.json") + modified("pkg/lux/schema/json_encode.go"), "full"},
 		{"shared wire generation", modified("pkg/codegen/wire_contract.go"), "full"},
 		{"generated handlers", modified("pkg/codegen/handler.go"), "full"},
 		{"generated binary", modified("pkg/codegen/binary_write.go"), "full"},
@@ -206,6 +238,12 @@ func TestCIRaceScopeRequiresKnownSourceDirectories(t *testing.T) {
 		{"CLI and benchrun", "cmd/luxo/gen.go scripts/benchrun/sealed_fixture.go", "go-only"},
 		{"CLI and docs", "cmd/luxo/gen.go README.md", "go-interop"},
 		{"wire contract alone", "internal/wire/contract.go", "go-interop"},
+		{"selection and generator", "pkg/lux/api/binary.go pkg/lux/api/binary_selection_test.go pkg/codegen/compile_debug_test.go", "go-interop"},
+		{"nested sums after CLI", "cmd/luxo/gen.go cmd/luxo/go.sum", "go-interop"},
+		{"only nested adapters", "pkg/lux/pg/go.sum pkg/lux/storage/s3/go.sum pkg/lux/nats/go.sum pkg/lux/cache/redis/go.sum", "go-interop"},
+		{"conversion before compiler", "pkg/lux/schema/json_encode.go pkg/lexer/lexer.go", "go-interop"},
+		{"binary selection tests", "pkg/lux/api/binary_test.go pkg/lux/api/binary_selection_test.go", "go-interop"},
+		{"schema conversion tests", "pkg/lux/schema/convert_test.go pkg/lux/schema/convert_json_test.go pkg/lux/schema/convert_nested_test.go pkg/lux/schema/json_encode_test.go pkg/lux/schema/json_encode_depth_test.go", "go-interop"},
 		{"lock contract alone", "pkg/lockfile/contract_test.go", "go-interop"},
 		{"compiler embeds a Go fixture", "pkg/codegen/testdata/encryption/contract_test.go", "full"},
 		{"Go fixture beside CLI", "cmd/luxo/fixtures/input.go", "go-only"},
@@ -270,6 +308,9 @@ func TestCIScopeRunsProductChecksForUnclassifiedRevisions(t *testing.T) {
 		name, adjustment, want string
 	}{
 		{"matching benchmark changes", "", "benchmark-only"},
+		{"unrecognized checker group", "export CLASSIFIER_OUTPUT=checks-unknown\n", "full"},
+		{"checker failure", "export DIFF_PATH=scripts/check_test.py DIFF_FAILED=1\n", "full"},
+		{"main checker without proof", "export EVENT_NAME=push ONLY_PARENT=1 EVENT_HEAD_SHA= CI_READ_TOKEN=fixture DIFF_PATH=scripts/check_test.py\n", "checks-only"},
 		{"matching benchmark layout", "export DIFF_PATH=internal/benchlayout/profile.go\n", "benchmark-only"},
 		{"trusted React source", "export DIFF_PATH=packages/react/src/use-query.ts\n", "react-only"},
 		{"trusted main push", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 DIFF_PATH=packages/react/src/use-query.ts\n", "react-only"},
@@ -283,6 +324,8 @@ func TestCIScopeRunsProductChecksForUnclassifiedRevisions(t *testing.T) {
 		{"tested CLI", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=cmd/luxo/gen.go REQUIRE_SCOPE=go-only MATCH=1\n", "verified-merge"},
 		{"tested Go tests", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=pkg/codegen/query_test.go REQUIRE_SCOPE=go-only MATCH=1\n", "verified-merge"},
 		{"eligible tested merge", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=pkg/codegen/query.go REQUIRE_SCOPE=go-interop MATCH=1\n", "verified-merge"},
+		{"selection needs proof on main", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=pkg/lux/api/binary.go\n", "full"},
+		{"selection with interop proof", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=pkg/lux/api/binary.go REQUIRE_SCOPE=go-interop MATCH=1\n", "verified-merge"},
 		{"wire change rejects interop proof", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=pkg/lux/api/protocol.go REQUIRE_SCOPE=go-interop MATCH=1\n", "full"},
 		{"unrelated SDK proof", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=VERSION REQUIRE_SCOPE=go-interop MATCH=1\n", "full"},
 		{"classification failed", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=pkg/codegen/handler.go DIFF_FAILED=1 REQUIRE_SCOPE=go-interop MATCH=1\n", "full"},
@@ -385,6 +428,10 @@ func TestCISelectsOnlyIndependentChecks(t *testing.T) {
 		{"packages/kotlin/src/test/Auth.kt", "kotlin-only", "go lint performance ts dart"},
 		{"README_CN.md", "docs-only", "go lint performance ts dart kotlin"},
 		{"scripts/benchgate/report.go", "benchmark-only", "go ts dart kotlin"},
+		{"scripts/changed_go.py", "checks-only", "go performance ts dart kotlin"},
+		{"scripts/quality_test.go", "checks-only", "go performance ts dart kotlin"},
+		{"scripts/changed_sdk.py", "checks-dart", "go performance ts kotlin"},
+		{"packages/kotlin/gradle-plugin/build.gradle.kts", "checks-kotlin", "go performance ts dart"},
 		{"benchmark/compare/postgres/gqlgen-pg/schema.graphqls", "comparison-only", "go performance ts dart kotlin"},
 		{"benchmark/compare/internal/load/request.go", "comparison-only", "go performance ts dart kotlin"},
 		{"benchmark/compare/postgres/gqlgen-pg/go.mod", "full", ""},
@@ -562,11 +609,22 @@ func TestBackendPRRetainsSDKInterop(t *testing.T) {
 	}
 }
 
+func TestCICheckerScopeRunsProjectRules(t *testing.T) {
+	for _, step := range readQualityWorkflow(t).Jobs["project-checks"].Steps {
+		if step.Name == "Test local checkers and project rules" && !step.ContinueOnError &&
+			step.If == "startsWith(needs.pr-test-scope.outputs.kind, 'checks-')" &&
+			step.Run == "GOWORK=off go test ./scripts -count=1" {
+			return
+		}
+	}
+	t.Fatal("checker changes must run the actual local checks and release tests")
+}
+
 func TestCIScopeRetainsLightweightChecks(t *testing.T) {
 	workflow := readQualityWorkflow(t)
 	job := workflow.Jobs["project-checks"]
-	if job.Needs.Value != "pr-test-scope" || job.If != "${{ needs.pr-test-scope.outputs.kind == 'docs-only' || needs.pr-test-scope.outputs.kind == 'benchmark-only' }}" || job.ContinueOnError || len(job.Services) != 0 {
-		t.Fatal("documentation and benchmark changes must run isolated checks")
+	if job.Needs.Value != "pr-test-scope" || job.If != "${{ needs.pr-test-scope.outputs.kind == 'docs-only' || needs.pr-test-scope.outputs.kind == 'benchmark-only' || startsWith(needs.pr-test-scope.outputs.kind, 'checks-') }}" || job.ContinueOnError || len(job.Services) != 0 {
+		t.Fatal("documentation, checker and benchmark changes must run isolated checks")
 	}
 	if job.Steps[0].With["fetch-depth"] != "2" {
 		t.Fatal("document checks need the same verified first parent as the scope decision")
@@ -665,6 +723,7 @@ func TestCISDKMergeProof(t *testing.T) {
 	for _, file := range []string{
 		"packages/react/src/use-query.ts", "packages/client/src/transport.ts",
 		"packages/dart/lib/src/transport.dart", "packages/kotlin/src/main/kotlin/com/luxo/client/Codegen.kt",
+		"scripts/changed_go.py", "scripts/changed_sdk.py", "packages/kotlin/gradle-plugin/build.gradle.kts",
 	} {
 		adjustment := verified + "export DIFF_PATH=" + file + "\n"
 		if got := runCIScopeWorkflowStep(t, step.Run, adjustment); got != "kind=verified-sdk\ngo=skip\nlint=skip\nperformance=skip\nts=skip\ndart=skip\nkotlin=skip\n" {

@@ -18,6 +18,31 @@ const (
 	scopeModSum     = "h1:S2FGarP+3iiTMhQJMBr+3ISkzn0NH5LtzGapZGNrW9k="
 )
 
+func TestScopeCommandVerifiesLocalSums(t *testing.T) {
+	t.Setenv("GOENV", "off")
+	t.Setenv("GOFLAGS", "")
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOPROXY", "off")
+	workspace := generatedScopeWorkspace(t)
+	root := scopeTestDirectory(t)
+	base, head := filepath.Join(root, "base"), filepath.Join(root, "head")
+	writeScopeFixtureFiles(t, base, scopeChecksumFiles(workspace, scopeCoreZip, scopePGZip))
+	writeScopeFixtureFiles(t, head, scopeChecksumFiles(workspace, scopeNewCoreZip, scopeNewPGZip))
+	args := []string{"--verify-local-sums", base, head, "pkg/lux/pg/go.sum", "cmd/luxo/go.sum"}
+	lister := func(string, []string) (map[string][]string, error) {
+		t.Fatal("local checksum verification listed benchmark packages")
+		return nil, nil
+	}
+	var output, diagnostics strings.Builder
+	if code := scopeCommand(args, &output, &diagnostics, lister); code != 0 || output.Len() != 0 || diagnostics.Len() != 0 {
+		t.Fatalf("valid check exited %d, output %q, diagnostics %q", code, &output, &diagnostics)
+	}
+	if code := scopeCommand(args[:len(args)-1], &output, &diagnostics, lister); code != 1 || output.Len() != 0 ||
+		!strings.Contains(diagnostics.String(), "could not verify a local workspace checksum rebinding") {
+		t.Fatalf("incomplete check exited %d, output %q, diagnostics %q", code, &output, &diagnostics)
+	}
+}
+
 func TestSelectAffectedPackagesVerifiesLocalModuleZipSums(t *testing.T) {
 	t.Setenv("GOENV", "off")
 	t.Setenv("GOFLAGS", "")
