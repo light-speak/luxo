@@ -388,14 +388,52 @@ func buildContractEntries(t *testing.T, services ...string) {
 	if err := os.Mkdir("bin", 0755); err != nil {
 		t.Fatal(err)
 	}
+	root, err := os.OpenRoot(buildDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
 	for _, item := range batch {
-		basename := filepath.Base(rpcContractEntryPath(filepath.Base(item.source)))
-		if err := os.Rename(filepath.Join(buildDir, basename), rpcContractEntryPath(item.target)); err != nil {
-			t.Fatalf("publish built %s: %v", item.target, err)
-		}
+		publishContractEntry(t, root, item.source, item.target)
 	}
 	for _, item := range separate {
 		buildContractEntry(t, item.target, item.source)
+	}
+}
+
+func publishContractEntry(t *testing.T, root *os.Root, source, target string) {
+	t.Helper()
+	// Go names a directory build for the target, which can differ from the test host.
+	name, err := rpcArtifactPath(root, filepath.Base(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(root.Name(), name), rpcContractEntryPath(target)); err != nil {
+		t.Fatalf("publish built %s: %v", target, err)
+	}
+}
+
+func TestPublishContractEntryUsesTargetSuffix(t *testing.T) {
+	for _, name := range []string{"catalog", "catalog.exe"} {
+		t.Run(name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			if err := os.Mkdir("bin", 0755); err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0600); err != nil {
+				t.Fatal(err)
+			}
+			root, err := os.OpenRoot(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			publishContractEntry(t, root, "lucis/catalog", "service-catalog")
+			if data, err := os.ReadFile(rpcContractEntryPath("service-catalog")); err != nil || string(data) != name {
+				t.Fatalf("published %q: %q, %v", name, data, err)
+			}
+		})
 	}
 }
 
