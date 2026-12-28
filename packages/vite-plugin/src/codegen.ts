@@ -88,7 +88,7 @@ function validateTypeReferences(schema: LuxoSchema): void {
   for (const [key, api] of Object.entries(schema.apis)) {
     validateName(key, api.name, 'declaration', api.internal)
     const type = api.returnType
-    if (type === undefined || type === 'Enum' || (!isScalar(type) &&
+    if (type === undefined || (!isScalar(type) &&
       !schemaEntry(schema.models, type) && !schemaEntry(schema.types, type) && !schemaEntry(schema.enums, type) && !schemaEntry(schema.sealeds, type))) {
       throw new Error(`API ${api.name} has an undeclared return type ${type}`)
     }

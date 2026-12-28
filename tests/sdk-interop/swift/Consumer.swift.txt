@@ -616,6 +616,15 @@ struct GoConsumer {
     }
 
     static func verifyNamedEnums(_ client: LuxoGeneratedClient, websocket: Bool) async throws {
+        let namedInput = EnumInput(payload: "東京 café", ignored: "unselected")
+        let namedRow: Enum = try await client.echoWireRecord(value: namedInput, select: "payload")
+        try ensure(try namedRow.payload.requireValue() == "東京 café", "named Enum object lost its payload")
+        try ensure(unselected(namedRow.ignored), "named Enum object ignored its selection")
+        let namedRows: [Enum] = try await client.echoWireRecords(
+            values: [namedInput, EnumInput(payload: "", ignored: "unselected"), namedInput], select: "payload")
+        try ensure(try namedRows.map { try $0.payload.requireValue() } == ["東京 café", "", "東京 café"],
+                   "named Enum columnar output changed")
+        try ensure(namedRows.allSatisfy { unselected($0.ignored) }, "named Enum columnar selection changed")
         for value in FixtureState.knownCases {
             try ensure(try await client.echoFixtureState(value: value) == value, "enum value mismatch")
         }

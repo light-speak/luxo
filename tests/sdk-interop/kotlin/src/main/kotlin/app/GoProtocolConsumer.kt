@@ -486,6 +486,15 @@ private suspend fun verifyJSONErrors(client: LuxoClient, tokens: List<String>) {
 }
 
 private suspend fun verifyNamedEnums(client: LuxoClient, websocket: Boolean) {
+    val namedInput = com.luxo.interop.EnumInput(payload = "東京 café", ignored = "unselected")
+    val namedRow: com.luxo.interop.Enum = client.echoWireRecord(namedInput, select = "payload")
+    check(namedRow.payload.value() == namedInput.payload && !namedRow.ignored.isSelected)
+    val namedRows: List<com.luxo.interop.Enum> = client.echoWireRecords(
+        listOf(namedInput, com.luxo.interop.EnumInput(payload = "", ignored = "unselected"), namedInput),
+        select = "payload",
+    )
+    check(namedRows.map { it.payload.value() } == listOf("東京 café", "", "東京 café"))
+    check(namedRows.none { it.ignored.isSelected })
     for (value in listOf(FixtureState.Known.OPEN, FixtureState.Known.CLOSED)) check(client.echoFixtureState(value) == value)
     for (values in listOf(emptyList(), listOf(FixtureState.Known.OPEN), listOf(FixtureState.Known.CLOSED, FixtureState.Known.OPEN))) {
         check(client.echoFixtureStates(values) == values)

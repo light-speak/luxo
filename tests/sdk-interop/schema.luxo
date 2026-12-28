@@ -402,3 +402,12 @@ type DefaultProbe {
 }
 
 api echoDefaults(input: DefaultProbe): DefaultProbe { return input }
+
+// A business type may have the same name as a wire kind.
+type Enum {
+  payload: String
+  ignored: String
+}
+
+api echoWireRecord(value: Enum): Enum { return value }
+api echoWireRecords(values: [Enum]): [Enum] { return values }
