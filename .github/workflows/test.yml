@@ -86,7 +86,7 @@ jobs:
                result=$(git diff --raw --no-abbrev --no-renames --no-ext-diff --ignore-submodules=none -z \
                  "$EVENT_BASE_SHA" "$TESTED_SHA" -- | bash -c "$classifier"); then
               case "$result" in
-                docs-only|benchmark-only|comparison-only|react-only|typescript-only|dart-only|kotlin-only|go-interop|go-tests) kind="$result" ;;
+                docs-only|benchmark-only|comparison-only|react-only|typescript-only|dart-only|kotlin-only|go-interop|go-only) kind="$result" ;;
               esac
             fi
             proof_type=coverage
@@ -100,7 +100,7 @@ jobs:
                [[ "$proof" =~ ^[1-9][0-9]*\ ${proof_type}-[0-9]+-[0-9a-f]{40}$ ]]; then
               printf 'Tree %s passed the %s checks in PR run %s\n' "$tree" "$kind" "$proof"
               if [[ "$proof_type" == sdk ]]; then kind=verified-sdk; else kind=verified-merge; fi
-            elif [[ "$EVENT_NAME" == push && ( "$kind" == go-interop || "$kind" == go-tests ) ]]; then
+            elif [[ "$EVENT_NAME" == push && ( "$kind" == go-interop || "$kind" == go-only ) ]]; then
               kind=full
             fi
           fi
@@ -111,7 +111,7 @@ jobs:
             dart-only) skip="go lint performance ts kotlin" ;;
             kotlin-only) skip="go lint performance ts dart" ;;
             docs-only|verified-merge|verified-sdk) skip="go lint performance ts dart kotlin" ;;
-            go-tests) skip="ts dart kotlin" ;;
+            go-only) skip="ts dart kotlin" ;;
             benchmark-only) skip="go ts dart kotlin" ;;
             comparison-only) skip="go performance ts dart kotlin" ;;
           esac
@@ -1151,7 +1151,7 @@ jobs:
 
       - name: Check fuzz dependencies in the tested merge
         id: dependencies
-        if: ${{ github.event_name == 'pull_request' && needs.pr-test-scope.result == 'success' && (needs.pr-test-scope.outputs.kind == 'go-interop' || needs.pr-test-scope.outputs.kind == 'go-tests') }}
+        if: ${{ github.event_name == 'pull_request' && needs.pr-test-scope.result == 'success' && (needs.pr-test-scope.outputs.kind == 'go-interop' || needs.pr-test-scope.outputs.kind == 'go-only') }}
         run: |
           set -euo pipefail
           # Include the test binary's imports. Missing graph or history leaves

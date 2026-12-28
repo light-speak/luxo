@@ -300,8 +300,7 @@ def focused_tests(pattern, packages, plan, expected=()):
         raise ValueError("No matching Go tests completed")
 
 
-def quick_tests(args, scratch, changed, base):
-    print("Quick iteration only. Run ./scripts/check for dependency and coverage checks.", flush=True)
+def quick_go_tests(args, scratch, changed, base):
     tests = [f for f in changed if f.endswith("_test.go") and Path(f).is_file()]
     if tests:
         workspace(scratch)
@@ -330,6 +329,59 @@ def quick_tests(args, scratch, changed, base):
         names = sorted(groups[directory])
         selector = "^(" + "|".join(names) + ")$"
         focused_tests(selector, ["./" + directory], args.plan, names)
+
+
+def focused_typescript_tests(args, scratch, directory, files):
+    print("  TypeScript tests:", ", ".join(files), flush=True)
+    config = scratch / "vitest.config.mjs"
+    result = scratch / "vitest.json"
+    command = ["pnpm", "test", "--config", str(config), "--reporter=default", "--reporter=json",
+               "--outputFile.json", str(result)]
+    if not args.plan:
+        # Vitest's positional file filters do substring matching.
+        paths = [Path(file).relative_to(directory).as_posix() for file in files]
+        include = [re.sub(r"([\\*?\[\]{}()!+@])", r"\\\1", path) for path in paths]
+        config.write_text("export default " + json.dumps({"test": {"include": include}}), encoding="utf-8")
+        result.unlink(missing_ok=True)
+    # pnpm 11 can otherwise install dependencies before running a package script.
+    schedule(args, directory, command, pnpm_config_verify_deps_before_run="false")
+    if args.plan:
+        return
+    if not result.is_file():
+        raise ValueError(f"Missing Vitest results for {directory}")
+    passed = {Path(file["name"]).resolve() for file in json.loads(result.read_text(encoding="utf-8"))["testResults"]
+              if any(test["status"] == "passed" for test in file["assertionResults"])}
+    missing = [name for name in files if Path(name).resolve() not in passed]
+    if missing:
+        raise ValueError("Changed TypeScript files with no passing tests: " + ", ".join(missing))
+
+
+def quick_typescript_tests(args, scratch, names):
+    from changed_sdk import CLIENT, REACT, VITE
+
+    groups = {}
+    for name in sorted(names):
+        directory = next((package for package in (CLIENT, REACT, VITE) if name.startswith(package + "/")), None)
+        if not directory or not name.endswith((".test.ts", ".test.tsx")):
+            continue
+        if args.staged:
+            raise ValueError("--staged --quick does not run TypeScript tests. Run --quick in the worktree.")
+        if not Path(name).is_file():
+            print(f"  Deleted TypeScript test: {name}", flush=True)
+            continue
+        groups.setdefault(directory, []).append(name)
+    if not groups:
+        return False
+    schedule(args, ".", ["sh", "scripts/check-node.sh"])
+    react_tests = {Path(name).with_suffix("").as_posix() for name in groups.get(REACT, [])}
+    vite_tests = {Path(name).with_suffix("").as_posix() for name in groups.get(VITE, [])}
+    if vite_tests or REACT + "/src/package-consumer.test" in react_tests:
+        schedule(args, CLIENT, ["pnpm", "build"], pnpm_config_verify_deps_before_run="false")
+    if VITE + "/src/go-consumer.test" in vite_tests and not args.plan:
+        workspace(scratch)
+    for directory, files in groups.items():
+        focused_typescript_tests(args, scratch, directory, files)
+    return True
 
 
 def uses_benchmark_fixture(changed):
@@ -814,7 +866,11 @@ def check(args, scratch):
         outside = sorted(f for f in names.difference(go) if f.endswith("_test.go") and Path(f).is_file())
         if outside:
             raise ValueError("Use ./scripts/check to prepare tests outside the Go workspace: " + ", ".join(outside))
-        return quick_tests(args, scratch, go, base)
+        print("Quick iteration only. Run ./scripts/check for dependency and coverage checks.", flush=True)
+        ran_typescript = quick_typescript_tests(args, scratch, names)
+        if not ran_typescript or any(f.endswith("_test.go") and Path(f).is_file() for f in go):
+            quick_go_tests(args, scratch, go, base)
+        return
     if args.run and not go:
         raise ValueError("--run requires changed Go files")
     check_split_modules(args, scratch, names)
@@ -843,7 +899,7 @@ def main():
     parser.add_argument("--static", action="store_true", help="only run Go static checks")
     parser.add_argument("--all", action="store_true", help="run full Go checks and affected SDK checks")
     parser.add_argument("--plan", action="store_true", help="print checks without executing them")
-    parser.add_argument("--quick", action="store_true", help="only run new and edited Go tests for iteration")
+    parser.add_argument("--quick", action="store_true", help="run new and edited Go tests and TypeScript test files")
     parser.add_argument("--run", help="top-level Go test regexp for iteration only")
     args = parser.parse_args()
     if args.quick and (args.run is not None or args.static or args.all or args.module_layout):

@@ -1119,7 +1119,7 @@ func TestCoverageCIFailsClosed(t *testing.T) {
 
 func TestCIFuzzScopeUsesOnlyProvenUnchangedPackages(t *testing.T) {
 	job := readQualityWorkflow(t).Jobs["fuzz"]
-	const when = "${{ github.event_name == 'pull_request' && needs.pr-test-scope.result == 'success' && (needs.pr-test-scope.outputs.kind == 'go-interop' || needs.pr-test-scope.outputs.kind == 'go-tests') }}"
+	const when = "${{ github.event_name == 'pull_request' && needs.pr-test-scope.result == 'success' && (needs.pr-test-scope.outputs.kind == 'go-interop' || needs.pr-test-scope.outputs.kind == 'go-only') }}"
 	var resolver string
 	count := 0
 	for _, step := range job.Steps {

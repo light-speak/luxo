@@ -32,7 +32,12 @@ String generateQueryBuilders(LuxoSchema schema) {
         (api.query?.filters.any((f) => schema.enums.containsKey(f.type)) ??
             false),
   );
-  if (needsEnums) b.writeln("import 'types.dart';");
+  if (needsEnums) {
+    if (schema.enums.containsKey('Enum')) {
+      b.writeln("import 'dart:core' hide Enum;");
+    }
+    b.writeln("import 'types.dart';");
+  }
   for (final api in schema.apis.values) {
     if (api.internal || api.query == null) continue;
     _queryIdentifier(api.name);

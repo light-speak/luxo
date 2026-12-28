@@ -21,7 +21,7 @@ backend="^(pkg|cmd|internal)/$source_name\\.go$"
 shared_transport='^pkg/(lockfile|lux/(api|codec|errors|h2transport|luvia|rpc|schema|selection))/'
 wire_generator='^pkg/codegen/(read|write|handler|param_|stream|gateway_|.*(binary|codec|rpc|schema|wire))'
 go_source=false
-tests_only=true
+go_only=true
 interop_allowed=true
 docs=false
 benchmarks=false
@@ -76,7 +76,12 @@ while IFS= read -r -d '' header; do
       internal/benchlayout/*|internal/wire/*|*/testdata/*) full_scope ;;
     esac
     go_source=true
-    [[ "$changed_path" == *_test.go ]] || tests_only=false
+    # SDK fixtures use tests/sdk-interop and generated services. They do
+    # not import Go test files, the standalone CLI or the language server.
+    case "$changed_path" in
+      *_test.go|cmd/luxo/*|cmd/luxo-lsp/*|pkg/lsp/*) ;;
+      *) go_only=false ;;
+    esac
     continue
   else
     full_scope
@@ -90,10 +95,9 @@ if [[ -n "$scope" ]]; then
   [[ "$go_source" == false && "$docs" == false && "$benchmarks" == false ]] || full_scope
 elif [[ "$go_source" == true ]]; then
   [[ "$interop_allowed" == true ]] || full_scope
-  # Test-only files do not enter the binaries built by the SDK jobs.
   # Keep wire, embedded data and mixed SDK changes on the wider paths.
-  if [[ "$tests_only" == true && "$docs" == false ]]; then
-    scope=go-tests
+  if [[ "$go_only" == true && "$docs" == false ]]; then
+    scope=go-only
   else
     scope=go-interop
   fi

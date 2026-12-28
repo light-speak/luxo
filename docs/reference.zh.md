@@ -918,7 +918,7 @@ CI 用 `luxo gen --check --base-lock path/to/target.lock` 对照目标分支受�
 
 ### 发布与稳定性规范
 
-Swift 互通测试固定检出提交 `e0b82f7027df16ff7820bc48ba645ae7125476ee`，并验证 Swift 与核心的 `VERSION` 一致。该兼容性门禁覆盖 JSON 和 Binary 下的直连、网关调用、WebSocket 令牌续期和枚举滚动升级。发行验收还需完成远端检出及完整发行门禁。每次升级候选版本时记录受测提交和兼容矩阵。
+Swift 互通测试固定检出提交 `06c549997b7805d03b95afc169e77fb50e6d6abe`，并验证 Swift 与核心的 `VERSION` 一致。该兼容性门禁覆盖 JSON 和 Binary 下的直连、网关调用、WebSocket 令牌续期和枚举滚动升级。发行验收还需完成远端检出及完整发行门禁。每次升级候选版本时记录受测提交和兼容矩阵。
 
 只改 React 源码时，[Tests 工作流](../.github/workflows/test.yml)只判断改动范围并运行 React 任务，涵盖客户端依赖构建、单测、打包和类型检查。改动 TypeScript 客户端或 Vite 插件源码会检查全部三个 TypeScript 包。单独改 Dart 或 Kotlin 源码时运行对应套件。涉及共享代码或无法核实差异时保留完整自动检查。合并后，主线只有在核对通过 PR 成功记录、受测文件树、基线和分支提交后才会复用结果。证据不足时按正常流程选择测试。
 
@@ -1105,13 +1105,15 @@ Go 生成器与生成项目一起升级：数据库查询入口采用 `DB.QueryR
 | 命令 | 适用场景 |
 | --- | --- |
 | `./scripts/check --plan` | 先看选了哪些包、原因和准备执行的命令 |
-| `./scripts/check --quick` | 开发时只跑新增或改过的 Go 顶层测试。加 `--plan` 可先看名称 |
+| `./scripts/check --quick` | 开发时运行新增或改过的 Go 顶层测试和 TypeScript 测试文件。加 `--plan` 可先看选中范围 |
 | `./scripts/check --run '^TestTransactionResultTypes$'` | 调试受影响包中的指定 Go 用例。没有匹配或全部跳过会失败 |
 | `./scripts/check --base "$(git merge-base origin/main HEAD)"` | 检查整个分支，包含已提交的改动 |
 | `./scripts/check --independent --plan` | 预览 CLI、适配器和 Go 横评模块的独立检查。去掉 `--plan` 即可执行 |
 | `./scripts/check --all` | 完整检查 Go 并验证受影响的 SDK |
 
-边写回归测试边用 `--quick`。它比较当前平台和构建标签下的测试函数，默认对照 HEAD，也支持 `--base` 指定基线和 `--staged` 只读暂存区。每个选中的测试都要有实际通过的用例。包内同名测试无法区分，快测会报错。独立的 Go 消费示例和横评模块需要生成配套文件，改动其测试时直接运行 `./scripts/check`。只改实现、测试辅助函数或夹具时，用 `--run` 指定已有测试。提交前用 `./scripts/check` 核对反向依赖、静态检查和相关联测。
+边写回归测试边用 `--quick`。Go 快测比较当前平台和构建标签下的测试函数，默认对照 HEAD，也支持 `--base` 指定基线和 `--staged` 只读暂存区。每个选中的测试名在包内必须唯一，且至少有一个实际通过的用例。独立的 Go 消费示例和横评模块需要生成配套文件，改动其测试时直接运行 `./scripts/check`。只改 Go 实现、测试辅助函数或夹具时，用 `--run` 指定已有测试。
+
+TypeScript 快测使用本地依赖，运行 `packages/client`、`packages/react` 和 `packages/vite-plugin` 中有改动的 `.test.ts` 和 `.test.tsx` 文件。每个选中的文件至少要有一个用例通过。TypeScript 快测读取工作树，暂存区含 TypeScript 测试改动时会拒绝 `--staged`。提交前用 `./scripts/check` 核对反向依赖、静态检查和相关联测。
 
 只改 Go 测试时选本包。改生产代码会追踪反向依赖、测试导入以及已知的生成代码使用方。无法确定范围时扩大到完整 Go 检查。检查器保留构建标签和并行设置，忽略继承的 Go 用例过滤和源码替换参数。
 
@@ -1125,7 +1127,7 @@ Go 遍历包时会跳过嵌套的 `go.mod`。新增模块时要登记本地和 C
 
 直接修改 SDK 会运行对应的本地检查。Go 改动间接影响客户端互通或编辑器时，计划会列出提示。加 `--all` 可用本机已有工具链一起验证。其他平台、性能和正式包消费仍由 CI 与发行验收覆盖。
 
-只改 `pkg/`、`cmd/` 或 `internal/` 中的普通 Go 测试时，CI 保留 Go 覆盖率、竞态、静态和性能检查。`go-tests` 跳过 SDK 任务，允许同时调整 `scripts/benchrun/` 下的 Go 基准夹具。嵌入式测试数据、共享协议路径及 SDK 联调夹具仍执行更广的检查。
+只改普通 Go 测试、CLI 或语言服务器（`cmd/luxo/`、`cmd/luxo-lsp/` 和 `pkg/lsp/`）时，CI 跳过 SDK 任务。`go-only` 允许同时调整 `scripts/benchrun/` 下的 Go 基准夹具。保留 Go 覆盖率、竞态、生成代码与外部 Go 消费、静态和性能检查。共享协议路径、嵌入式测试数据和 SDK 联调夹具仍执行更广的检查。
 
 符合条件的 Go PR 使用 `go-interop`，保留 Go 和 TypeScript 检查，让生成的 Dart 和 Kotlin 客户端调用真实服务。两个 Dart 版本都验证 VM、JavaScript 和 Wasm，Kotlin 验证两版枚举的直连和网关请求。HTTP、WebSocket、共享编解码、RPC、依赖、夹具、工作流或发行版本变化时扩大范围。
 

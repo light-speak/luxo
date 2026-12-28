@@ -277,6 +277,74 @@ func TestSkipped(t *testing.T) { t.Skip("requires a real service") }
         self.write("pkg/a/a_test.go", 'package a\nimport "testing"\nfunc TestNew(t *testing.T) { t.Fatal("red signal") }\n')
         self.assertIn("red signal", self.check("--quick", fail=True))
 
+    def test_quick_typescript_runs_only_changed_files_and_rejects_skips(self):
+        client = "packages/client/src/codec.test.ts"
+        react = "packages/react/src/query.test.tsx"
+        unrelated = "packages/client/src/codec.test.tsx"
+        self.write(unrelated, "// unchanged\n")
+        self.git("add", unrelated)
+        base = self.git("write-tree")
+        self.write(client, "// staged\n")
+        self.git("add", client)
+        self.write(client, "// worktree\n")
+        self.write(react, "// untracked\n")
+        self.write("scripts/check-node.sh", "exit 0\n")
+        self.write(".tmp/bin/pnpm", '''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+
+args = sys.argv[1:]
+assert args[0] == "test", args
+assert os.environ["pnpm_config_verify_deps_before_run"] == "false"
+config = Path(args[args.index("--config") + 1]).read_text()
+files = json.loads(config.removeprefix("export default "))["test"]["include"]
+expected = {"client": "src/codec.test.ts", "react": "src/query.test.tsx"}
+assert files == [expected[Path.cwd().name]], files
+file = Path(files[0]).resolve()
+assert file.read_text() in ("// worktree\\n", "// untracked\\n")
+status = "skipped" if file.name == os.getenv("SKIP_FILE") else "passed"
+Path(args[args.index("--outputFile.json") + 1]).write_text(json.dumps({
+    "testResults": [{"name": str(file), "assertionResults": [{"status": status}]}],
+}))
+print(f"ran {file.name}")
+''')
+        (self.tools / "pnpm").chmod(0o700)
+        plan = self.check("--quick", "--base", base, "--plan")
+        self.assertIn(client, plan)
+        self.assertIn(react, plan)
+        self.assertNotIn(unrelated, plan)
+        self.assertNotIn("pnpm build", plan)
+        output = self.check("--quick", "--base", base)
+        self.assertIn("ran codec.test.ts", output)
+        self.assertIn("ran query.test.tsx", output)
+        self.env["SKIP_FILE"] = "query.test.tsx"
+        self.assertIn(f"no passing tests: {react}", self.check("--quick", "--base", base, fail=True))
+
+        self.write("pkg/a/mixed_test.go", 'package a\nimport "testing"\nfunc TestMixed(t *testing.T) {}\n')
+        plan = self.check("--quick", "--base", base, "--plan")
+        self.assertIn("TestMixed", plan)
+        self.assertIn(client, plan)
+        self.assertIn(react, plan)
+
+    def test_quick_typescript_reports_deletions_and_keeps_index_isolated(self):
+        deleted = "packages/client/src/old.test.ts"
+        new = "packages/vite-plugin/src/new.test.ts"
+        react_pack = "packages/react/src/package-consumer.test.ts"
+        self.write(deleted, "// old\n")
+        self.git("add", deleted)
+        self.git("update-ref", "HEAD", self.git("commit-tree", self.git("write-tree"), "-p", "HEAD", "-m", "SDK tests"))
+        (self.root / deleted).unlink()
+        self.assertIn(f"Deleted TypeScript test: {deleted}", self.check("--quick", fail=True))
+        self.write(new, "// new\n")
+        self.write(react_pack, "// package fixture\n")
+        self.git("add", deleted, new)
+        self.assertIn("--staged --quick does not run TypeScript tests", self.check("--quick", "--staged", fail=True))
+        plan = self.check("--quick", "--plan")
+        self.assertIn(new, plan)
+        self.assertIn(react_pack, plan)
+        self.assertIn("[packages/client] pnpm_config_verify_deps_before_run=false pnpm build", plan)
+        self.assertEqual(plan.count("pnpm build"), 1)
+
     def test_quick_uses_the_index_and_respects_package_build_tags(self):
         self.assertIn("No changed Go tests", self.check("--quick", fail=True))
         name = "cmd/luxo/cli_test.go"
