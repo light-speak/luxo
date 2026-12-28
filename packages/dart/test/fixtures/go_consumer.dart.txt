@@ -694,7 +694,6 @@ void registerErrorTests() {
 }
 
 void registerSuccessAndStreamTests() {
-  registerGeneratedWSRenewalTests();
   for (final mode in sdk.TransportMode.values) {
     test(
       'HTTP refresh preserves purpose and identity: $mode',
@@ -1244,7 +1243,20 @@ void registerSuccessAndStreamTests() {
   }
 }
 
+var _generatedWSRenewalRegistrations = 0;
+
+void verifyGeneratedWSRenewalRegistrations(int expected) {
+  setUpAll(() {
+    expect(
+      _generatedWSRenewalRegistrations,
+      expected,
+      reason: 'Generated WS renewal registrations',
+    );
+  });
+}
+
 void registerGeneratedWSRenewalTests() {
+  _generatedWSRenewalRegistrations++;
   for (final mode in sdk.TransportMode.values) {
     test('generated WS expiry and explicit resubscription: $mode', () async {
       final bootstrap = LuxoClient.create(
@@ -1598,12 +1610,32 @@ void _verifyNestedBoundaries() {
 const _scalarSelection =
     'ints, floats, strings, bools, dates, durations, uuids, bytes, decimals, jsons, enums, tail';
 
-void registerGeneratedDecimalTests() {
+var _namedCompactDecimalTests = 0;
+
+void verifyGeneratedDecimalRegistrations(int expected) {
+  setUpAll(() {
+    expect(
+      _namedCompactDecimalTests,
+      expected,
+      reason: 'Named compact Decimal registrations',
+    );
+  });
+}
+
+void registerGeneratedDecimalTests(String address) {
+  setUpAll(() {
+    expect(
+      address,
+      isNot(endpoint),
+      reason: 'Compact Decimal gateway is isolated',
+    );
+  });
   for (final mode in sdk.TransportMode.values) {
     for (final websocket in [false, true]) {
+      _namedCompactDecimalTests++;
       test('generated compact Decimal $mode websocket=$websocket', () async {
         final client = LuxoClient.create(
-          websocket ? endpoint.replaceFirst('http:', 'ws:') : endpoint,
+          websocket ? address.replaceFirst('http:', 'ws:') : address,
           options: sdk.TransportOptions(mode: mode),
         );
         try {
