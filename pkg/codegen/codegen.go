@@ -268,13 +268,15 @@ func (g *GeneratorContext) Generate(result *semantic.Result, packageName string,
 	if err := validateGeneratedCRUDContracts(result.Files, models, enums); err != nil {
 		return nil, err
 	}
-	if err := g.validateRegisteredParametersWithIndex(result, enums, models); err != nil {
+	g = g.withWireDeclarations(result)
+	registration := g.planSchemaRegistration(result, enums, models)
+	if err := g.validateAPIIDs(registration.apis); err != nil {
 		return nil, err
 	}
 	if err := g.validateFieldIdentifiers(result, enums); err != nil {
 		return nil, err
 	}
-	generated, err = g.generateSources(result, packageName, enums, softModels, models, inferredAPIs)
+	generated, err = g.generateSources(result, packageName, enums, softModels, models, inferredAPIs, registration)
 	if err != nil {
 		return nil, err
 	}
@@ -296,8 +298,7 @@ func validateSemanticResult(result *semantic.Result) error {
 
 // generateSources emits raw sources after contract validation. The public entry
 // point checks and formats the complete output before returning it.
-func (g *GeneratorContext) generateSources(result *semantic.Result, packageName string, enums map[string]bool, softModels map[string]bool, models map[string]*ast.ModelDecl, inferredAPIs []*ast.ApiDecl) (*GenerateResult, error) {
-	g = g.withWireDeclarations(result)
+func (g *GeneratorContext) generateSources(result *semantic.Result, packageName string, enums map[string]bool, softModels map[string]bool, models map[string]*ast.ModelDecl, inferredAPIs []*ast.ApiDecl, registration schemaRegistration) (*GenerateResult, error) {
 	if err := g.prepareInstanceSaves(result, enums); err != nil {
 		return nil, err
 	}
@@ -335,9 +336,9 @@ func (g *GeneratorContext) generateSources(result *semantic.Result, packageName 
 	}
 	// Keep declarations and the registrations emitted below in one table
 	// local to this compilation. A schema entry alone is not a handler.
-	schemaSrc, declarations := g.emitSchemaFile(result, packageName, enums, gr)
+	schemaSrc := g.emitSchemaFile(result, packageName, enums, registration, gr)
 	g.registrations = gr.rpcMethods
-	handlerSrc, err := g.generateHandlers(result, packageName, enums, declarations, models, inferredAPIs)
+	handlerSrc, err := g.generateHandlers(result, packageName, enums, registration.apis, models, inferredAPIs)
 	if err != nil {
 		return nil, err
 	}

@@ -141,6 +141,23 @@ func loadServiceName(lc loadCallInfo) string {
 	return "svc:load:" + lc.modelName + ":" + strings.Join(lc.argNames, ":")
 }
 
+// Positional loads need no field metadata. Build the shared index only
+// when a named load first needs its argument types.
+type loadCallFieldIndex struct {
+	source *semantic.Result
+	fields map[string][]*ast.FieldDecl
+}
+
+func (index *loadCallFieldIndex) modelFields(model string) []*ast.FieldDecl {
+	if index == nil {
+		return nil
+	}
+	if index.fields == nil {
+		index.fields = buildModelFieldIndex(index.source)
+	}
+	return index.fields[model]
+}
+
 // buildModelFieldIndex maps each model name to its field declarations, merging
 // in extend fields. Used to resolve load() argument types from the schema.
 func buildModelFieldIndex(result *semantic.Result) map[string][]*ast.FieldDecl {
@@ -164,7 +181,7 @@ func collectLoadCalls(result *semantic.Result) []loadCallInfo {
 		return nil
 	}
 	var calls []loadCallInfo
-	fieldIndex := buildModelFieldIndex(result)
+	fieldIndex := loadCallFieldIndex{source: result}
 	seenByModule := make(map[string]map[string]bool)
 
 	for _, file := range result.Files {
@@ -175,7 +192,7 @@ func collectLoadCalls(result *semantic.Result) []loadCallInfo {
 			seenByModule[moduleName] = seen
 		}
 		start := len(calls)
-		record := func(expr ast.Expr) { recordLoadCallExpr(expr, seen, &calls, fieldIndex) }
+		record := func(expr ast.Expr) { recordLoadCallExpr(expr, seen, &calls, &fieldIndex) }
 		visitQueryBodies(file, func(body *ast.Block, _ *ast.ApiDecl) bool {
 			ast.WalkExprs(body, record)
 			return false
@@ -264,20 +281,20 @@ func visitQueryBodies(file *ast.File, visit func(*ast.Block, *ast.ApiDecl) bool)
 }
 
 // scanLoadCalls recursively scans an AST statement for Model.load(...) calls.
-func scanLoadCalls(stmt ast.Stmt, seen map[string]bool, calls *[]loadCallInfo, fieldIndex map[string][]*ast.FieldDecl) {
+func scanLoadCalls(stmt ast.Stmt, seen map[string]bool, calls *[]loadCallInfo, fieldIndex *loadCallFieldIndex) {
 	ast.WalkExprs(&ast.Block{Stmts: []ast.Stmt{stmt}}, func(expr ast.Expr) {
 		recordLoadCallExpr(expr, seen, calls, fieldIndex)
 	})
 }
 
 // scanLoadCallsExpr recursively scans an expression for Model.load(...) calls.
-func scanLoadCallsExpr(expr ast.Expr, seen map[string]bool, calls *[]loadCallInfo, fieldIndex map[string][]*ast.FieldDecl) {
+func scanLoadCallsExpr(expr ast.Expr, seen map[string]bool, calls *[]loadCallInfo, fieldIndex *loadCallFieldIndex) {
 	ast.WalkExprs(&ast.Block{Stmts: []ast.Stmt{&ast.ExprStmt{Expr: expr}}}, func(nested ast.Expr) {
 		recordLoadCallExpr(nested, seen, calls, fieldIndex)
 	})
 }
 
-func recordLoadCallExpr(expr ast.Expr, seen map[string]bool, calls *[]loadCallInfo, fieldIndex map[string][]*ast.FieldDecl) {
+func recordLoadCallExpr(expr ast.Expr, seen map[string]bool, calls *[]loadCallInfo, fieldIndex *loadCallFieldIndex) {
 	if expr == nil {
 		return
 	}
@@ -299,18 +316,23 @@ func recordLoadCallExpr(expr ast.Expr, seen map[string]bool, calls *[]loadCallIn
 		return
 	}
 
-	fields := fieldIndex[modelName]
+	var fields []*ast.FieldDecl
 	var argNames []string
 	var argTypes []string
 	var argTypeNames []string
 	for _, arg := range call.Args {
-		if arg.Name != "" {
-			argNames = append(argNames, arg.Name)
-			// Resolve the key type from the model field decl (defaults to int64
-			// for FK columns when the field can't be found).
-			argTypes = append(argTypes, fkGoType(fields, arg.Name))
-			argTypeNames = append(argTypeNames, fkTypeName(fields, arg.Name))
+		if arg.Name == "" {
+			continue
 		}
+		if len(argNames) == 0 {
+			fields = fieldIndex.modelFields(modelName)
+		}
+		// Resolve the key type from the field declaration, defaulting to Int
+		// when the field cannot be found.
+		typeName := fkTypeName(fields, arg.Name)
+		argNames = append(argNames, arg.Name)
+		argTypes = append(argTypes, mapBaseType(typeName))
+		argTypeNames = append(argTypeNames, typeName)
 	}
 
 	// Dedup

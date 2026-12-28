@@ -53,6 +53,9 @@ func collectModules(result *semantic.Result) []moduleInfo {
 	}
 	var hasCrossModuleExtends bool
 	for _, file := range result.Files {
+		if len(file.Extends) == 0 {
+			continue
+		}
 		sourceModule := moduleNameFromFile(file.Name)
 		for _, ext := range file.Extends {
 			owner := modelOwners[ext.Name]
