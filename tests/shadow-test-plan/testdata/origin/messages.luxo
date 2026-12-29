@@ -1,0 +1,7 @@
+api greeting(name: String): String {
+  "Hello, ${name}"
+}
+
+api status(): Int {
+  200
+}

@@ -2423,7 +2423,7 @@ func (a *Analyzer) checkWhenFlow(e *ast.WhenExpr, scope *Scope, usage whenResult
 }
 
 func (a *Analyzer) checkWhenBranches(e *ast.WhenExpr, scope *Scope, usage whenResultUsage) *ResolvedType {
-	if isChannelSelect(e) {
+	if IsChannelSelect(e) {
 		return a.checkChannelSelect(e, scope, usage)
 	}
 	var subjectType *ResolvedType

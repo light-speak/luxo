@@ -34,12 +34,13 @@ type Step struct {
 }
 
 type Node struct {
-	ID              string `json:"id"`
-	At              Site   `json:"at"`
-	Origin          string `json:"origin,omitempty"`
-	Entry           bool   `json:"entry,omitempty"`
-	privateRelation bool
-	Steps           []Step `json:"steps,omitempty"`
+	ID                  string `json:"id"`
+	At                  Site   `json:"at"`
+	Origin              string `json:"origin,omitempty"`
+	Entry               bool   `json:"entry,omitempty"`
+	privateRelation     bool
+	schedulingSensitive bool
+	Steps               []Step `json:"steps,omitempty"`
 }
 
 type Entry struct {
@@ -82,11 +83,13 @@ func (g *Graph) add(id string, pos token.Position) *Node {
 // An unchanged program needs no reverse edges. Concurrent readers share the
 // first traversal after construction and contract binding have finished.
 func (g *Graph) index() {
-	g.callers = make(map[string][]edge)
 	for id, n := range g.nodes {
 		unknown := false
 		for _, s := range n.Steps {
 			if s.Target != "" && g.nodes[s.Target] != nil {
+				if g.callers == nil {
+					g.callers = make(map[string][]edge)
+				}
 				g.callers[s.Target] = append(g.callers[s.Target], edge{id, s.Kind})
 			}
 			unknown = unknown || s.Kind == "unknown"
@@ -100,7 +103,7 @@ func (g *Graph) index() {
 // UnresolvedEntries lists the project entry IDs that can reach an unknown step.
 func (g *Graph) UnresolvedEntries() []string {
 	g.indexOnce.Do(g.index)
-	return g.entriesReaching(g.unknownNodes, "unknown")
+	return g.entriesReaching(g.unknownNodes)
 }
 
 // Declaration locates an exact node ID without rebuilding its call graph.
@@ -112,28 +115,25 @@ func (g *Graph) Declaration(id string) Site {
 	return Site{}
 }
 
-// ClockEntries lists the project entry IDs that can observe a clock or write
-// a generated timestamp. Reading previously stored timestamps is independent
-// of the current clock.
-func (g *Graph) ClockEntries() []string {
-	clock, _ := g.RuntimeEntries()
-	return clock
-}
-
-// RuntimeEntries lists the entry IDs that can reach a clock or a random value.
-// A generated UUID is a random value. Reading an existing UUID has no such effect.
-func (g *Graph) RuntimeEntries() (clock, random []string) {
-	var clockRoots, randomRoots []string
+// RuntimeEntries reports inputs a source snapshot cannot fix. Generating
+// a timestamp or UUID uses runtime state. Stored values are stable on read.
+// Detached work, parallel await tasks, competing channel receives, and
+// event delivery can depend on scheduling or backend state.
+func (g *Graph) RuntimeEntries() (clock, random, async []string) {
+	var clockRoots, randomRoots, asyncRoots []string
 	for id, node := range g.nodes {
 		var usesClock, usesRandom bool
+		usesAsync := node.schedulingSensitive
 		for _, step := range node.Steps {
 			switch runtimeStepKind(step) {
 			case "clock":
 				usesClock = true
 			case "random":
 				usesRandom = true
+			case "async":
+				usesAsync = true
 			}
-			if usesClock && usesRandom {
+			if usesClock && usesRandom && usesAsync {
 				break
 			}
 		}
@@ -143,14 +143,20 @@ func (g *Graph) RuntimeEntries() (clock, random []string) {
 		if usesRandom {
 			randomRoots = append(randomRoots, id)
 		}
+		if usesAsync {
+			asyncRoots = append(asyncRoots, id)
+		}
 	}
-	return g.entriesReaching(clockRoots, "clock"), g.entriesReaching(randomRoots, "random")
+	return g.entriesReaching(clockRoots), g.entriesReaching(randomRoots), g.entriesReaching(asyncRoots)
 }
 
 func runtimeStepKind(step Step) string {
 	switch step.Kind {
-	case "clock", "random":
+	case "clock", "random", "async":
 		return step.Kind
+	case "emit", "subscribe":
+		// Event delivery depends on the current queues, broker, and subscribers.
+		return "async"
 	case "visibility-claim":
 		return "clock"
 	case "create":
@@ -172,18 +178,48 @@ func runtimeStepKind(step Step) string {
 	return ""
 }
 
-func (g *Graph) entriesReaching(roots []string, kind string) []string {
+// Runtime and unknown roots need only a set of reachable entries. A usage
+// path would allocate a separate list for each caller without changing it.
+func (g *Graph) entriesReaching(roots []string) []string {
 	if len(roots) == 0 {
 		return nil
 	}
+	g.indexOnce.Do(g.index)
+	seen := make(map[string]bool, len(roots))
+	for _, id := range roots {
+		seen[id] = true
+	}
+	var local [8]string
+	pending := append(local[:0], roots...)
 	var entries []string
-	for id := range g.ancestors(roots, kind) {
+	for len(pending) != 0 {
+		last := len(pending) - 1
+		id := pending[last]
+		pending = pending[:last]
 		if g.nodes[id].Entry {
 			entries = append(entries, id)
+		}
+		for _, edge := range g.callers[id] {
+			if !referencesDeclaration(edge.kind) && !seen[edge.from] {
+				seen[edge.from] = true
+				pending = append(pending, edge.from)
+			}
 		}
 	}
 	slices.Sort(entries)
 	return entries
+}
+
+// EntryIDs returns callable roots without traversing every operation.
+func (g *Graph) EntryIDs() []string {
+	var ids []string
+	for id, node := range g.nodes {
+		if node.Entry {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids
 }
 
 // Resolve accepts a qualified ID or an unambiguous module/name or short name.

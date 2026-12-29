@@ -6,6 +6,7 @@ import (
 
 	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/semantic"
 	"github.com/light-speak/luxo/pkg/token"
 )
 
@@ -120,7 +121,9 @@ func (w *walker) children(index int, body *ast.Block) {
 func (w *walker) expression(kind string, e ast.Expr) int {
 	i := w.step(kind, "", "", e.GetPos())
 	text := render{w: w}
-	if arm, ok := e.(*ast.LambdaExpr); ok && (kind == "result" || kind == "else") {
+	if await, ok := e.(*ast.AwaitExpr); ok && kind == "evaluate" {
+		text.await(await, false)
+	} else if arm, ok := e.(*ast.LambdaExpr); ok && (kind == "result" || kind == "else") {
 		// A when arm uses a lambda AST without introducing an implicit it.
 		text.lambda(arm, false)
 	} else {
@@ -228,6 +231,10 @@ func (w *walker) loop(s *ast.ForStmt) {
 }
 
 func (w *walker) when(s *ast.WhenExpr) {
+	// Even a synchronous function can have several buffered channels ready.
+	if len(s.Branches) > 1 && semantic.IsChannelSelect(s) {
+		w.node.schedulingSensitive = true
+	}
 	parent := w.within
 	i := w.step("when", "", "", s.Pos)
 	if s.Subject != nil {

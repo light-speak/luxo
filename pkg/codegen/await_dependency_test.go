@@ -3,6 +3,8 @@ package codegen
 import (
 	"strings"
 	"testing"
+
+	"github.com/light-speak/luxo/pkg/ast"
 )
 
 func TestAwaitDependencyCreatesOrderedBatches(t *testing.T) {
@@ -954,3 +956,48 @@ func TestAwaitNullableScalarAliases(t *testing.T) {
  }
 }
 `
+
+func TestAwaitCanObserveScheduling(t *testing.T) {
+	const header = `fn work(value: Int): Int { if value == 1 { throw error.NotFound } return value }
+fn inspect(): Int {
+`
+	cases := []struct {
+		name, body    string
+		results, want bool
+	}{
+		{"empty", "await {} return 0", false, false},
+		{"single", "return await { work(1) }", true, false},
+		{"pure", "val (left, right) = await { 1 2 } return left + right", true, false},
+		{"later effects", "val (left, right) = await { 0 work(1) } return left + right", true, true},
+		{"first effects", "val (left, right) = await { work(1) 0 } return left + right", true, true},
+		{"parallel statements", "await { val first = work(1) val second = work(2) } return 0", false, true},
+		{"one dependency", "await { val first = work(1) val second = work(first) } return 0", false, false},
+		{"plain calls", "await { work(1) work(2) } return 0", false, false},
+		{"call barrier", "await { val first = work(1) work(first) val second = work(2) } return 0", false, false},
+		{"assignment barrier", "var total = 0 await { val first = work(1) total = first val second = work(2) } return total", false, false},
+		{"mixed independent", "return await { val first = work(1) work(2) }", true, true},
+		{"mixed dependent", "return await { val first = work(1) work(first) }", true, false},
+		{"destructured dependency", "await { val (_, first) = await { work(1) } val second = work(first) } return 0", false, false},
+		{"discarded result", "await { val _ = work(1) val second = work(2) } return 0", false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			input := analyzePermissionFixture(t, header+tc.body+"\n}")
+			var first *ast.AwaitExpr
+			ast.WalkExprs(input.Files[0].Functions[1].Body, func(expr ast.Expr) {
+				if first == nil {
+					first, _ = expr.(*ast.AwaitExpr)
+				}
+			})
+			if first == nil {
+				t.Fatal("fixture has no await")
+			}
+			if got := AwaitCanObserveScheduling(first, tc.results); got != tc.want {
+				t.Fatalf("scheduler sensitivity = %t, want %t", got, tc.want)
+			}
+		})
+	}
+	if AwaitCanObserveScheduling(nil, false) || AwaitCanObserveScheduling(&ast.AwaitExpr{}, false) {
+		t.Fatal("await without a body has no parallel work")
+	}
+}

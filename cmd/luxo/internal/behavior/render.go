@@ -8,6 +8,7 @@ import (
 	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/internal/wire"
 	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/codegen"
 	"github.com/light-speak/luxo/pkg/token"
 )
 
@@ -220,15 +221,20 @@ func (t *render) blockExpr(expr ast.Expr) {
 			w.children(w.step("async", "", "", e.Pos), e.Body)
 		}
 	case *ast.AwaitExpr:
-		t.WriteString("await")
-		if w != nil {
-			w.children(w.step("await", "", "", e.Pos), e.Body)
-		}
+		t.await(e, true)
 	case *ast.ForStmt:
 		t.WriteString("for")
 		if w != nil {
 			w.loop(e)
 		}
+	}
+}
+
+func (t *render) await(e *ast.AwaitExpr, results bool) {
+	t.WriteString("await")
+	if w := t.w; w != nil {
+		w.node.schedulingSensitive = w.node.schedulingSensitive || codegen.AwaitCanObserveScheduling(e, results)
+		w.children(w.step("await", "", "", e.Pos), e.Body)
 	}
 }
 

@@ -580,5 +580,10 @@ func TestAncestorBranchesPreserveDistinctUsesThroughCycles(t *testing.T) {
 		if len(entries) != 1 || entries[0].ID != "entry" || !slices.Equal(entries[0].Uses, []string{"read", "write"}) {
 			t.Fatalf("branch order %v changed uses: %+v", order, entries)
 		}
+		// Runtime reachability merges uses but must still break the cycle
+		// and exclude subscriptions that only depend on a declaration.
+		if got := g.entriesReaching([]string{"target", "right"}); !slices.Equal(got, []string{"entry"}) {
+			t.Fatalf("branch order %v changed reachable entries: %v", order, got)
+		}
 	}
 }

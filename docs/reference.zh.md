@@ -733,6 +733,63 @@ luxo context --behavior field:main/Account.teams --base-dir editors/vscode/examp
 
 `storage[].migrations` 按默认执行器的数字顺序追踪 `migrations/*.sql`。文件中第一个 `UP` 段参与推导列的变更历史，回退位置标记为 `down`。如果只能找到回滚语句，报告保留其位置，并标明正向迁移来源未知。模块子目录中的 SQL 单列在 `moduleReferences`。两处都包含文件名以点开头的 SQL，默认执行器只执行顶层文件。
 
+### 用影子模式核对选测计划
+
+`luxo changes tests` 从标准输入读取测试执行器的清单，输出 `plan.shadow` 为 `true` 的 JSON 计划。命令不会执行或跳过测试。两份快照都要有源码、v3 `luxo.lock` 和与编译器生成结果一致的 `luxo.schema.json`。快照参数与 `luxo changes` 相同。
+
+从仓库根目录用 Go 消费端示例和 `jq` 对照同一份快照。示例直接读取报告中的修订摘要，省略测试证据，因此 `get-user` 的建议为 `run`。
+
+```sh
+cd tests/go-consumer
+luxo gen && luxo gen --check
+luxo changes --base-dir . |
+  jq 'def inventory($revision):
+        {revision: $revision, cases: {"get-user": {entries: ["api:user/getUser"]}}};
+      .sources.application |
+      {format: 1, baseline: inventory(.baseline.digest), target: inventory(.target.digest)}' |
+  luxo changes tests --base-dir .
+```
+
+执行全量对照时，由可信的测试执行器提供 `format: 1` 以及 `baseline`、`target` 两份清单。每份都有 `luxo changes` 给出的 `revision` 摘要和以稳定测试 ID 为键的 `cases`。执行器为每个用例提供实际入口 ID 列表 `entries`，并在 `inputs` 中提供 `test`、`fixtures`、`dependencies`、`generator`、`migrations`、`configuration`、`toolchain`、`environment` 八项摘要。每项使用 `sha256:` 加 64 位小写十六进制字符，有意留空的输入也要计算摘要。
+
+两侧可通过 `contractSources` 提供各自 `luxo.contracts.json` 中已绑定的契约 ID 和对应正文摘要。Luxo 校验 ID，不读取链接指向的文档。摘要缺失、无效或变化时，建议重跑关联用例。
+
+执行器在运行基线或目标测试前，要在对应快照目录运行 `luxo gen --check`，确认生成产物与源码一致。每轮测试**开始前**固定清单并取得各用例的 `inputKey`，随结果一起保存。执行期间目标版的输入发生变化时，用更新后的清单和键重新全量测试。
+
+基线整轮结束后，将每个基线测试的回执按测试 ID 填入 `baseline.results`，将整轮结果填入 `baseline.suite`。准备、测试和收尾均通过时，填入 `"suite": {"runId": "baseline-a", "status": "passed"}`，每条回执使用同一个运行 ID。每条回执包含 `revision`、`testId`、`runId`、`key` 和布尔值 `passed`。`key` 取该用例决策中的 `inputKey`。先在两侧使用同一份基线清单比较基线本身，即可取得基线的 `key`。整轮凭据缺失或无效时，计划要求重跑并给出 `baseline-suite-*` 理由。基线完整通过且用例的输入和入口行为均未改变时，才可能得到 `reuse-candidate`。用例绑定的入口涉及未知行为、时钟、随机数或依赖调度与消息传递的操作时，计划建议 `run`。`async-entry` 会指出启动独立 `async`、运行可能失败或产生副作用的并行 `await` 任务、在多个通道间选择接收、发布事件或订阅事件的入口。多个通道同时就绪时，同样的输入可能走不同分支。内存队列满或消息代理不可用时，发布会失败。订阅者的队列满时，流可能收不到事件。原生流仍会报告 `opaque-entry`。
+
+独立运行目标版全量测试，包括标为 `reuse-candidate` 的用例。所有目标分片和每条回执共用一个基线中未出现的新 `runId`。将回执填入 `target.results`。等所有进程退出后，再填入整轮结果，例如 `"suite": {"runId": "target-c", "status": "passed"}`，与 `results` 同级。
+
+只有整轮成功才能填 `passed`。全部执行完且有用例失败时填 `failed`。构建、准备、收尾或分片执行不完整时填 `incomplete`。缺少整轮结果、轮次不匹配或结果相互矛盾时，`comparison.suiteIssue` 会说明原因，并阻止复用。
+
+`plan.fullReasons` 说明为什么要全部重跑。例如新增顶层函数，可能让原有调用改为指向新函数。`plan.uncovered` 列出清单中未绑定测试的受影响入口。只登记公共 API 时，经原生适配器转发的内部服务可能被列在这里，即使它实际收到了请求。
+
+**判断测试是否通过要看 `comparison.passed`。** 命令成功只说明生成了报告。一次完整的全测可以同时得到 `complete: true`、`passed: false` 和 `blockReuse: false`，表示计划已选中失败用例，版本仍未通过。`failed` 列出实际失败，`missed` 列出其中曾建议复用的用例。
+
+`mixedRuns: true` 表示目标回执来自不同轮次，`invalid` 列出缺失或不匹配的回执。对照不完整、有覆盖缺口或仍需复核时，`blockReuse: true` 会阻止复用。即使对照通过，仍须执行目标版全测。
+
+从仓库根目录运行[完整示例](../tests/shadow-test-plan/verify.sh)。需要 Go、Bash、jq 和 SHA-256 命令行工具。独立检出的仓库还没有 Go 工作区时，先执行一次 `sh scripts/setup-modules.sh .`。
+
+示例在临时目录生成服务，向两个处理器发请求并核对两轮 Go 测试。追加 `fail` 可观察一条断言失败，`skip` 会跳过一条测试，`suite` 会让两个用例都通过再让测试进程退出失败。`fail-suite` 同时触发断言失败和收尾失败，报告保留失败用例并阻止复用。`suite-early-exit` 中两个用例通过，进程在记录收尾完成前以状态 0 退出，对照报告整轮执行不完整。这五种情况脚本都返回 1。
+
+追加 `peer-only` 时，测试进程先运行有同名用例的嵌套 Go 包，随后在应用测试开始前退出。嵌套输出不会生成应用回执，对照判为不完整，脚本返回 1。`peer-and-main` 会运行两边的用例，只有应用用例生成回执。参考 runner 会在测试二进制启动前启用 Go 的 JSON 输出分帧，使嵌套测试的详细输出只作为诊断文本处理。
+
+```sh
+mkdir -p .tmp
+go build -o .tmp/luxo ./cmd/luxo
+bash tests/shadow-test-plan/verify.sh .tmp/luxo
+```
+
+在最后一条命令后面加 `test-change`，只改问候用例的输入和预期。两个用例共用 `checks/` 目录的摘要，因此都要重跑。若执行器能准确追踪每个用例依赖的文件，可按用例缩小范围。追加 `helper-change` 会改动应用模块中测试导入的 Go 辅助包。示例共用依赖摘要，因此两项都重跑。问候断言失败，全量对照报告无漏选，脚本退出码为 1。
+
+示例为 `go list -deps -test` 选出的 Go 构建文件和嵌入数据计算摘要，包含应用内导入与本地替换模块。行为计划追踪这个示例中已核实的 Luxo 生成物。若执行器无法核对其他输入，例如运行时读取的文件或包目录外的 C 头文件，运行全套测试并省略对应摘要。运行 `bash tests/shadow-test-plan/verify_dependencies.sh` 可核对 Go 输入选择，无需编译服务。
+
+示例为内置工程固定 `GOFLAGS=-mod=readonly`，避免本机过滤选项静默跳过子测试。运行 `GOFLAGS=-skip=TestGreeting/request bash tests/shadow-test-plan/verify.sh .tmp/luxo fail`，应以非零状态退出，并在 `comparison.failed` 中列出 `TestGreeting`。
+
+示例按 Go 包导入路径和顶层测试名登记用例，将各级子测试计入父项结果。子测试跳过或未结束时，父项不会得到通过回执。顶层结果缺失或同名顶层测试重复执行时，整轮结果为不完整。只有已观察到的顶层失败会得到失败回执。
+
+运行 `bash tests/shadow-test-plan/verify_receipts.sh` 可核对子测试、结果缺失、缓存和收尾失败，无需编译服务。即使启用了覆盖率，重放 Go 缓存的包也不会获得新回执。
+
 ### 字段加密
 
 **Beta.2 等使用旧生成器的项目即使声明了 `@encrypt`，自动 CRUD 也可能把明文写入数据库。** 请使用修复后的编译器和同版核心、PostgreSQL 模块重新生成服务。切换前先核对存量数据。
