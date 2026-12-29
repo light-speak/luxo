@@ -1000,17 +1000,15 @@ func (rt *Router) buildWireError(ctx context.Context, acceptLanguage string, err
 		message = rt.translator.Translate(locale, appErr.Message, appErr.Data)
 	}
 
-	werr := wireError{
-		Code:    appErr.Code,
-		Name:    appErr.Name,
-		Message: message,
-		TraceID: TraceID(ctx),
-		Data:    data,
-	}
+	result.Code = appErr.Code
+	result.Name = appErr.Name
+	result.Message = message
+	result.TraceID = TraceID(ctx)
+	result.Data = data
 	if rt.devMode && appErr.Cause != nil {
-		werr.Cause = appErr.Cause.Error()
+		result.Cause = appErr.Cause.Error()
 	}
-	return werr
+	return
 }
 
 // Error data and translation callbacks run after the business handler returns.
