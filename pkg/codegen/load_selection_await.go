@@ -122,7 +122,7 @@ func (a *loadDemandAnalysis) awaitBatch(body *ast.Block, results []loadAwaitResu
 	return append(results, part...), returned
 }
 
-// Keep source order when the emitter makes the final writer wait for all
+// Keep source order when the emitter makes the writer wait for all
 // earlier reads. Otherwise start with the sole writer so a handoff can reach
 // an earlier task without feeding the writer its own final state.
 func (a *loadDemandAnalysis) awaitOrder(body *ast.Block) (writerIndex int, replay bool) {
@@ -150,7 +150,7 @@ func (a *loadDemandAnalysis) awaitOrder(body *ast.Block) (writerIndex int, repla
 			writerIndex = i
 		}
 	}
-	if writers == 1 && writerIndex == len(body.Stmts)-1 && a.awaitReadersPrecedeWriter(body.Stmts) {
+	if writers == 1 && writerIndex > 0 && a.awaitReadersPrecedeWriter(body.Stmts[:writerIndex+1]) {
 		return -1, false
 	}
 	if expressions && writers < 2 {

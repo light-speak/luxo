@@ -8,6 +8,7 @@ import (
 
 	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/token"
 )
 
 // A projection belongs to one load expression, not a source variable name.
@@ -430,18 +431,23 @@ func projectionEndsBlock(statement ast.Stmt) bool {
 	if isHandlerTerminating(statement) {
 		return true
 	}
-	var value ast.Expr
-	switch stmt := statement.(type) {
-	case *ast.ExprStmt:
-		value = stmt.Expr
-	case *ast.ValStmt:
-		value = stmt.Value
+	if branch, ok := statement.(*ast.IfStmt); ok {
+		condition, literal := branch.Condition.(*ast.Literal)
+		return literal && condition.Kind == token.True && projectionBlockStops(branch.Then)
 	}
-	if await, ok := value.(*ast.AwaitExpr); ok && await.Body != nil {
-		for _, inner := range await.Body.Stmts {
-			if isHandlerTerminating(inner) {
-				return true
-			}
+	if await, ok := awaitProjectionTaskValue(statement).(*ast.AwaitExpr); ok {
+		return projectionBlockStops(await.Body)
+	}
+	return false
+}
+
+func projectionBlockStops(body *ast.Block) bool {
+	if body == nil {
+		return false
+	}
+	for _, statement := range body.Stmts {
+		if projectionEndsBlock(statement) {
+			return true
 		}
 	}
 	return false

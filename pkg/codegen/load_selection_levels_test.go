@@ -66,6 +66,10 @@ func TestProjectionAwaitPhaseOrdering(t *testing.T) {
 		{"diagnostic", "phaseDiagnostic(holder) phaseWrite(holder, 2)", 1, false},
 		{"detached", "phaseAsync(holder) phaseWrite(holder, 2)", 1, false},
 		{"literal_reader", "1 phaseWrite(holder, 2)", 1, false},
+		{"leading_literal", "val _ = 1 phaseRead(holder) phaseWrite(holder, 2)", -1, false},
+		{"trailing_literal", "phaseRead(holder) phaseWrite(holder, 2) val _ = 1", -1, false},
+		{"trailing_reader", "phaseRead(holder) phaseWrite(holder, 2) val _ = phaseReadOther(holder)", -1, false},
+		{"preceding_handoff", "val _ = 1 phaseReceive(holder, gate) phaseSend(holder, gate)", -1, true},
 		{"argument_access", "phaseRead(holder) phaseWrite(holder, holder.id)", 1, false},
 		{"no_model", "phaseNoModel(1) phaseWrite(holder, 2)", 1, false},
 		{"reader_without_model_access", "phaseReadConstant(holder) phaseWrite(holder, 2)", 1, false},
@@ -98,6 +102,10 @@ fn phaseProbe(holder: Holder, other: Holder, gate: Channel<Int>): Int {
 			analysis := loadDemandAnalysis{
 				models: models, functions: functions, awaitTypes: generationTypes{models: models}, objectStorage: true, storageWrites: true,
 				writebacks: &loadWritebacks{effects: queryWritebackFunctions(functions, models)},
+				scopes: []map[string][]loadOrigin{{
+					"holder": {loadObjectOrigin(newLoadObject(nil))},
+					"other":  {loadObjectOrigin(newLoadObject(nil))},
+				}},
 			}
 			first, replay := analysis.awaitOrder(body)
 			if first != test.first || replay != test.replay {
@@ -199,5 +207,44 @@ func TestProjectionAwaitCaptureSharedInitialSlots(t *testing.T) {
 	slot := second.initial.fields["article"]
 	if len(slot) != 1 || slot[0].demand != original {
 		t.Fatalf("snapshot lost the original query origin: %v", slot)
+	}
+}
+
+func TestProjectionAwaitBindingIdentity(t *testing.T) {
+	parameter, alias := &ast.Ident{Name: "holder"}, &ast.Ident{Name: "other"}
+	parameter.SetTypeTag("Holder")
+	alias.SetTypeTag("Holder")
+	frame := &writebackInvocation{fn: &ast.FnDecl{Params: []*ast.ParamDecl{{Name: parameter.Name}}}}
+	slot := loadObjectOrigin(newLoadObject(nil))
+	outer := map[string][]loadOrigin{parameter.Name: {slot}}
+	inner := map[string][]loadOrigin{alias.Name: {slot}}
+	analysis := loadDemandAnalysis{
+		writebacks: &loadWritebacks{calls: &writebackCalls{current: frame}},
+		scopes:     []map[string][]loadOrigin{outer, inner},
+	}
+	if !analysis.sameAwaitModelBinding(alias, parameter) || !analysis.sameAwaitModelBinding(parameter, alias) {
+		t.Fatal("expected a pointer alias of the parameter to preserve ordering in both directions")
+	}
+	inner[parameter.Name] = []loadOrigin{slot}
+	if analysis.sameAwaitModelBinding(alias, parameter) {
+		t.Fatal("a shadowing local cannot prove pointer identity")
+	}
+	delete(inner, parameter.Name)
+	alias.SetTypeTag("Other")
+	if analysis.sameAwaitModelBinding(parameter, alias) {
+		t.Fatal("different model types cannot identify the same parameter")
+	}
+	alias.SetTypeTag("Holder")
+	for _, origins := range [][]loadOrigin{nil, {slot, slot}, {{demand: &loadDemand{model: "Holder"}}}} {
+		inner[alias.Name] = origins
+		if analysis.sameAwaitModelBinding(alias, parameter) || analysis.sameAwaitModelBinding(parameter, alias) {
+			t.Fatalf("binding with no single object accepted as a pointer alias: %v", origins)
+		}
+	}
+}
+
+func TestProjectionEndsOnlyWithABlock(t *testing.T) {
+	if projectionEndsBlock(&ast.ExprStmt{Expr: &ast.AwaitExpr{}}) {
+		t.Fatal("an await without a block cannot prove an exit")
 	}
 }

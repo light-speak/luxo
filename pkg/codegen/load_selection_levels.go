@@ -155,20 +155,23 @@ func (a *loadDemandAnalysis) awaitTasks(body *ast.Block, results []loadAwaitResu
 	return results, returned
 }
 
-// A direct call with one model argument maps that model's accesses to
-// the same binding or an unknown pointer. Neither can take the emitter's
-// distinct-pointer branch. A whole reader therefore completes before the
-// final writer starts if both access this region and the writer mutates it.
+// A reader and writer sharing a model binding or its pointer map that
+// model's accesses to equal or unknown pointers. Neither can bypass the
+// emitter's prerequisite through the distinct-pointer branch.
 func (a *loadDemandAnalysis) awaitReadersPrecedeWriter(statements []ast.Stmt) bool {
-	writer, local := a.awaitModelCall(statements[len(statements)-1])
+	writer, local := a.awaitModelCall(awaitProjectionTaskValue(statements[len(statements)-1]))
 	if writer == nil {
 		return false
 	}
 	var effects *awaitFunctionEffects
 	model := local.GetTypeTag()
 	for _, statement := range statements[:len(statements)-1] {
-		reader, binding := a.awaitModelCall(statement)
-		if reader == nil || binding.Name != local.Name {
+		value := awaitProjectionTaskValue(statement)
+		if _, literal := value.(*ast.Literal); literal {
+			continue
+		}
+		reader, binding := a.awaitModelCall(value)
+		if reader == nil || !a.sameAwaitModelBinding(binding, local) {
 			return false
 		}
 		if effects == nil {
@@ -184,17 +187,58 @@ func (a *loadDemandAnalysis) awaitReadersPrecedeWriter(statements []ast.Stmt) bo
 			return false
 		}
 	}
-	return effects.summary(writer).regions[model].write
+	return effects != nil && effects.summary(writer).regions[model].write
 }
 
-func (a *loadDemandAnalysis) awaitModelCall(statement ast.Stmt) (*ast.FnDecl, *ast.Ident) {
-	var value ast.Expr
+func (a *loadDemandAnalysis) sameAwaitModelBinding(left, right *ast.Ident) bool {
+	if left.GetTypeTag() != right.GetTypeTag() {
+		return false
+	}
+	if left.Name == right.Name {
+		return true
+	}
+	// An analysis object can also represent two local model values whose
+	// slots were copied. Model parameters are passed by pointer.
+	if !a.awaitModelParameter(left.Name) && !a.awaitModelParameter(right.Name) {
+		return false
+	}
+	first, _ := a.lookup(left.Name)
+	if len(first) != 1 || first[0].demand.object == nil {
+		return false
+	}
+	second, _ := a.lookup(right.Name)
+	return len(second) == 1 && first[0].demand.object == second[0].demand.object
+}
+
+func (a *loadDemandAnalysis) awaitModelParameter(name string) bool {
+	calls := a.writebacks.calls
+	if calls == nil || calls.current == nil || calls.current.fn == nil {
+		return false
+	}
+	for index := len(a.scopes) - 1; index > 0; index-- {
+		if _, shadowed := a.scopes[index][name]; shadowed {
+			return false
+		}
+	}
+	for _, parameter := range calls.current.fn.Params {
+		if parameter.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func awaitProjectionTaskValue(statement ast.Stmt) ast.Expr {
 	switch stmt := statement.(type) {
 	case *ast.ExprStmt:
-		value = stmt.Expr
+		return stmt.Expr
 	case *ast.ValStmt:
-		value = stmt.Value
+		return stmt.Value
 	}
+	return nil
+}
+
+func (a *loadDemandAnalysis) awaitModelCall(value ast.Expr) (*ast.FnDecl, *ast.Ident) {
 	call, ok := value.(*ast.CallExpr)
 	if !ok {
 		return nil, nil
