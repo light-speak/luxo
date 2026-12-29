@@ -1110,6 +1110,7 @@ func BenchmarkGenerateChannelProjection(b *testing.B) {
 		{"forwarding", channelForwarding},
 		{"async", channelAsyncAnonymous},
 		{"combined", channelProjectionQueries},
+		{"records", channelRecordSend},
 	} {
 		b.Run(sample.name, func(b *testing.B) {
 			input := analyzePermissionFixture(b, channelProjectionModels+sample.source)

@@ -38,7 +38,7 @@ func (a *loadDemandAnalysis) expressionValue(expr ast.Expr) []loadOrigin {
 			return origins
 		}
 		if structuredReceive(value) {
-			return channelPayloads(origins)
+			return a.receiveChannel(origins)
 		}
 		a.consume(origins)
 	case *ast.ElvisExpr:
@@ -52,7 +52,8 @@ func (a *loadDemandAnalysis) expressionValue(expr ast.Expr) []loadOrigin {
 	case *ast.ListExpr:
 		var origins []loadOrigin
 		for _, item := range value.Items {
-			origins = append(origins, a.expression(item)...)
+			// Each element is stored before evaluation of the next one.
+			origins = append(origins, a.storedElement(item)...)
 		}
 		return origins
 	case *ast.ObjectExpr:
@@ -73,7 +74,7 @@ func (a *loadDemandAnalysis) expressionValue(expr ast.Expr) []loadOrigin {
 	case *ast.AwaitExpr:
 		return a.awaitValue(value)
 	case *ast.YieldExpr:
-		origins := a.expression(value.Value)
+		origins := a.storedElement(value.Value)
 		a.loopYields = append(a.loopYields, origins...)
 		return origins
 	case *ast.ForStmt:
@@ -395,17 +396,18 @@ func (a *loadDemandAnalysis) selectedQueryCall(call *ast.CallExpr) ([]loadOrigin
 		if !ok {
 			return nil, false
 		}
-		origins := a.expression(member.Object)
-		bindings := lambdaOriginBindings(callback, origins)
+		// Filter and sort retain the loop item after its callback has run.
+		items := a.listElements(a.expression(member.Object), member.Object)
+		bindings := lambdaOriginBindings(callback, items)
 		result := a.repeatedBlock(bindings, func(scope map[string][]loadOrigin) []loadOrigin {
 			return a.conditionalBlock(callback.Body, scope, true, false)
 		})
 		switch member.Field {
 		case "map":
-			return result, true
+			return a.listElements(result, call), true
 		case "filter", "sortBy":
 			a.consume(result)
-			return origins, true
+			return items, true
 		default:
 			a.consume(result)
 			return nil, true

@@ -54,6 +54,10 @@ func (a *loadDemandAnalysis) allocatedChannel(declaration *ast.ValStmt) []loadOr
 	if object == nil {
 		object = newLoadObject(nil)
 		object.origin.usage |= loadChannelReference
+		element := elements[0]
+		if !element.Nullable && !element.IsList && a.valueRecord(element.Name) {
+			object.origin.usage |= loadChannelRecord
+		}
 		a.channels.slots[site] = object
 	}
 	return []loadOrigin{loadObjectOrigin(object)}
@@ -65,6 +69,9 @@ func (a *loadDemandAnalysis) sendChannel(send *ast.BinaryExpr) {
 	if len(value) == 0 {
 		return
 	}
+	// A send copies the top-level slots of a value record. Model pointers,
+	// nullable records, slices and nested channels retain their identity.
+	value = a.bindObject(value, send.Right, nil)
 	if a.writebacks != nil {
 		markStoredOrigins(value, true)
 	}
@@ -91,6 +98,20 @@ func (a *loadDemandAnalysis) sendChannel(send *ast.BinaryExpr) {
 	if opaque {
 		a.consume(value)
 	}
+}
+
+// A receiver may replace its own fields without changing the set of
+// values available to other receives, including select and range bindings.
+func (a *loadDemandAnalysis) receiveChannel(channels []loadOrigin) []loadOrigin {
+	payloads := channelPayloads(channels)
+	if len(payloads) != 0 {
+		for _, channel := range channels {
+			if channel.demand.usedAs(loadChannelRecord) {
+				return a.copyLoadObjectSlots(payloads, true)
+			}
+		}
+	}
+	return payloads
 }
 
 func channelPayloads(channels []loadOrigin) []loadOrigin {

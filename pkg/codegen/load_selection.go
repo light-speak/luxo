@@ -92,6 +92,7 @@ const (
 	loadStored loadUsage = 1 << iota
 	loadChannelPayload
 	loadChannelReference
+	loadChannelRecord
 	loadChannelEscapes
 	loadRelationWalk
 )
@@ -714,13 +715,13 @@ func (a *loadDemandAnalysis) repeatedCollection(loop *ast.ForStmt, visit func(ma
 	origins := a.expression(loop.Collection)
 	if loop.Collection != nil && loop.Collection.GetTypeTag() == "Channel" {
 		return a.repeatedBlock(nil, func(_ map[string][]loadOrigin) []loadOrigin {
-			return visit(map[string][]loadOrigin{loop.VarName: channelPayloads(origins)})
+			return visit(map[string][]loadOrigin{loop.VarName: a.receiveChannel(origins)})
 		})
 	}
 	// Every batch loader already fetches its correlation keys. Presence/iteration
 	// alone must not guess an external model's primary-key name.
 	a.presence(origins)
-	return a.repeatedBlock(map[string][]loadOrigin{loop.VarName: origins}, visit)
+	return a.repeatedBlock(map[string][]loadOrigin{loop.VarName: a.listElements(origins, loop.Collection)}, visit)
 }
 
 func (a *loadDemandAnalysis) loopValueBody(loop *ast.ForStmt, bindings map[string][]loadOrigin) []loadOrigin {
@@ -738,7 +739,7 @@ func (a *loadDemandAnalysis) loopValueBody(loop *ast.ForStmt, bindings map[strin
 		if collect && index == len(loop.Body.Stmts)-1 {
 			switch value := statement.(type) {
 			case *ast.ExprStmt:
-				return a.expression(value.Expr)
+				return a.storedElement(value.Expr)
 			case *ast.ReturnStmt:
 				if value.Value != nil {
 					return a.expression(value.Value)
