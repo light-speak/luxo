@@ -161,6 +161,7 @@ func BenchmarkBatchSelection(b *testing.B) {
 		left, right []*selection.Field
 	}{
 		{"OrdinaryEqual", plain("name"), plain("name")},
+		{"WideSiblings", wideSiblings(), wideSiblings()},
 		{"OrdinaryDifferent", plain("name"), plain("title")},
 		{"SharedEqual", sharedBatchSelection(5, "id"), sharedBatchSelection(5, "id")},
 		{"SharedDifferent", sharedBatchSelection(5, "id"), sharedBatchSelection(5, "title")},

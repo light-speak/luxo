@@ -66,6 +66,8 @@ func New[K comparable, V any](fn BatchFn[K, V], cfg Config) *Loader[K, V] {
 }
 
 // Load adds a key + fields to the current batch and waits for the result.
+// Pass an immutable selection tree. A batch can borrow its slices and fields
+// until its callback completes, even if cancellation makes Load return early.
 // Batched loads stop waiting on caller cancellation. MaxBatch=1 executes inline;
 // its callback must honor the supplied context before the call can return.
 func (l *Loader[K, V]) Load(ctx context.Context, key K, fields []*selection.Field) (V, error) {
@@ -298,8 +300,9 @@ func sameSelection(left, right []*selection.Field) bool {
 	if len(left) == 0 || &left[0] == &right[0] {
 		return true
 	}
-	const shallowBudget = 16
-	remaining := shallowBudget
+	// Bound work per sibling. Independent shallow selections stay linear
+	// in the root width and do not need a graph comparison table.
+	const shallowWidth = 16
 	for i, field := range left {
 		other := right[i]
 		match, nested := compareSelectionField(field, other)
@@ -309,8 +312,7 @@ func sameSelection(left, right []*selection.Field) bool {
 		if !nested {
 			continue
 		}
-		remaining -= len(field.Children)
-		if remaining < 0 {
+		if len(field.Children) > shallowWidth {
 			return sameSelectionGraph(left, right)
 		}
 		for j, child := range field.Children {

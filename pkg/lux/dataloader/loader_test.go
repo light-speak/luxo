@@ -300,6 +300,32 @@ func TestSameSelectionShallowAllocation(t *testing.T) {
 	}
 }
 
+func TestSameSelectionWideSiblings(t *testing.T) {
+	left, right := wideSiblings(), wideSiblings()
+	if allocs := testing.AllocsPerRun(100, func() {
+		if !sameSelection(left, right) {
+			t.Fatal("equal sibling selections did not match")
+		}
+	}); allocs != 0 {
+		t.Fatalf("comparing independent shallow siblings made %v allocations", allocs)
+	}
+	right[len(right)-1].Children[1].Name = "other"
+	if sameSelection(left, right) {
+		t.Fatal("last sibling mismatch was missed")
+	}
+}
+
+func wideSiblings() []*selection.Field {
+	fields := make([]*selection.Field, 24)
+	for i := range fields {
+		fields[i] = &selection.Field{
+			Name:     fmt.Sprintf("owner%d", i),
+			Children: []*selection.Field{{Name: "id"}, {Name: "name"}},
+		}
+	}
+	return fields
+}
+
 func sharedBatchSelection(depth int, leaf string) []*selection.Field {
 	fields := []*selection.Field{{Name: leaf}}
 	for range depth {
