@@ -11,15 +11,7 @@ import (
 )
 
 func TestDebugQueriesRealDB(t *testing.T) {
-	_, shared, ok := strings.Cut(paginatedLoopAssertions, "type pageSQLLog struct")
-	if !ok {
-		t.Fatal("missing shared SQL observer")
-	}
-	shared, _, ok = strings.Cut(shared, "type pageCase struct")
-	if !ok {
-		t.Fatal("missing SQL observer boundary")
-	}
-	runGeneratedFixture(t, debugQuerySource, debugQueryImports+"type pageSQLLog struct"+shared+debugCaptureSource()+debugQueryAssertions, StableIDs{ModelFields: map[string]map[string]int{
+	runGeneratedFixture(t, debugQuerySource, debugQueryImports+pageSQLObserver+debugCaptureSource()+debugQueryAssertions, StableIDs{ModelFields: map[string]map[string]int{
 		"Node": {"id": 1, "name": 2, "parentId": 3, "parent": 4, "price": 5, "active": 6, "token": 7},
 	}})
 }

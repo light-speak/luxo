@@ -210,6 +210,47 @@ func TestSnapshotReadReturnsPermissionFailures(t *testing.T) {
 	}
 }
 
+func TestSnapshotDigestMatchesVersionOne(t *testing.T) {
+	paths := []string{"go.mod", "origin/a.luxo", "origin/b.luxo", "origin/目录:" + strings.Repeat("x", 360) + ".luxo"}
+	files := make(map[string][sha256.Size]byte)
+	want := sha256.New()
+	fmt.Fprintln(want, "luxo-app-preview/v1")
+	for _, path := range paths {
+		files[path] = sha256.Sum256([]byte(path))
+		fmt.Fprintf(want, "%d:%s:%x\n", len(path), path, files[path])
+	}
+	if got, expected := snapshotDigest(files), fmt.Sprintf("sha256:%x", want.Sum(nil)); got != expected {
+		t.Fatalf("digest changed from %s to %s", expected, got)
+	}
+}
+
+func TestSnapshotReusesOnlyAValidatedContractPair(t *testing.T) {
+	input := Input{Directory: changesProject(t, oldFixture())}
+	base, err := readSnapshot(t.Context(), input, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const path = "origin/shop.luxo"
+	writeArtifact(t, input.Directory, path, "api listOrders(limit: Int = 20): Int { return limit + 1 }")
+	next, err := readSnapshotAgainst(t.Context(), input, collector{withSources: true}, &base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.lock != base.lock || next.schema != base.schema {
+		t.Fatal("unchanged validated contract pair decoded twice")
+	}
+	if next.revision.Digest == base.revision.Digest || next.sources[path] == base.sources[path] {
+		t.Fatal("source-only change was lost")
+	}
+	for _, changed := range []string{schemaPath, lockPath} {
+		other := Input{Directory: changesProject(t, oldFixture())}
+		writeArtifact(t, other.Directory, changed, "{}")
+		if _, err := readSnapshotAgainst(t.Context(), other, collector{withSources: true}, &base); err == nil {
+			t.Fatalf("ignored invalid %s", changed)
+		}
+	}
+}
+
 func TestCompareReusesOnlyMatchingArtifactBytes(t *testing.T) {
 	base := changesProject(t, oldFixture())
 	before, err := readSnapshot(t.Context(), Input{Directory: base}, true)
@@ -225,6 +266,7 @@ func TestCompareReusesOnlyMatchingArtifactBytes(t *testing.T) {
 		{"schema formatting", schemaPath, `{"models":{}`, `{ "models":{}`, "", true, false},
 		{"wrong lock", lockPath, `"listOrders":{"id":1`, `"listOrders":{"id":0`, "luxo.lock", false, false},
 		{"wrong schema", schemaPath, `"type":"Int"`, `"type":"String"`, "does not match the lock", false, false},
+		{"missing schema kind", schemaPath, `"type":"Int",`, "", "does not match the lock", false, false},
 		{"schema absent", schemaPath, "", "", "missing luxo.schema.json", false, false},
 	} {
 		t.Run(sample.name, func(t *testing.T) {
@@ -241,7 +283,7 @@ func TestCompareReusesOnlyMatchingArtifactBytes(t *testing.T) {
 				}
 			}
 			input := Input{Directory: target}
-			after, err := readSnapshotWithKnownContracts(t.Context(), input, collector{withSources: true}, &before)
+			after, err := readSnapshotAgainst(t.Context(), input, collector{withSources: true}, &before)
 			if sample.wantError != "" {
 				if err == nil || !strings.Contains(err.Error(), sample.wantError) {
 					t.Fatalf("invalid target returned %v, want %s", err, sample.wantError)

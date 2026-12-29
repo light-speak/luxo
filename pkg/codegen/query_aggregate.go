@@ -75,14 +75,31 @@ func AggregateSnapshotPaths(body *ast.Block, models map[string]*ast.ModelDecl) [
 	default:
 		return nil
 	}
+	implicit := len(values)
 	ast.Walk(body, ast.Visitor{Stmt: func(stmt ast.Stmt) {
 		if ret, ok := stmt.(*ast.ReturnStmt); ok {
 			values = append(values, unchangedReturnValue(body, ret))
 		}
 	}})
+	if len(values)-implicit != countStatementReturns(body) {
+		// A return in an expression can belong to a local callback, or
+		// leave the handler through await. Use the query planner's ownership.
+		values = values[:implicit]
+		analysis := loadDemandAnalysis{models: models, responseReturns: make(map[*ast.ReturnStmt]struct{})}
+		analysis.block(body, nil, true, true)
+		for ret := range analysis.responseReturns {
+			values = append(values, unchangedReturnValue(body, ret))
+		}
+	}
 	var paths []string
 	for _, value := range values {
+		// An opaque result cannot guarantee any snapshot path. Null and
+		// empty subtrees contribute their own wildcard in the collector.
+		start := len(paths)
 		paths = collectAggregateSnapshots(value, "", models, paths)
+		if len(paths) == start {
+			return nil
+		}
 	}
 	slices.Sort(paths)
 	return slices.DeleteFunc(slices.Compact(paths), func(path string) bool {
@@ -90,6 +107,22 @@ func AggregateSnapshotPaths(body *ast.Block, models map[string]*ast.ModelDecl) [
 			return !hasAggregateSnapshotAt(value, path, models)
 		})
 	})
+}
+
+// countStatementReturns counts returns reached without entering an expression.
+func countStatementReturns(body *ast.Block) int {
+	if body == nil {
+		return 0
+	}
+	count := 0
+	for _, statement := range body.Stmts {
+		if _, ok := statement.(*ast.ReturnStmt); ok {
+			count++
+		} else if nested := statementReturnBody(statement); nested != nil {
+			count += countStatementReturns(nested)
+		}
+	}
+	return count
 }
 
 func collectAggregateSnapshots(value ast.Expr, path string, models map[string]*ast.ModelDecl, paths []string) []string {

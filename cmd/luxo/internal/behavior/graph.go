@@ -38,6 +38,7 @@ type Node struct {
 	At                  Site   `json:"at"`
 	Origin              string `json:"origin,omitempty"`
 	Entry               bool   `json:"entry,omitempty"`
+	privateRelation     bool
 	schedulingSensitive bool
 	Steps               []Step `json:"steps,omitempty"`
 }
@@ -82,11 +83,13 @@ func (g *Graph) add(id string, pos token.Position) *Node {
 // An unchanged program needs no reverse edges. Concurrent readers share the
 // first traversal after construction and contract binding have finished.
 func (g *Graph) index() {
-	g.callers = make(map[string][]edge)
 	for id, n := range g.nodes {
 		unknown := false
 		for _, s := range n.Steps {
 			if s.Target != "" && g.nodes[s.Target] != nil {
+				if g.callers == nil {
+					g.callers = make(map[string][]edge)
+				}
 				g.callers[s.Target] = append(g.callers[s.Target], edge{id, s.Kind})
 			}
 			unknown = unknown || s.Kind == "unknown"
@@ -100,7 +103,7 @@ func (g *Graph) index() {
 // UnresolvedEntries lists the project entry IDs that can reach an unknown step.
 func (g *Graph) UnresolvedEntries() []string {
 	g.indexOnce.Do(g.index)
-	return g.entriesReaching(g.unknownNodes, "unknown")
+	return g.entriesReaching(g.unknownNodes)
 }
 
 // Declaration locates an exact node ID without rebuilding its call graph.
@@ -114,8 +117,8 @@ func (g *Graph) Declaration(id string) Site {
 
 // RuntimeEntries reports inputs a source snapshot cannot fix. Generating
 // a timestamp or UUID uses runtime state. Stored values are stable on read.
-// Detached work and parallel await tasks can change observable effects
-// through scheduling alone.
+// Detached work, parallel await tasks, competing channel receives, and
+// event delivery can depend on scheduling or backend state.
 func (g *Graph) RuntimeEntries() (clock, random, async []string) {
 	var clockRoots, randomRoots, asyncRoots []string
 	for id, node := range g.nodes {
@@ -144,13 +147,16 @@ func (g *Graph) RuntimeEntries() (clock, random, async []string) {
 			asyncRoots = append(asyncRoots, id)
 		}
 	}
-	return g.entriesReaching(clockRoots, "clock"), g.entriesReaching(randomRoots, "random"), g.entriesReaching(asyncRoots, "async")
+	return g.entriesReaching(clockRoots), g.entriesReaching(randomRoots), g.entriesReaching(asyncRoots)
 }
 
 func runtimeStepKind(step Step) string {
 	switch step.Kind {
 	case "clock", "random", "async":
 		return step.Kind
+	case "emit", "subscribe":
+		// Event delivery depends on the current queues, broker, and subscribers.
+		return "async"
 	case "visibility-claim":
 		return "clock"
 	case "create":
@@ -172,14 +178,32 @@ func runtimeStepKind(step Step) string {
 	return ""
 }
 
-func (g *Graph) entriesReaching(roots []string, kind string) []string {
+// Runtime and unknown roots need only a set of reachable entries. A usage
+// path would allocate a separate list for each caller without changing it.
+func (g *Graph) entriesReaching(roots []string) []string {
 	if len(roots) == 0 {
 		return nil
 	}
+	g.indexOnce.Do(g.index)
+	seen := make(map[string]bool, len(roots))
+	for _, id := range roots {
+		seen[id] = true
+	}
+	var local [8]string
+	pending := append(local[:0], roots...)
 	var entries []string
-	for id := range g.ancestors(roots, kind) {
+	for len(pending) != 0 {
+		last := len(pending) - 1
+		id := pending[last]
+		pending = pending[:last]
 		if g.nodes[id].Entry {
 			entries = append(entries, id)
+		}
+		for _, edge := range g.callers[id] {
+			if !referencesDeclaration(edge.kind) && !seen[edge.from] {
+				seen[edge.from] = true
+				pending = append(pending, edge.from)
+			}
 		}
 	}
 	slices.Sort(entries)
@@ -229,16 +253,23 @@ func (g *Graph) upstream(id string) map[string][]string {
 }
 
 func (g *Graph) ancestors(ids []string, kind string) map[string][]string {
-	g.indexOnce.Do(g.index)
 	reached := make(map[string][]string, len(ids))
+	g.addAncestors(reached, ids, kind)
+	return reached
+}
+
+func (g *Graph) addAncestors(reached map[string][]string, ids []string, kind string) {
+	g.indexOnce.Do(g.index)
 	pending := make([]edge, 0, len(ids))
 	for _, id := range ids {
 		reached[id] = []string{kind}
 		pending = append(pending, edge{id, kind})
 	}
 	for len(pending) > 0 {
-		current := pending[0]
-		pending = pending[1:]
+		// Reuse the slot for callers. Reports sort entries and uses after traversal.
+		last := len(pending) - 1
+		current := pending[last]
+		pending = pending[:last]
 		for _, parent := range g.callers[current.from] {
 			// Subscriptions and supplied aggregate values depend on the field
 			// or event declaration without executing its associated steps.
@@ -260,7 +291,6 @@ func (g *Graph) ancestors(ids []string, kind string) map[string][]string {
 			}
 		}
 	}
-	return reached
 }
 
 func (g *Graph) entryPoints(reached map[string][]string) []Entry {

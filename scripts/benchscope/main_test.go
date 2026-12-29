@@ -218,6 +218,12 @@ func TestListProductionInputsRejectsRemovedWorkingDirectory(t *testing.T) {
 	if output := moduleGoOutput(".", []string{"mod", "graph"}); output != nil {
 		t.Fatalf("missing absolute module directory returned graph: %v", output)
 	}
+	if inputs := zipProofInputs("."); inputs != nil {
+		t.Fatalf("missing absolute module directory returned checksum inputs: %v", inputs)
+	}
+	if matchesLocalWorkspace(".\x00", nil, "v1.0.0-beta.3") {
+		t.Fatal("missing absolute module directory matched the expected workspace")
+	}
 }
 
 func TestRunScopeWritesSortedAffectedPackages(t *testing.T) {

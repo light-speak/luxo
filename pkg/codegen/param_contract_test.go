@@ -646,6 +646,34 @@ func TestAwaitBinding(t *testing.T) {
 `, StableIDs{})
 }
 
+func TestWriteAPIRegistrationKindNames(t *testing.T) {
+	for _, name := range []string{"echo", "svc:echo"} {
+		g := mustNewGenerator(t, GeneratorConfig{IDs: StableIDs{
+			APIs:      map[string]int{name: 5},
+			APIParams: map[string]map[string]int{name: {"one": 1, "many": 2, "other": 3, "count": 4}},
+		}})
+		g.requestParams = requestParamDeclarations(map[string]map[string]string{name: {
+			"one": "Model", "many": "[Enum]?", "other": "Sealed", "count": "Int",
+		}})
+		var b strings.Builder
+		if strings.HasPrefix(name, "svc:") {
+			g.generateRegisterServiceFns(&b, []string{"echo"}, nil)
+		} else {
+			g.writeAPIRegistration(&b, name)
+		}
+		for _, want := range []string{
+			`Name: "one", Type: "Model", TypeName: "Model", FieldID: 1`,
+			`Name: "many", Type: "Model", TypeName: "Enum", FieldID: 2, IsList: true, Nullable: true`,
+			`Name: "other", Type: "Model", TypeName: "Sealed", FieldID: 3`,
+			`Name: "count", Type: "Int", FieldID: 4`,
+		} {
+			if !strings.Contains(b.String(), want) {
+				t.Errorf("%s missing %s:\n%s", name, want, b.String())
+			}
+		}
+	}
+}
+
 func TestGeneratedPaginationNamesRemainBusinessParameters(t *testing.T) {
 	runGeneratedFixture(t, `
 api echoPage(page: Int): Int { return page }

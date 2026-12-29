@@ -374,15 +374,15 @@ func durationStorageIDs() StableIDs {
 }
 
 func TestGeneratedDurationDatabaseBoundary(t *testing.T) {
-	imports := `"bytes";"encoding/json";"errors";"net";"net/http/httptest";"strconv";"github.com/light-speak/luxo/internal/testutil";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/codec";luxerrors "github.com/light-speak/luxo/pkg/lux/errors";"github.com/light-speak/luxo/pkg/lux/rpc";"github.com/light-speak/luxo/pkg/lux/schema";"github.com/light-speak/luxo/pkg/lux/selection";"github.com/jackc/pgx/v5";"github.com/jackc/pgx/v5/pgxpool";"github.com/testcontainers/testcontainers-go";"github.com/testcontainers/testcontainers-go/modules/postgres";`
+	preserveDedicatedPostgresFixture(t)
+	imports := `"bytes";"encoding/json";"errors";"net";"net/http/httptest";"strconv";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/codec";luxerrors "github.com/light-speak/luxo/pkg/lux/errors";"github.com/light-speak/luxo/pkg/lux/rpc";"github.com/light-speak/luxo/pkg/lux/schema";"github.com/light-speak/luxo/pkg/lux/selection";"github.com/jackc/pgx/v5";"github.com/jackc/pgx/v5/pgxpool";`
 	assertions := strings.Replace(durationStorageAssertions, "import(", "import("+imports, 1)
 	runGeneratedFixture(t, durationStorageModel+` api reading(key: Int): Reading? { return Reading.where(id == key).first() }`, assertions+durationDatabaseAssertions, durationStorageIDs())
 }
 
 const durationDatabaseAssertions = `
 func TestDurationDatabaseBoundary(t *testing.T){
- container,err:=postgres.Run(t.Context(),testutil.PostgresImage(),postgres.WithDatabase("luxo_test"),postgres.WithUsername("test"),postgres.WithPassword("test"),postgres.BasicWaitStrategies());testcontainers.CleanupContainer(t,container);if err!=nil{t.Fatal(err)}
- connection,err:=container.ConnectionString(t.Context(),"sslmode=disable");if err!=nil{t.Fatal(err)};db,err:=pg.NewDB(t.Context(),connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
+ connection:=fixturePostgresConnection(t);db,err:=pg.NewDB(t.Context(),connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
  if _,err:=pg.Exec(t.Context(),db,"CREATE TABLE readings(id bigint PRIMARY KEY,elapsed interval NOT NULL,optional_elapsed interval,laps interval[] NOT NULL,optional_laps interval[],at timestamptz NOT NULL,amount numeric NOT NULL)");err!=nil{t.Fatal(err)}
  good:=pg.DurationValue{Microseconds:1234,Valid:true};month:=pg.DurationValue{Months:1,Valid:true};overflow:=pg.DurationValue{Microseconds:math.MaxInt64,Valid:true};zero:=pg.DurationValue{Valid:true}
  for id:=int64(1);id<=9;id++{
@@ -1085,17 +1085,16 @@ func BenchmarkScanValidation(b *testing.B){
 `
 
 func TestGeneratedScannerDatabaseScalarBoundaries(t *testing.T) {
+	preserveDedicatedPostgresFixture(t)
 	runGeneratedFixture(t, `model Reading @noTime {
  id: Int @id
  amount: Float?
  amounts: [Float]?
  at: DateTime?
 }`, `package generated
-import("fmt";"math";"testing";"time";"github.com/light-speak/luxo/internal/testutil";"github.com/light-speak/luxo/pkg/lux/pg";"github.com/jackc/pgx/v5";"github.com/testcontainers/testcontainers-go";"github.com/testcontainers/testcontainers-go/modules/postgres")
+import("fmt";"math";"testing";"time";"github.com/light-speak/luxo/pkg/lux/pg";"github.com/jackc/pgx/v5")
 func TestDatabaseScalarBoundary(t *testing.T){
- container,err:=postgres.Run(t.Context(),testutil.PostgresImage(),postgres.WithDatabase("luxo_test"),postgres.WithUsername("test"),postgres.WithPassword("test"),postgres.BasicWaitStrategies())
- testcontainers.CleanupContainer(t,container);if err!=nil{t.Fatal(err)}
- connection,err:=container.ConnectionString(t.Context(),"sslmode=disable");if err!=nil{t.Fatal(err)}
+ connection:=fixturePostgresConnection(t)
  db,err:=pg.NewDB(t.Context(),connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
  if _,err:=pg.Exec(t.Context(),db,"CREATE TABLE readings(id bigint PRIMARY KEY,amount double precision,amounts double precision[],at timestamptz)");err!=nil{t.Fatal(err)}
  samples:=[]struct{name,amount,amounts,at string;valid bool}{

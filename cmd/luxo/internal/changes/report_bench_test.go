@@ -24,6 +24,7 @@ func BenchmarkChangesMatchAPI(b *testing.B) {
 		{"eventStream", "event Changed(value: Int)\napi browse(): Int @stream(Changed) { true }"},
 		{"nativeStream", "api browse(): Int @stream @native"},
 		{"stalePage", page + rows},
+		{"sorters", "model Product @noTime @crud(only: [list]) { id: Int @id price: Int @hidden @sortable rating: Int @sortable }"},
 	} {
 		b.Run(sample.name, func(b *testing.B) {
 			dir := compiledProject(b, sample.source)
@@ -31,14 +32,18 @@ func BenchmarkChangesMatchAPI(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
-			api, method := s.schema.APIs["browse"], s.lock.APIs["browse"]
+			name := "browse"
+			if sample.name == "sorters" {
+				name = "listProducts"
+			}
+			api, method := s.schema.APIs[name], s.lock.APIs[name]
 			valid := sample.name != "stalePage"
 			if !valid {
 				api.DefaultPageSize++
 			}
 			b.ReportAllocs()
 			for b.Loop() {
-				if matchesAPI(s.lock, "browse", method, api) != valid {
+				if matchesAPI(s.lock, name, method, api) != valid {
 					b.Fatal("unexpected public API validation result")
 				}
 			}
@@ -113,7 +118,7 @@ func BenchmarkChangesReadPublicTypes(b *testing.B) {
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		lf, doc, err := readContracts(&collector{artifacts: artifacts}, nil)
+		lf, doc, err := readContracts(artifacts)
 		if err != nil || len(doc.Types) != 32 || len(lf.Enums) != 1 {
 			b.Fatalf("unexpected public types snapshot: %v", err)
 		}

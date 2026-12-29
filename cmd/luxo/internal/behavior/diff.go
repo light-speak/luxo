@@ -19,8 +19,12 @@ type Change struct {
 func (g *Graph) Diff(next *Graph) []Change {
 	var changes []Change
 	compare := func(id string) {
-		previous := program(g.nodes[id])
-		old, current := previous, program(next.nodes[id])
+		beforeNode, afterNode := g.nodes[id], next.nodes[id]
+		// A visibility change alone does not change the join.
+		keepRelation := beforeNode != nil && beforeNode.privateRelation ||
+			afterNode != nil && afterNode.privateRelation
+		previous := program(beforeNode, keepRelation)
+		old, current := previous, program(afterNode, keepRelation)
 		for len(old) > 0 && len(current) > 0 && equivalent(old[0], current[0]) {
 			old, current = old[1:], current[1:]
 		}
@@ -29,6 +33,9 @@ func (g *Graph) Diff(next *Graph) []Change {
 			old, current = old[:len(old)-1], current[:len(current)-1]
 		}
 		if len(old)+len(current) == 0 {
+			return
+		}
+		if keepRelation && g.aggregateJoinOnly(id) && next.aggregateJoinOnly(id) {
 			return
 		}
 		change := Change{ID: id, Before: old, After: current, Prefix: prefix}
@@ -52,18 +59,32 @@ func (g *Graph) Diff(next *Graph) []Change {
 	return changes
 }
 
+// A computed aggregate already records its join keys in the executable
+// expression. Keep the separate relation change for direct and via readers.
+func (g *Graph) aggregateJoinOnly(id string) bool {
+	g.indexOnce.Do(g.index)
+	callers := g.callers[id]
+	for _, caller := range callers {
+		// A via declaration starts with a relation, an aggregate with a query.
+		if caller.kind != "relation" || g.nodes[caller.from].Steps[0].Kind == "relation" {
+			return false
+		}
+	}
+	return len(callers) > 0
+}
+
 func equivalent(a, b Step) bool {
 	return a.Kind == b.Kind && a.Target == b.Target && a.Value == b.Value && a.private == b.private && a.Within == b.Within
 }
 
-// The schema covers relation keys and response projections. Generated
-// handlers also perform storage operations that the wire format cannot show.
-func program(n *Node) []Step {
+// The public schema covers exported relation keys and response projections.
+// Keep private joins and generated storage operations in the behavior diff.
+func program(n *Node, keepRelation bool) []Step {
 	if n == nil || strings.HasPrefix(n.ID, "projection:") {
 		return nil
 	}
 	steps := n.Steps
-	if len(steps) > 0 && steps[0].Kind == "relation" {
+	if len(steps) > 0 && steps[0].Kind == "relation" && !keepRelation {
 		return nil
 	}
 	if len(steps) > 0 && steps[len(steps)-1].Kind == "projection" {

@@ -312,3 +312,63 @@ func TestChangesPlanUsesGitWithoutTouchingWorktree(t *testing.T) {
 		t.Fatal(string(data), err)
 	}
 }
+
+func TestHiddenRelationKeyChangeSeparatesImpactFromDeclarationFallback(t *testing.T) {
+	source := strings.Replace(hiddenOwnerSource, "api score(", "api enroll(", 1) + "\napi unrelated(): Int { return 7 }"
+	base, target := hiddenOwnerProjects(t, source)
+	a, b := testInventory(t, base), testInventory(t, target)
+	a["results"] = testResults(makePlan(t, base, base, a, a), "baseline", "")
+	b["results"] = testResults(makePlan(t, base, target, a, b), "full", "join")
+	b["suite"] = map[string]string{"runId": "full", "status": "failed"}
+
+	t.Run("behavior selects the affected case", func(t *testing.T) {
+		assertHiddenRelationBehaviorImpact(t, base, target, selectionJSON(t, a, b))
+	})
+
+	t.Run("declaration change still requires a full trial", func(t *testing.T) {
+		report := makePlan(t, base, target, a, b)
+		guard := testplan.Reason{Code: "declarations-changed", Subject: "origin/shop.luxo"}
+		if !slices.Equal(report.Plan.FullReasons, []testplan.Reason{guard}) ||
+			len(report.Plan.Decisions) != 2 || slices.ContainsFunc(report.Plan.Decisions, func(d testplan.Decision) bool {
+			return d.Action != "run"
+		}) {
+			t.Fatal(report.Plan)
+		}
+		comparison := report.Comparison
+		if comparison == nil || !comparison.Complete || comparison.Passed || !comparison.BlockReuse ||
+			comparison.WouldRun != 2 || comparison.WouldReuse != 0 ||
+			!slices.Equal(comparison.Failed, []string{"join"}) || len(comparison.Missed) != 0 {
+			t.Fatal(comparison)
+		}
+	})
+}
+
+func assertHiddenRelationBehaviorImpact(t *testing.T, base, target string, request []byte) {
+	t.Helper()
+	req, err := decodeTestRequest(bytes.NewReader(request))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := req.Baseline.checked(t.Context(), Input{Directory: base})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := req.Target.checked(t.Context(), Input{Directory: target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, delta := testplan.BuildWithChanges(before.inventory, after.inventory, before.results)
+	comparison := testplan.CompareFull(plan, after.inventory, after.results, req.Target.Suite)
+	if len(plan.FullReasons) != 0 || len(plan.Uncovered) != 0 || len(delta) != 1 ||
+		len(plan.Decisions) != 2 || !comparison.Complete || comparison.Passed ||
+		!slices.Equal(comparison.Failed, []string{"join"}) || len(comparison.Missed) != 0 {
+		t.Fatalf("lost relation impact: %+v, %+v", delta, comparison)
+	}
+	affected, unrelated := plan.Decisions[0], plan.Decisions[1]
+	reason := testplan.Reason{Code: "behavior-changed", Subject: "field:shop/Purchase.owner", Entry: "api:shop/enroll"}
+	if affected.ID != "join" || affected.Action != "run" || !slices.Equal(affected.Reasons, []testplan.Reason{reason}) ||
+		unrelated.ID != "other" || unrelated.Action != "reuse-candidate" ||
+		!slices.Equal(unrelated.Reasons, []testplan.Reason{{Code: "inputs-match"}}) {
+		t.Fatal(plan.Decisions)
+	}
+}

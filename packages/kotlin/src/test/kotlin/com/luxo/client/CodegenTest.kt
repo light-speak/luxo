@@ -81,11 +81,11 @@ class CodegenTest {
     }
 
     @Test
-    fun `scalar classification covers all supported kinds without accepting unknown names`() {
-        for (type in listOf("Int", "Float", "String", "Boolean", "DateTime", "Duration", "UUID", "Bytes", "Decimal", "JSON", "Enum")) {
+    fun `scalar classification accepts builtins and excludes the Enum wire kind`() {
+        for (type in listOf("Int", "Float", "String", "Boolean", "DateTime", "Duration", "UUID", "Bytes", "Decimal", "JSON")) {
             assertTrue(LuxoCodegen.isScalar(type), type)
         }
-        for (type in listOf("", "Missing", "Int64")) assertFalse(LuxoCodegen.isScalar(type), type)
+        for (type in listOf("", "Missing", "Int64", "Enum")) assertFalse(LuxoCodegen.isScalar(type), type)
     }
 
     @Test

@@ -14,13 +14,14 @@ import (
 
 func TestMain(m *testing.M) {
 	status := m.Run()
-	if os.Getenv("LUXO_SHADOW_SUITE_FAILURE") == "1" {
+	switch os.Getenv("LUXO_SHADOW_SUITE_FAILURE") {
+	case "1":
 		os.Exit(1)
+	case "early-exit":
+		os.Exit(0)
 	}
-	if status != 0 {
-		// A failed assertion and a later teardown failure can both exit 1.
-		fmt.Fprintln(os.Stderr, "luxo-shadow: teardown completed")
-	}
+	// Record the completion of fixture teardown even when all tests pass.
+	fmt.Fprintln(os.Stderr, "luxo-shadow: teardown completed")
 	os.Exit(status)
 }
 

@@ -15,6 +15,31 @@ import (
 	"github.com/light-speak/luxo/pkg/token"
 )
 
+func TestDecodeRequiresValidContract(t *testing.T) {
+	raw, err := New().Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := Decode(raw)
+	if err != nil || current == nil || current.Version != currentVersion || current.NextAPIID != 1 {
+		t.Fatalf("decoded %v / %v", current, err)
+	}
+	for _, tc := range []struct {
+		input   string
+		invalid bool
+	}{
+		{`{"version":3,"models":{},"apis":{},"next_api_id":0}`, true},
+		{`{"version":3,"models":{},"apis":{},"next_api_id":1,"events":null}`, false},
+		{`{"version":3,"version":3}`, false},
+		{`{"version":2}`, false},
+	} {
+		lf, err := Decode([]byte(tc.input))
+		if lf != nil || err == nil || errors.Is(err, ErrInvalidContract) != tc.invalid {
+			t.Errorf("invalid lock %q produced %v / %v", tc.input, lf, err)
+		}
+	}
+}
+
 func TestV3EffectiveSurfaceChanges(t *testing.T) {
 	previous := snapshotFixture()
 	previous.Models["Retired"] = &ModelLock{Fields: map[string]Field{}, NextID: 3}
@@ -99,6 +124,27 @@ func TestBreakingChangesKeepsSortedFieldPaths(t *testing.T) {
 	}
 	if !slices.Equal(changes, want) {
 		t.Fatalf("breaking changes = %v, want %v", changes, want)
+	}
+}
+
+func TestBreakingChangesChecksReplacedParameters(t *testing.T) {
+	previous, current := snapshotFixture(), snapshotFixture()
+	old := previous.APIs["read"]
+	old.NextID = 4
+	old.Params["old"] = Field{ID: 2, Type: "Int"}
+	old.Params["oldOptional"] = Field{ID: 3, Type: "Int", FieldOptions: &FieldOptions{Missing: wire.IntegerDefault(1)}}
+	next := current.APIs["read"]
+	next.NextID = 6
+	next.Params["required"] = Field{ID: 4, Type: "Int"}
+	next.Params["optional"] = Field{ID: 5, Type: "Int", FieldOptions: &FieldOptions{Missing: wire.IntegerDefault(1)}}
+
+	want := []BreakingChange{
+		{Path: "api read.old", Before: "Int"},
+		{Path: "api read.oldOptional", Before: "Int"},
+		{Path: "api read.required", After: "Int"},
+	}
+	if got := previous.BreakingChanges(current.Catalog); !slices.Equal(got, want) {
+		t.Fatalf("breaking changes = %v, want %v", got, want)
 	}
 }
 
@@ -189,5 +235,18 @@ func TestV3RejectsVersionBeforeRewriting(t *testing.T) {
 		if got, err := os.ReadFile(path); err != nil || string(got) != raw {
 			t.Fatal("old lock overwritten")
 		}
+	}
+}
+
+func TestBreakingChangesPreservesScalarDefaultDiagnostics(t *testing.T) {
+	previous := New()
+	previous.APIs["read"] = methodWithID(1)
+	previous.APIs["read"].Params["p"] = Field{ID: 1, Type: "Int", FieldOptions: &FieldOptions{Missing: Missing{Default: "1"}}}
+	current := New()
+	current.APIs["read"] = methodWithID(1)
+	current.APIs["read"].Params["p"] = Field{Type: "Int", FieldOptions: &FieldOptions{Missing: Missing{Default: "2"}}}
+	want := []BreakingChange{{"api read.p default", "default 1", "default 2"}}
+	if got := previous.BreakingChanges(current.Catalog); !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }

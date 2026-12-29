@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly swift_revision=e0b82f7027df16ff7820bc48ba645ae7125476ee
+readonly swift_revision=06c549997b7805d03b95afc169e77fb50e6d6abe
 
 die() {
     printf '%s\n' "$*" >&2

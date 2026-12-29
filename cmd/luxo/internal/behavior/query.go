@@ -193,11 +193,11 @@ func (w *walker) groupHaving(model string, condition *ast.GroupCondition, pos to
 	w.step("filter", target, comparison, condition.Value.GetPos())
 }
 
-func (w *walker) scopeDefinition(model string, scope *ast.ScopeDecl) {
+func (w *walker) scopeDefinition(model *ast.ModelDecl, scope *ast.ScopeDecl) {
 	w.bindParams(scope.Params)
 	w.scopeModel = model
 	w.expression("scope", scope.Expr)
-	w.scopeClauses(model, scope.Expr)
+	w.scopeClauses(model.Name, scope.Expr)
 }
 
 func (w *walker) scopeClauses(model string, expression ast.Expr) {

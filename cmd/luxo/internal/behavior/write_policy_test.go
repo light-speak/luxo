@@ -195,6 +195,159 @@ api readTitle(id: Int): String { return Entry.find(id).title }
 	requireNoFieldEntries(t, g, "Unmanaged.updatedAt")
 }
 
+func TestInstanceSaveReportsExplicitFieldWrites(t *testing.T) {
+	g := fixture(t, "catalog", `
+model Entry @noTime {
+ id: Int @id
+ title: String @notBlank
+}
+api rename(id: Int, title: String): Int {
+ val row = Entry.find(id)
+ row.title = title
+ row.save()
+ row.save()
+ return 1
+}
+fn renameAlias(row: Entry, title: String, enabled: Boolean) {
+ if enabled {
+  val alias = row
+  alias.title = title
+  row.save()
+ }
+}
+api renameWithAlias(row: Entry, title: String, enabled: Boolean): Int {
+ renameAlias(row, title, enabled)
+ return 1
+}
+api renameAfterRebind(row: Entry, other: Entry, title: String): Int {
+ var target = row
+ target = other
+ target.title = title
+ other.save()
+ return 1
+}
+`)
+	const field = "field:catalog/Entry.title"
+	for _, entry := range []string{"api:catalog/rename", "api:catalog/renameWithAlias", "api:catalog/renameAfterRebind"} {
+		report := query(t, g, field)
+		requireUse(t, report, entry, "write")
+		requireUse(t, report, entry, "validate")
+		if !query(t, g, entry).Incomplete {
+			t.Fatalf("%s lost uncertainty about other fields", entry)
+		}
+	}
+	for _, id := range []string{"api:catalog/rename", "fn:catalog/renameAlias"} {
+		step := guardStep(t, g, id, "write", field, "explicit assignment")
+		steps := g.nodes[id].Steps
+		if step.Within == 0 || steps[step.Within-1].Value != "when changed fields are persisted" {
+			t.Fatalf("%s lost the save condition: %+v", id, step)
+		}
+		count := 0
+		for _, candidate := range steps {
+			if candidate.Kind == "write" && candidate.Target == field {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatalf("%s should report one explicit field write, got %d", id, count)
+		}
+	}
+}
+
+func TestInstanceSaveKeepsUnresolvedReceiversAndPathsConservative(t *testing.T) {
+	g := fixture(t, "catalog", `
+model Entry @noTime { id: Int @id title: String locked: String @immutable }
+model Envelope @noTime { id: Int @id entryId: Int entry: Entry @by(entryId -> id) }
+type Draft { title: String }
+api preview(row: Entry, title: String): Int { row.title = title return 1 }
+api previewDraft(row: Draft, title: String): Int { row.title = title return 1 }
+api immutableField(row: Entry, title: String): Int { row.locked = title row.save() return 1 }
+api nested(envelope: Envelope, title: String): Int {
+ envelope.entry.title = title
+ envelope.entry.save()
+ return 1
+}
+api otherReceiver(row: Entry, other: Entry, title: String): Int {
+ row.title = title
+ other.save()
+ return 1
+}
+api shadow(row: Entry, other: Entry, title: String, enabled: Boolean): Int {
+ row.title = title
+ if enabled {
+  val row = other
+  row.save()
+ }
+ return 1
+}
+api branch(row: Entry, title: String, enabled: Boolean): Int {
+ if enabled { row.title = title }
+ row.save()
+ return 1
+}
+api rebound(row: Entry, other: Entry, title: String, enabled: Boolean): Int {
+ var target = row
+ target.title = title
+ if enabled { target = other }
+ target.save()
+ return 1
+}
+fn saveInHelper(row: Entry) { row.save() }
+api forwarded(row: Entry, title: String): Int {
+ row.title = title
+ saveInHelper(row)
+ row.save()
+ return 1
+}
+`)
+	requireNoFieldEntries(t, g, "Entry.title")
+	requireNoFieldEntries(t, g, "Entry.locked")
+	for _, entry := range []string{"otherReceiver", "shadow", "branch", "rebound", "forwarded", "nested", "immutableField"} {
+		guardStep(t, g, "api:catalog/"+entry, "unknown", "model:catalog/Entry", "save field set")
+	}
+	for _, entry := range []string{"preview", "previewDraft"} {
+		if query(t, g, "api:catalog/"+entry).Incomplete {
+			t.Fatalf("%s became incomplete after an in-memory assignment", entry)
+		}
+	}
+}
+
+func TestInstanceSaveUsesTheLatestReachableAssignment(t *testing.T) {
+	g := fixture(t, "catalog", `
+model Entry @noTime { id: Int @id note: String? @notBlank }
+api clearNote(row: Entry, note: String): Int {
+ row.note = note
+ row.note = null
+ row.save()
+ return 1
+}
+api maybeNote(row: Entry, note: String, refresh: Boolean): Int {
+ row.note = null
+ if refresh { row.note = note }
+ row.save()
+ return 1
+}
+`)
+	report := query(t, g, "Entry.note")
+	requireUse(t, report, "api:catalog/clearNote", "write")
+	requireUse(t, report, "api:catalog/maybeNote", "write")
+	requireUse(t, report, "api:catalog/maybeNote", "validate")
+	for _, entry := range report.Entries {
+		if entry.ID == "api:catalog/clearNote" && slices.Contains(entry.Uses, "validate") {
+			t.Fatalf("explicit null reached field validation: %+v", entry)
+		}
+	}
+}
+
+func TestInstanceSaveReceiverRequiresALocalBinding(t *testing.T) {
+	w := walker{}
+	receiver := &ast.Ident{Name: "unknown"}
+	receiver.SetTypeMetadata("Entry", false, false, true, false)
+	if instance := w.saveReceiver(receiver); instance != nil {
+		t.Fatalf("unbound receiver gained an instance: %v", instance)
+	}
+}
+
 func requireNoFieldEntries(t *testing.T, g *Graph, field string) {
 	t.Helper()
 	if report := query(t, g, field); len(report.Entries) != 0 {
@@ -244,4 +397,35 @@ func TestBatchCreateFindsFieldsDeclaredInALaterFile(t *testing.T) {
 }`)
 	requireUse(t, query(t, g, "Entry.title"), "api:catalog/batch", "create")
 	requireUse(t, query(t, g, "Entry.status"), "api:catalog/batch", "default")
+}
+
+func TestLocalModelSlotsDoNotCarryWritesAcrossScopes(t *testing.T) {
+	g := fixture(t, "catalog", `
+model Entry @noTime { id: Int @id title: String @notBlank }
+api separate(id: Int, enabled: Boolean): Int {
+ if enabled {
+  val local = Entry.find(id)
+  local.title = "temporary"
+ }
+ if enabled {
+  val local = Entry.find(id+1)
+  local.save()
+ }
+ return 1
+}
+api shared(row: Entry, enabled: Boolean): Int {
+ if enabled {
+  val local = row
+  local.title = "updated"
+  row.save()
+ }
+ return 1
+}`)
+	report := query(t, g, "Entry.title")
+	requireUse(t, report, "api:catalog/shared", "write")
+	for _, entry := range report.Entries {
+		if entry.ID == "api:catalog/separate" && slices.Contains(entry.Uses, "write") {
+			t.Fatalf("a later local inherited an earlier receiver: %+v", entry)
+		}
+	}
 }

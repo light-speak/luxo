@@ -9,6 +9,7 @@ import (
 )
 
 func TestGeneratedAuthDecimalImportsFollowClaimsProjection(t *testing.T) {
+	batch := newGeneratedCompilationBatch(t)
 	for _, sample := range []struct {
 		name, source string
 		needsRuntime bool
@@ -36,9 +37,10 @@ model User @noTime @withAuth(stores: [id]) { id: Int @id }`, false},
 			if got := modelImportsRuntime(t, generated.Files["model.gen.go"]); got != sample.needsRuntime {
 				t.Fatalf("runtime import=%v, want %v", got, sample.needsRuntime)
 			}
-			runGeneratedCompilation(t, generated, "package generated\nimport \"testing\"\nfunc TestAuthImportsCompile(t *testing.T){}\n")
+			batch.add(t, generated, "package generated\nimport \"testing\"\nfunc TestAuthImportsCompile(t *testing.T){}\n")
 		})
 	}
+	batch.run(t)
 }
 
 func authDecimalModel(kind string) string {

@@ -92,7 +92,7 @@ func (lf *LockFile) validateMethods() error {
 			return fmt.Errorf("luxo.lock invalid retired parameter counter for %q", name)
 		}
 	}
-	return validateSpace("apis", lf.APIs, func(m *APILock) int { return m.ID }, lf.NextAPIID, codec.MaxAPIID)
+	return validateSpace("apis", lf.APIs, func(m *APILock) int { return m.ID }, lf.NextAPIID, codec.MaxAPIID, nil)
 }
 
 func orderedNames(values []string) bool {
@@ -105,7 +105,7 @@ func orderedNames(values []string) bool {
 }
 
 func (lf *LockFile) validateFields(scope string, fields map[string]Field, next int64, limit int) error {
-	for name, f := range fields {
+	check := func(name string, f Field) error {
 		if !lf.validType(f.Type) {
 			return fmt.Errorf("luxo.lock %s.%s has unknown type %q", scope, name, f.Type)
 		}
@@ -113,8 +113,9 @@ func (lf *LockFile) validateFields(scope string, fields map[string]Field, next i
 			o.Missing.Default != "" && (o.Missing.Policy != wire.Required || !lf.validDefault(f.Type, o.Missing.Default))) {
 			return fmt.Errorf("luxo.lock invalid field metadata for %s.%s", scope, name)
 		}
+		return nil
 	}
-	return validateSpace(scope, fields, func(f Field) int { return f.ID }, next, limit)
+	return validateSpace(scope, fields, func(f Field) int { return f.ID }, next, limit, check)
 }
 
 // Defaults use the same typed, canonical literals as the compiler. In
@@ -139,8 +140,8 @@ func (lf *LockFile) validDefault(typ, value string) bool {
 	}
 }
 
-func validateSpace[T any](scope string, values map[string]T, idOf func(T) int, next int64, limit int) error {
-	maximum, err := wire.ValidateSpace(scope, values, idOf, limit)
+func validateSpace[T any](scope string, values map[string]T, idOf func(T) int, next int64, limit int, check func(string, T) error) error {
+	maximum, err := wire.ValidateSpace(scope, values, idOf, limit, check)
 	if err != nil {
 		return err
 	}

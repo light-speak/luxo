@@ -28,3 +28,28 @@ fn long(): Int {
 	}
 	check(functions[1].Body.Stmts[0].(*ast.ReturnStmt).Value)
 }
+
+func TestCompileModelCallUsesCallerStorage(t *testing.T) {
+	c := newCompiler(makeModels("Entry"))
+	appendCall := func(receiver ast.Expr, method string) *ast.CallExpr {
+		return &ast.CallExpr{
+			Func: &ast.MemberExpr{Object: receiver, Field: method},
+			Args: []*ast.NamedArg{{Name: "id", Value: &ast.Ident{Name: "key"}}},
+		}
+	}
+	root := &ast.Ident{Name: "Entry"}
+	short := appendCall(root, "find")
+	const condition = ".Where(EntryWhere.Id.Eq(key))"
+	const end = ".FirstRequired(ctx)"
+	if allocations := testing.AllocsPerRun(100, func() {
+		if got := c.compileCall(short); got != "app.Entry"+condition+end {
+			t.Fatalf("short read = %q", got)
+		}
+	}); allocations > 3 {
+		t.Fatalf("short read allocated %.0f times; expected at most 3", allocations)
+	}
+	long := appendCall(appendCall(appendCall(appendCall(root, "where"), "where"), "where"), "find")
+	if got := c.compileCall(long); got != "app.Entry"+condition+condition+condition+condition+end {
+		t.Fatalf("long read = %q", got)
+	}
+}

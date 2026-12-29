@@ -84,8 +84,10 @@ func (w *walker) generatedQueryEffects(model *ast.ModelDecl, op string, args []*
 		// The batch builder has a fixed column list even with runtime row inputs.
 		w.generatedCreate(model, args, pos, op == "createMany")
 		return
-	case "update", "updateMany", "save":
-		w.generatedUpdateTime(model, op, pos)
+	case "update", "updateMany":
+		if field := declaredField(model, "updatedAt"); managedDateTime(model, field) {
+			w.generatedUpdateTime(model.Name, field, pos)
+		}
 	}
 	if directive(model.Directives, "soft") == nil {
 		return
@@ -99,35 +101,27 @@ func (w *walker) generatedQueryEffects(model *ast.ModelDecl, op string, args []*
 	}
 }
 
-func (w *walker) generatedUpdateTime(model *ast.ModelDecl, op string, pos token.Position) {
-	field := declaredField(model, "updatedAt")
-	if !managedDateTime(model, field) {
-		return
-	}
-	within := w.within
-	if op == "save" {
-		if !w.hasInstanceSaveSetter(model) {
-			return
-		}
-		w.within = w.step("branch", "", "when changed fields are persisted", pos) + 1
-	}
-	step := w.step("write", w.fieldID(model.Name, field.Name), "application clock", pos)
-	w.fieldPreparation(model.Name, field, nil, step)
-	w.within = within
+func (w *walker) generatedUpdateTime(model string, field *ast.FieldDecl, pos token.Position) {
+	step := w.step("write", w.fieldID(model, field.Name), "application clock", pos)
+	w.fieldPreparation(model, field, nil, step)
 }
 
 func (w *walker) hasInstanceSaveSetter(model *ast.ModelDecl) bool {
 	if declaredField(model, "deletedAt") == nil && inferred.ManagedTimestampName(model, "deletedAt") != "" {
 		return true // The generated soft-delete column also has an instance setter.
 	}
-	primary := inferred.DeclaredPrimaryKeyField(model.Fields)
 	return slices.ContainsFunc(model.Fields, func(field *ast.FieldDecl) bool {
-		if field == primary || field.Type == nil || directive(field.Directives, "immutable") != nil {
-			return false
-		}
-		_, enum := w.catalog.Enums[field.Type.Name]
-		return !inferred.SkipCRUDField(field, model.Directives, enum)
+		return w.instanceSaveSetter(model, field)
 	})
+}
+
+func (w *walker) instanceSaveSetter(model *ast.ModelDecl, field *ast.FieldDecl) bool {
+	if field == nil || field.Type == nil || directive(field.Directives, "immutable") != nil {
+		return false
+	}
+	primary, _, _ := inferred.ColumnKeyDirectives(field.Directives)
+	_, enum := w.catalog.Enums[field.Type.Name]
+	return !primary && !inferred.SkipCRUDField(field, model.Directives, enum)
 }
 
 func managedDateTime(model *ast.ModelDecl, field *ast.FieldDecl) bool {
@@ -168,6 +162,19 @@ func (w *walker) generatedCreate(model *ast.ModelDecl, args []*ast.NamedArg, pos
 	}
 }
 
+func preparationStepCount(field *ast.FieldDecl) int {
+	steps := 0
+	if slices.ContainsFunc(field.Directives, func(d *ast.Directive) bool {
+		return d.Name == "beforeSave" || builtin.WriteValidation(d.Name)
+	}) {
+		steps++
+	}
+	if randomWriteDirective(field) != nil {
+		steps++
+	}
+	return steps
+}
+
 // Reserve the column steps and their possible preparation links together.
 // Rules themselves live on separate nodes.
 func (w *walker) reserveBatchCreateSteps(model *ast.ModelDecl) {
@@ -183,15 +190,7 @@ func (w *walker) reserveBatchCreateSteps(model *ast.ModelDecl) {
 		if directive(field.Directives, "internal") != nil && field.Default == nil && !inferred.AutoManagedColumn(field, model.Directives) {
 			continue
 		}
-		steps++
-		if slices.ContainsFunc(field.Directives, func(d *ast.Directive) bool {
-			return d.Name == "beforeSave" || builtin.WriteValidation(d.Name)
-		}) {
-			steps++
-		}
-		if randomWriteDirective(field) != nil {
-			steps++
-		}
+		steps += 1 + preparationStepCount(field)
 	}
 	for _, name := range [...]string{"createdAt", "updatedAt", "deletedAt"} {
 		if declaredField(model, name) == nil && inferred.ManagedTimestampName(model, name) != "" {
