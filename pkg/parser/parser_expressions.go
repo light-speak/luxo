@@ -1,6 +1,8 @@
 package parser
 
 import (
+	"strings"
+
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/token"
 )
@@ -8,37 +10,58 @@ import (
 // ========== Pratt Expression Parser ==========
 
 func (p *Parser) parseExpr(prec int) ast.Expr {
-	expr, _ := p.parseExpression(prec)
+	return p.parseExprInArm(prec, nil)
+}
+
+func (p *Parser) parseExprInArm(prec int, arm *whenReceiveArm) ast.Expr {
+	expr, _ := p.parseExpression(prec, arm)
 	return expr
 }
 
 // Track a root whose grouping is explicit or has already been diagnosed.
-func (p *Parser) parseExpression(prec int) (ast.Expr, bool) {
+func (p *Parser) parseExpression(prec int, arm *whenReceiveArm) (ast.Expr, bool) {
 	grouped := p.check(token.LParen)
-	left := p.parsePrefixExpr()
+	left := p.parsePrefixExpr(arm)
 	if left == nil {
 		return nil, false
 	}
 
+	left, grouped = p.parseInfixTail(left, grouped, prec, arm)
+	if prec == precNone {
+		p.rejectAdjacentSubscript()
+	}
+	return left, grouped
+}
+
+// Do not turn an attempted subscript into an unrelated list expression.
+func (p *Parser) rejectAdjacentSubscript() {
+	if !p.check(token.LBracket) {
+		return
+	}
+	prev := p.tokens[p.pos-1]
+	end := prev.Pos.Offset + len(prev.Val)
+	// A plain string omits both quotes. A template tail omits } and the closing quote.
+	if prev.Type == token.String || prev.Type == token.StringEnd {
+		end += 2
+	}
+	if end == p.current().Pos.Offset {
+		p.error("list subscripts are unsupported, use a collection operation / 不支持列表下标，请使用集合操作")
+		panic(bailout{})
+	}
+}
+
+func (p *Parser) parseInfixTail(left ast.Expr, grouped bool, prec int, arm *whenReceiveArm) (ast.Expr, bool) {
 	for next := p.currentPrec(); prec < next; next = p.currentPrec() {
 		startPos := p.pos
-		left, grouped = p.parseInfixExpr(left, grouped, next)
+		left, grouped = p.parseInfixExpr(left, grouped, next, arm)
 		if p.pos == startPos {
 			break // prevent infinite loop
-		}
-	}
-	// Do not turn an attempted subscript into an unrelated list statement.
-	if prec == precNone && p.check(token.LBracket) {
-		prev := p.tokens[p.pos-1]
-		if prev.Pos.Offset+len(prev.Val) == p.current().Pos.Offset {
-			p.error("list subscripts are unsupported, use a collection operation / 不支持列表下标，请使用集合操作")
-			panic(bailout{})
 		}
 	}
 	return left, grouped
 }
 
-func (p *Parser) parsePrefixExpr() ast.Expr {
+func (p *Parser) parsePrefixExpr(arm *whenReceiveArm) ast.Expr {
 	pos := p.current().Pos
 
 	switch {
@@ -59,7 +82,7 @@ func (p *Parser) parsePrefixExpr() ast.Expr {
 
 	case p.check(token.Bang), p.check(token.Minus),
 		p.check(token.Throw), p.check(token.ChanSend):
-		return p.parsePrefixUnary(pos)
+		return p.parsePrefixUnary(pos, arm)
 
 	case p.check(token.LParen):
 		return p.parseParenExpr()
@@ -71,7 +94,7 @@ func (p *Parser) parsePrefixExpr() ast.Expr {
 		return p.parseWhenExpr(pos)
 
 	case p.check(token.Yield), p.check(token.Async), p.check(token.Await):
-		return p.parseConcurrencyExpr(pos)
+		return p.parseConcurrencyExpr(pos, arm)
 
 	case p.check(token.For):
 		return p.parseForStmt()
@@ -175,18 +198,27 @@ func (p *Parser) scanConstructorType(index int) (int, bool) {
 }
 
 // parsePrefixUnary parses a unary prefix expression (!, -, throw, <-).
-func (p *Parser) parsePrefixUnary(pos token.Position) ast.Expr {
+func (p *Parser) parsePrefixUnary(pos token.Position, arm *whenReceiveArm) ast.Expr {
 	tok := p.advance()
 	switch tok.Type {
 	case token.Bang:
-		return &ast.UnaryExpr{Pos: pos, Op: "!", Value: p.parseExpr(precUnary)}
+		return &ast.UnaryExpr{Pos: pos, Op: "!", Value: p.parseExprInArm(precUnary, arm)}
 	case token.Minus:
-		return &ast.UnaryExpr{Pos: pos, Op: "-", Value: p.parseExpr(precUnary)}
+		return &ast.UnaryExpr{Pos: pos, Op: "-", Value: p.parseExprInArm(precUnary, arm)}
 	case token.ChanSend:
-		return &ast.UnaryExpr{Pos: pos, Op: "<-", Value: p.parseExpr(precUnary)}
+		return &ast.UnaryExpr{Pos: pos, Op: "<-", Value: p.parseExprInArm(precUnary, arm)}
 	default: // token.Throw
-		return &ast.UnaryExpr{Pos: pos, Op: "throw", Value: p.parseExpr(precNone)}
+		return &ast.UnaryExpr{Pos: pos, Op: "throw", Value: p.parseArmValue(arm)}
 	}
+}
+
+// In a receive arm a send cannot supply a value for throw or yield.
+// Leave a following <- to the arm parser, which can see its delimiter.
+func (p *Parser) parseArmValue(arm *whenReceiveArm) ast.Expr {
+	if arm != nil {
+		return p.parseExprInArm(precSend, arm)
+	}
+	return p.parseExpr(precNone)
 }
 
 // parseParenExpr parses a parenthesized expression.
@@ -198,11 +230,11 @@ func (p *Parser) parseParenExpr() ast.Expr {
 }
 
 // parseConcurrencyExpr parses yield, async, or await expressions.
-func (p *Parser) parseConcurrencyExpr(pos token.Position) ast.Expr {
+func (p *Parser) parseConcurrencyExpr(pos token.Position, arm *whenReceiveArm) ast.Expr {
 	tok := p.advance()
 	switch tok.Type {
 	case token.Yield:
-		return &ast.YieldExpr{Pos: pos, Value: p.parseExpr(precNone)}
+		return &ast.YieldExpr{Pos: pos, Value: p.parseArmValue(arm)}
 	case token.Async:
 		return &ast.AsyncExpr{Pos: pos, Body: p.parseBlock()}
 	default: // token.Await
@@ -273,7 +305,7 @@ func (p *Parser) parseLiteral(pos token.Position) ast.Expr {
 	}
 }
 
-func (p *Parser) parseInfixExpr(left ast.Expr, grouped bool, prec int) (ast.Expr, bool) {
+func (p *Parser) parseInfixExpr(left ast.Expr, grouped bool, prec int, arm *whenReceiveArm) (ast.Expr, bool) {
 	operator := p.current()
 	pos := operator.Pos
 
@@ -283,7 +315,9 @@ func (p *Parser) parseInfixExpr(left ast.Expr, grouped bool, prec int) (ast.Expr
 		p.advance()
 		field := p.expectIdent()
 		if p.check(token.LParen) {
-			return p.parseMemberCall(ast.MemberExpr{Pos: pos, Object: left, Field: field}), false
+			if call := p.parseMemberCall(ast.MemberExpr{Pos: pos, Object: left, Field: field}, arm); call != nil {
+				return call, false
+			}
 		}
 		member := &ast.MemberExpr{Pos: pos, Object: left, Field: field}
 
@@ -307,7 +341,10 @@ func (p *Parser) parseInfixExpr(left ast.Expr, grouped bool, prec int) (ast.Expr
 
 	// Function call: find(User, id: 1)
 	case token.LParen:
-		return p.parseCallArgs(pos, left), false
+		if call := p.parseCallArgsInArm(pos, left, arm); call != nil {
+			return call, false
+		}
+		return left, grouped
 
 	// Trailing lambda: items.filter { it.active } or { x -> x.active }
 	case token.LBrace:
@@ -318,7 +355,7 @@ func (p *Parser) parseInfixExpr(left ast.Expr, grouped bool, prec int) (ast.Expr
 	// Elvis: expr ?: fallback
 	case token.Elvis:
 		p.advance()
-		right, rightGrouped := p.parseExpression(precElvis)
+		right, rightGrouped := p.parseExpression(precElvis, arm)
 		mixed := mixesElvisWith(left, grouped) || mixesElvisWith(right, rightGrouped)
 		if mixed {
 			p.elvisGroupingError(pos)
@@ -329,30 +366,36 @@ func (p *Parser) parseInfixExpr(left ast.Expr, grouped bool, prec int) (ast.Expr
 	case token.BangElvis:
 		p.errors.add(Error{Pos: pos, Message: removedBangElvis})
 		p.advance()
-		p.parseExpr(precElvis)
+		p.parseExprInArm(precElvis, arm)
 		return left, grouped
 
 	// Range: 1..10
 	case token.DotDot:
 		p.advance()
-		return &ast.RangeExpr{Pos: pos, Start: left, End: p.parseExpr(precRange)}, false
+		return &ast.RangeExpr{Pos: pos, Start: left, End: p.parseExprInArm(precRange, arm)}, false
 
 	// Channel send: ch <- 42
 	case token.ChanSend:
+		if arm != nil && p.whenArmStartsLine() {
+			return p.parseWhenSend(left, grouped, arm)
+		}
 		p.advance()
-		return &ast.BinaryExpr{Pos: pos, Left: left, Op: operator.Val, Right: p.parseExpr(prec)}, false
+		return &ast.BinaryExpr{Pos: pos, Left: left, Op: operator.Val, Right: p.parseExprInArm(prec, arm)}, false
 
 	case token.Plus, token.Minus, token.Star, token.Slash, token.Percent,
 		token.Eq, token.Neq, token.Gt, token.Gte, token.Lt, token.Lte,
 		token.And, token.Or, token.In, token.Is:
-		return p.parseBinaryExpr(operator, left, grouped, prec), false
+		return p.parseBinaryExpr(operator, left, grouped, prec, arm), false
 	}
 	return left, grouped
 }
 
-func (p *Parser) parseBinaryExpr(operator token.Token, left ast.Expr, grouped bool, prec int) ast.Expr {
+func (p *Parser) parseBinaryExpr(operator token.Token, left ast.Expr, grouped bool, prec int, arm *whenReceiveArm) ast.Expr {
+	if arm != nil && operator.Type == token.Minus && p.whenArmStartsLine() {
+		arm.boundary = p.pos
+	}
 	p.advance()
-	right, rightGrouped := p.parseExpression(prec)
+	right, rightGrouped := p.parseExpression(prec, arm)
 	if prec >= precOr && prec <= precComparison {
 		p.requireGroupedElvis(left, grouped)
 		p.requireGroupedElvis(right, rightGrouped)
@@ -402,17 +445,25 @@ func singleArgumentCall(pos token.Position, fn ast.Expr, argument ast.NamedArg) 
 }
 
 func (p *Parser) parseCallArgs(pos token.Position, fn ast.Expr) *ast.CallExpr {
+	return p.parseCallArgsInArm(pos, fn, nil)
+}
+
+func (p *Parser) parseCallArgsInArm(pos token.Position, fn ast.Expr, arm *whenReceiveArm) *ast.CallExpr {
 	var args parsedArguments
-	p.parseCallArguments(&args)
+	if p.parseCallArguments(&args, arm) {
+		return nil
+	}
 	if args.count == 1 && args.arguments == nil {
 		return singleArgumentCall(pos, fn, args.local[0])
 	}
 	return &ast.CallExpr{Pos: pos, Func: fn, Args: args.pointers()}
 }
 
-func (p *Parser) parseMemberCall(member ast.MemberExpr) *ast.CallExpr {
+func (p *Parser) parseMemberCall(member ast.MemberExpr, arm *whenReceiveArm) *ast.CallExpr {
 	var args parsedArguments
-	p.parseCallArguments(&args)
+	if p.parseCallArguments(&args, arm) {
+		return nil
+	}
 	if args.count == 1 && args.arguments == nil {
 		callee := member
 		return singleArgumentCall(member.Pos, &callee, args.local[0])
@@ -426,7 +477,11 @@ func (p *Parser) parseMemberCall(member ast.MemberExpr) *ast.CallExpr {
 	return &node.call
 }
 
-func (p *Parser) parseCallArguments(args *parsedArguments) {
+// A single positional receive on a new line can instead be a grouped arm.
+func (p *Parser) parseCallArguments(args *parsedArguments, arm *whenReceiveArm) bool {
+	grouped := arm != nil && p.whenArmStartsLine()
+	start := p.pos
+	errorCount := p.errors.len()
 	p.expect(token.LParen)
 	for !p.check(token.RParen) && !p.isEOF() {
 		arg := ast.NamedArg{}
@@ -444,6 +499,15 @@ func (p *Parser) parseCallArguments(args *parsedArguments) {
 		if val == nil {
 			break
 		}
+		if grouped && args.count == 0 && arg.Name == "" && p.check(token.RParen) {
+			// Only a single positional expression can stand on its own as a group.
+			arm.boundary = start
+			if receive, ok := val.(*ast.UnaryExpr); ok && receive.Op == "<-" && p.peekType() == token.Arrow {
+				p.advance()
+				p.completeWhenReceive(arm, val, errorCount)
+				return true
+			}
+		}
 		arg.Value = val
 		args.add(arg)
 		p.match(token.Comma)
@@ -457,6 +521,7 @@ func (p *Parser) parseCallArguments(args *parsedArguments) {
 			Value: p.parseLambdaExpr(),
 		})
 	}
+	return false
 }
 
 func (p *Parser) parseListExpr(pos token.Position) ast.Expr {
@@ -475,6 +540,7 @@ func (p *Parser) parseListExpr(pos token.Position) ast.Expr {
 func (p *Parser) parseWhenExpr(pos token.Position) ast.Expr {
 	p.expect(token.When)
 	var parts parsedList[*ast.WhenBranch]
+	var pending whenReceiveArm
 	when := &ast.WhenExpr{Pos: pos}
 
 	// when(subject) { ... } or when subject { ... } or when { ... }
@@ -494,7 +560,7 @@ func (p *Parser) parseWhenExpr(pos token.Position) ast.Expr {
 		// else -> ...
 		if p.match(token.Else) {
 			p.expect(token.Arrow)
-			body := p.parseWhenBody()
+			body := p.parseWhenBody(nil)
 			if when.Else == nil {
 				when.Else = body
 			}
@@ -511,14 +577,21 @@ func (p *Parser) parseWhenExpr(pos token.Position) ast.Expr {
 			branch.Condition = &ast.BinaryExpr{
 				Pos:   operator.Pos,
 				Op:    "in",
-				Right: p.parseWhenArmExpr(false),
+				Right: p.parseWhenArmExpr(false, nil),
+			}
+		} else if pending.condition != nil {
+			branch.Condition = pending.condition
+			for _, issue := range pending.errors {
+				p.errors.add(issue)
 			}
 		} else {
-			branch.Condition = p.parseWhenArmExpr(false)
+			branch.Condition = p.parseWhenArmExpr(false, nil)
 		}
 
 		p.expect(token.Arrow)
-		branch.Body = p.parseWhenBody()
+		receive, direct := branch.Condition.(*ast.UnaryExpr)
+		pending = whenReceiveArm{selectArm: when.Subject == nil && direct && receive.Op == "<-"}
+		branch.Body = p.parseWhenBody(&pending)
 		parts.add(branch)
 	}
 	p.expect(token.RBrace)
@@ -526,23 +599,19 @@ func (p *Parser) parseWhenExpr(pos token.Position) ast.Expr {
 	return when
 }
 
-func (p *Parser) parseWhenBody() ast.Expr {
+func (p *Parser) parseWhenBody(arm *whenReceiveArm) ast.Expr {
 	if p.check(token.LBrace) {
 		return p.parseLambdaExpr()
 	}
 	start, errorCount := p.pos, p.errors.len()
-	body := p.parseWhenArmExpr(true)
-	if !p.check(token.Arrow) {
+	body := p.parseWhenArmExpr(true, arm)
+	if arm == nil || arm.condition != nil || arm.boundary == 0 || !p.check(token.Arrow) {
 		return body
 	}
 	// A bare value can absorb a call or a subtraction from the next line. The next
 	// arrow disambiguates the arms. Keep the longest complete preceding value
 	// so a multiline call before the new condition stays part of that value.
-	boundary := whenArmBoundary(p.tokens[start:p.pos])
-	if boundary < 0 {
-		return body
-	}
-	end := start + boundary
+	end := arm.boundary
 	value, errors, complete := p.probeWhenArm(start, end)
 	if !complete {
 		return body
@@ -567,27 +636,8 @@ func (p *Parser) probeWhenArm(start, end int) (ast.Expr, []Error, bool) {
 		}
 	}()
 	prefix := Parser{tokens: p.tokens[:end], pos: start, noBraceLambda: p.noBraceLambda}
-	value := prefix.parseWhenArmExpr(true)
+	value := prefix.parseWhenArmExpr(true, nil)
 	return value, prefix.errors.values(), prefix.pos == end
-}
-
-func whenArmBoundary(tokens []token.Token) int {
-	boundary, depth := -1, 0
-	for i, current := range tokens {
-		if depth == 0 && i > 0 && (current.Type == token.LParen || current.Type == token.Minus) {
-			previous := tokens[i-1]
-			if current.Pos.Line > previous.Pos.Line && canEndWhenValue(previous.Type) {
-				boundary = i
-			}
-		}
-		switch current.Type {
-		case token.LParen, token.LBracket, token.LBrace, token.StringStart:
-			depth++
-		case token.RParen, token.RBracket, token.RBrace, token.StringEnd:
-			depth--
-		}
-	}
-	return boundary
 }
 
 func canEndWhenValue(typ token.Type) bool {
@@ -600,11 +650,106 @@ func canEndWhenValue(typ token.Type) bool {
 	return false
 }
 
+type whenReceiveArm struct {
+	// Last infix operator on a new line that can start a standalone condition.
+	// Nested calls and groups parse their contents without the outer arm.
+	boundary  int
+	selectArm bool
+	condition ast.Expr
+	errors    []Error
+}
+
+func (p *Parser) whenArmStartsLine() bool {
+	return newWhenLine(p.tokens[p.pos-1], p.current().Pos.Line)
+}
+
+func newWhenLine(previous token.Token, line int) bool {
+	if previous.Pos.Line >= line || !canEndWhenValue(previous.Type) {
+		return false
+	}
+	if previous.Type == token.String || previous.Type == token.StringEnd {
+		return previous.Pos.Line+strings.Count(previous.Val, "\n") < line
+	}
+	return true
+}
+
+func (p *Parser) completeWhenReceive(arm *whenReceiveArm, condition ast.Expr, errorCount int) {
+	arm.condition = condition
+	if p.errors.len() > errorCount {
+		arm.errors = append([]Error(nil), p.errors.values()[errorCount:]...)
+		p.errors.truncate(errorCount)
+	}
+}
+
+// After a newline, the send operator may start a receive arm. Parse the unary
+// operand once. The arrow confirms the arm, while any remaining operators can
+// continue a send value using its normal precedence.
+func (p *Parser) parseWhenSend(left ast.Expr, grouped bool, arm *whenReceiveArm) (ast.Expr, bool) {
+	errorCount := p.errors.len()
+	operator := p.advance()
+	start := p.pos
+	rightArm := arm
+	if !possibleSendTarget(left) {
+		rightArm = nil
+	}
+	operand, operandGrouped := p.parseExpression(precUnary, rightArm)
+	right := operand
+	if operand != nil {
+		right, _ = p.parseInfixTail(operand, operandGrouped, precSend, rightArm)
+		// In an ordinary when, a complete send can precede a separate
+		// parenthesized or negative condition. Keep that existing boundary.
+		if arm.condition == nil && p.check(token.Arrow) &&
+			(arm.selectArm || rightArm == nil || arm.boundary < start) {
+			if condition := whenReceiveCondition(right, operand, operator.Pos); condition != nil {
+				p.completeWhenReceive(arm, condition, errorCount)
+				return left, grouped
+			}
+		}
+	}
+	return &ast.BinaryExpr{Pos: operator.Pos, Left: left, Op: operator.Val, Right: right}, false
+}
+
+// A following parenthesized receive can be a separate arm after a send.
+// Only allow that split when the preceding expression could be a channel.
+func possibleSendTarget(value ast.Expr) bool {
+	switch expr := value.(type) {
+	case *ast.Literal, *ast.ListExpr, *ast.ObjectExpr, *ast.TemplateString,
+		*ast.RangeExpr, *ast.BinaryExpr, *ast.AsyncExpr, *ast.YieldExpr, *ast.ForStmt:
+		return false
+	case *ast.UnaryExpr:
+		return expr.Op == "<-" || expr.Op == "?"
+	}
+	return true
+}
+
+// The unary operand is the first part of the tentative send value. Wrap it
+// in place so lower-precedence operators stay outside the receive.
+func whenReceiveCondition(value, operand ast.Expr, pos token.Position) ast.Expr {
+	first := &value
+	for *first != operand {
+		switch expr := (*first).(type) {
+		case *ast.BinaryExpr:
+			if expr.Op == "is" {
+				return nil // A top-level is starts a different when pattern.
+			}
+			first = &expr.Left
+		case *ast.ElvisExpr:
+			first = &expr.Left
+		case *ast.RangeExpr:
+			first = &expr.Start
+		default:
+			return nil
+		}
+	}
+	*first = &ast.UnaryExpr{Pos: pos, Op: "<-", Value: operand}
+	return value
+}
+
 // A bare arm body stops before the next membership pattern. A condition can
 // contain a membership expression before its delimiter.
-func (p *Parser) parseWhenArmExpr(body bool) ast.Expr {
+func (p *Parser) parseWhenArmExpr(body bool, arm *whenReceiveArm) ast.Expr {
 	grouped := p.check(token.LParen)
-	left := p.parsePrefixExpr()
+	left := p.parsePrefixExpr(arm)
 	if left == nil {
 		return nil
 	}
@@ -614,8 +759,9 @@ func (p *Parser) parseWhenArmExpr(body bool) ast.Expr {
 		if prec == precNone {
 			break
 		}
-		left, grouped = p.parseInfixExpr(left, grouped, prec)
+		left, grouped = p.parseInfixExpr(left, grouped, prec, arm)
 	}
+	p.rejectAdjacentSubscript()
 	return left
 }
 

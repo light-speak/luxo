@@ -220,9 +220,9 @@ A finite subject can be covered by explicit arms. Match both `true` and `false`
 for `Boolean`, every enum constant for an enum, and every variant for a sealed
 type. Cover `null` as well for a nullable subject. Dynamic patterns are
 evaluated at runtime. Use `else` for the remaining cases, including open types
-and `when` without a subject.
+and subjectless `when` expressions with Boolean conditions.
 
-Conditions run in order until one matches. Put `else` last. The compiler
+Ordinary conditions run in order until one matches. Put `else` last. The compiler
 rejects repeated literal cases, including different spellings of the same
 number. Parenthesized conditions and negative literals may start a new arm
 on the next line after a bare value.
@@ -295,6 +295,22 @@ val ch = Channel<Int>(10)
 ch <- 42                             // send
 val value = <-ch                     // receive
 ```
+
+Use `when` to receive one message from several channels. When just one channel is ready, this function returns its number. When neither is ready, `else` returns 0 immediately. Omit `else` to wait. If several channels are ready, any one may be selected. Branch order does not give a channel priority.
+
+```luxo
+fn readySource(left: Channel<Int>, right: Channel<Int>): Int {
+  return when {
+    <-left -> 1
+    <-right -> 2
+    else -> 0
+  }
+}
+```
+
+Start each receive branch on a new line. A line beginning with `<-` can also continue a send. To make a nested receive unambiguous, write `<-selected(<-indexes) -> 2` with the opening parenthesis beside the function name.
+
+A receive inside a comparison such as `<-queue == 42` is an ordinary condition. It may block when evaluated. Only a subjectless `when` with direct receive branches waits on several channels at once.
 
 ### Transactions
 
