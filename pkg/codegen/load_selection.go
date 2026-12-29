@@ -443,9 +443,7 @@ func (a *loadDemandAnalysis) statement(statement ast.Stmt, publicReturn bool) []
 		return origins
 	case *ast.ExprStmt:
 		if await, ok := value.Expr.(*ast.AwaitExpr); ok {
-			return a.awaitFlow(await.Body, nil, func(_ map[string][]loadOrigin) []loadOrigin {
-				return a.conditionalBlock(await.Body, nil, false, publicReturn)
-			})
+			return a.discardAwait(await.Body, publicReturn)
 		}
 		// Evaluate effects and field reads; a discarded object is not a consumer
 		// of its full contents (notably for standalone null guards).
@@ -485,10 +483,7 @@ type loadAwaitResult struct {
 }
 
 func (a *loadDemandAnalysis) bindAwaitResults(scope map[string][]loadOrigin, declaration *ast.ValStmt, await *ast.AwaitExpr, publicReturn bool) []loadOrigin {
-	names := declaration.Names
-	if len(names) == 0 {
-		names = []string{declaration.Name}
-	}
+	names := loadDeclarationNames(declaration)
 
 	// The tasks read the surrounding scope before any result is bound.
 	var inline [2]loadAwaitResult
@@ -513,24 +508,19 @@ func (a *loadDemandAnalysis) bindAwaitResults(scope map[string][]loadOrigin, dec
 }
 
 func (a *loadDemandAnalysis) awaitResults(body *ast.Block, results []loadAwaitResult, publicReturn bool) ([]loadAwaitResult, []loadOrigin) {
-	if body == nil {
-		return results, nil
-	}
-	returned := a.awaitFlow(body, &results, func(_ map[string][]loadOrigin) []loadOrigin {
-		var flow []loadOrigin
-		results, flow = a.awaitPass(body, results, publicReturn)
-		return flow
-	})
-	return results, returned
+	return a.awaitSequence(body, results, publicReturn, true)
 }
 
-func (a *loadDemandAnalysis) awaitPass(body *ast.Block, results []loadAwaitResult, publicReturn bool) ([]loadAwaitResult, []loadOrigin) {
+func (a *loadDemandAnalysis) awaitPass(body *ast.Block, results []loadAwaitResult, publicReturn, collect bool, shadows loadAwaitShadows) ([]loadAwaitResult, []loadOrigin, map[string][]loadOrigin) {
 	slot := 0
+	var locals map[string][]loadOrigin
 	var returned []loadOrigin
 	a.controlDepth++
 	parentDepth := len(a.scopes)
-	for _, statement := range body.Stmts {
-		if value, ok := statement.(*ast.ExprStmt); ok {
+	for index, statement := range body.Stmts {
+		shadows.hide(index)
+		group := a.enterAwaitTask(body, index)
+		if value, ok := statement.(*ast.ExprStmt); collect && ok {
 			if value.Expr != nil {
 				origins := a.expression(value.Expr)
 				if slot == len(results) {
@@ -541,18 +531,23 @@ func (a *loadDemandAnalysis) awaitPass(body *ast.Block, results []loadAwaitResul
 				}
 				slot++
 			}
-			continue
+		} else {
+			// Only declarations bind names in this scope. A nested block
+			// owns its bindings, and an assignment searches existing scopes.
+			if _, local := statement.(*ast.ValStmt); local && locals == nil {
+				locals = make(map[string][]loadOrigin)
+				a.scopes = append(a.scopes, locals)
+			}
+			returned = append(returned, a.statement(statement, publicReturn)...)
 		}
-		// Only declarations bind names in this scope. A nested block
-		// owns its bindings, and an assignment searches existing scopes.
-		if _, local := statement.(*ast.ValStmt); local && len(a.scopes) == parentDepth {
-			a.scopes = append(a.scopes, make(map[string][]loadOrigin))
+		if group != nil {
+			group.leaveTask()
 		}
-		returned = append(returned, a.statement(statement, publicReturn)...)
+		shadows.reveal(index)
 	}
 	a.scopes = a.scopes[:parentDepth]
 	a.controlDepth--
-	return results, returned
+	return results, returned, locals
 }
 
 func (a *loadDemandAnalysis) assignment(value *ast.AssignStmt) {

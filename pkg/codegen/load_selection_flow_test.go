@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/light-speak/luxo/pkg/ast"
@@ -26,6 +27,34 @@ func TestProjectionAwaitRepeatedAliases(t *testing.T) {
 		if len(stored) != 2 || stored[0].demand.object != from || stored[1].demand.object != other {
 			t.Fatalf("duplicated or lost aliases in shared slot: %d", len(stored))
 		}
+	}
+}
+
+func TestProjectionAwaitStorageOwners(t *testing.T) {
+	var a loadDemandAnalysis
+	if result := a.discardAwait(nil, true); result != nil || a.controlDepth != 0 || len(a.scopes) != 0 {
+		t.Fatal("an empty task must not create a scope")
+	}
+	tasks := &loadAwaitTasks{active: 1, body: &ast.Block{Stmts: []ast.Stmt{&ast.ExprStmt{}}}}
+	object := newLoadObject(nil)
+	site := loadWriteSite{statement: &ast.AssignStmt{Target: &ast.Ident{Name: "local"}}}
+	tasks.recordField(object, site, []loadOrigin{loadObjectOrigin(object)})
+	if len(tasks.slots) != 0 {
+		t.Fatal("a local binding is not a shared object field")
+	}
+	group := &loadRepetition{await: tasks, replaying: true}
+	a.writebacks = &loadWritebacks{calls: &writebackCalls{}, loops: []loadWritebackLoop{{repeated: group}}}
+	if !a.replayLoopInAwait() {
+		t.Fatal("a task's callee must recover its own loop inputs")
+	}
+	a.writebacks.calls.replaying = true
+	if a.replayLoopInAwait() {
+		t.Fatal("a recursive replay must not restart the task's loop")
+	}
+	a.writebacks.calls.replaying = false
+	group.replaying = false
+	if a.replayLoopInAwait() {
+		t.Fatal("a first pass must not be treated as a replay")
 	}
 }
 
@@ -71,6 +100,39 @@ func TestProjectionAwaitMergePaths(t *testing.T) {
 	}
 }
 
+func TestProjectionAwaitReplayOnlyBindsInputsOfTheNestedGroup(t *testing.T) {
+	untouched := newLoadObject(nil)
+	scope := map[string][]loadOrigin{"unrelated": {loadObjectOrigin(untouched)}}
+	a := loadDemandAnalysis{scopes: []map[string][]loadOrigin{scope}}
+	body := &ast.Block{Stmts: []ast.Stmt{
+		&ast.ExprStmt{Expr: &ast.Ident{Name: "used"}},
+		&ast.ExprStmt{Expr: &ast.Ident{Name: "used"}},
+	}}
+	group := &loadAwaitGroup{root: &loadRepetition{}}
+	// A sibling can force a third pass after the inner group stabilizes.
+	for round := range 3 {
+		scope["used"] = []loadOrigin{loadObjectOrigin(newLoadObject(nil))}
+		a.nestedAwait(group, body, nil, func(map[string][]loadOrigin) []loadOrigin {
+			a.repeated.changed = round == 0
+			if values := scope["unrelated"]; len(values) != 1 || values[0].demand.object != untouched {
+				t.Fatal("a nested task brought an unrelated binding into its caller")
+			}
+			if round != 0 && len(scope["used"]) < 2 {
+				t.Fatalf("lost the shared input on pass %d", round)
+			}
+			for _, origin := range scope["used"] {
+				if _, written := origin.demand.object.fields["later"]; written {
+					t.Fatalf("a later statement contaminated the nested group on pass %d", round)
+				}
+			}
+			return nil
+		})
+		for _, origin := range scope["used"] {
+			origin.demand.object.set("later", []loadOrigin{loadObjectOrigin(untouched)})
+		}
+	}
+}
+
 func TestProjectionAwaitCaptureAliases(t *testing.T) {
 	query := &loadDemand{model: "Article"}
 	original := newLoadObject([]loadOrigin{{demand: query}})
@@ -79,7 +141,7 @@ func TestProjectionAwaitCaptureAliases(t *testing.T) {
 	original.initialFields().set("left", field)
 	original.set("right", field)
 	child.set("owner", []loadOrigin{loadObjectOrigin(original)})
-	captures := make(loadCapture)
+	captures := newLoadCapture()
 	snapshot := captures.origins([]loadOrigin{loadObjectOrigin(original), loadObjectOrigin(child)})
 	original.set("right", nil)
 	child.set("owner", nil)
@@ -87,6 +149,29 @@ func TestProjectionAwaitCaptureAliases(t *testing.T) {
 	shared := snapshot[1].demand.object
 	if saved == original || shared == child || saved.base[0].demand != query || saved.initial.fields["left"][0].demand.object != shared || saved.fields["right"][0].demand.object != shared || shared.fields["owner"][0].demand.object != saved {
 		t.Fatal("capturing nested tasks must freeze slots but keep query and alias identity")
+	}
+}
+
+func TestProjectionAwaitCaptureLazyAliases(t *testing.T) {
+	a := loadDemandAnalysis{objectStorage: true}
+	first := newLoadObject(nil)
+	value := []loadOrigin{loadObjectOrigin(first)}
+	copied := copyLoadObjectSlots(value, false)
+	frozen := newLoadCapture()
+	left := frozen.origins(value)[0].demand.object
+	right := frozen.origins(copied)[0].demand.object
+	member := &ast.MemberExpr{Field: "author"}
+	member.SetTypeTag("Author")
+	author := a.objectField(left, member)[0].demand.object
+	if a.objectField(right, member)[0].demand.object != author {
+		t.Fatal("a lazy member shared by two value copies split on replay")
+	}
+	if a.objectField(first, member)[0].demand.object == author {
+		t.Fatal("replay must isolate lazy members from later writes")
+	}
+	right.set("author", nil)
+	if a.objectField(left, member)[0].demand.object != author {
+		t.Fatal("overriding a copied slot changed the original")
 	}
 }
 
@@ -215,8 +300,8 @@ func TestProjectionRepeatedStorageReusesTraversal(t *testing.T) {
 	owners := [2]*loadObject{newLoadObject(nil), newLoadObject(nil)}
 	site := loadWriteSite{statement: &ast.AssignStmt{}}
 	value := []loadOrigin{loadObjectOrigin(node)}
-	repeated := loadRepetition{await: &loadAwaitGroup{}}
-	repeated.await.root = &repeated
+	repeated := loadRepetition{await: &loadAwaitTasks{group: &loadAwaitGroup{}}}
+	repeated.await.group.root = &repeated
 	for _, owner := range owners {
 		if !repeated.recordSources(site, owner, value) {
 			t.Fatal("a distinct receiver must record its own source")
@@ -300,5 +385,99 @@ func TestProjectionScopeSkipsScalarPredicates(t *testing.T) {
 		if reads := c.scopeReads(scope); reads.queries != nil || state.reads != nil {
 			t.Fatalf("unexpected query plan for scalar %T", value)
 		}
+	}
+}
+
+// Destructuring binds aliases of a single result. A discarded alias adds
+// no dependency, and a lambda parameter shadows the task of the same name.
+func TestProjectionAwaitDependencyLevels(t *testing.T) {
+	statements := []ast.Stmt{
+		&ast.ValStmt{Names: []string{"left", "_", "right"}, Value: &ast.Ident{Name: "outside"}},
+		&ast.ValStmt{Name: "next", Value: &ast.Ident{Name: "right"}},
+		&ast.ExprStmt{Expr: &ast.LambdaExpr{Params: []string{"next"}, Body: &ast.Block{Stmts: []ast.Stmt{
+			&ast.ExprStmt{Expr: &ast.Ident{Name: "next"}},
+		}}}},
+		&ast.ExprStmt{Expr: &ast.Ident{Name: "left"}},
+		&ast.ExprStmt{Expr: &ast.Ident{Name: "next"}},
+	}
+	levels, count, future := loadAwaitLevels(statements)
+	if count != 3 || !slices.Equal(levels, []int{0, 1, 0, 1, 2}) {
+		t.Fatalf("invalid dependencies: %v", levels)
+	}
+	groups, end := groupAwaitLevels(statements, levels, count, 2, future)
+	if end != 5 || !slices.Equal(groups[0].results, []int{2}) || !slices.Equal(groups[1].results, []int{3}) || !slices.Equal(groups[2].results, []int{4}) {
+		t.Fatalf("result positions moved after an earlier batch: %v", groups)
+	}
+}
+
+// A dependency chain followed by independent bindings must not allocate
+// one shadow per (task, declaration) pair when no task uses those names.
+func TestProjectionAwaitSparseShadows(t *testing.T) {
+	var statements []ast.Stmt
+	previous := "outside"
+	for i := range 128 {
+		name := "a" + strconv.Itoa(i)
+		statements = append(statements, &ast.ValStmt{Name: name, Value: &ast.Ident{Name: previous}})
+		previous = name
+	}
+	for i := range 128 {
+		statements = append(statements, &ast.ValStmt{Name: "b" + strconv.Itoa(i), Value: &ast.Ident{Name: "outside"}})
+	}
+	levels, count, future := loadAwaitLevels(statements)
+	groups, _ := groupAwaitLevels(statements, levels, count, 0, future)
+	if count != 128 {
+		t.Fatalf("unexpected number of levels: %d", count)
+	}
+	for i, group := range groups {
+		if len(group.shadows) != 0 {
+			t.Fatalf("unreferenced names introduced %d shadows at level %d", len(group.shadows), i)
+		}
+	}
+}
+
+func TestProjectionAwaitWideGroup(t *testing.T) {
+	tasks := &loadAwaitTasks{body: &ast.Block{Stmts: make([]ast.Stmt, 12)}}
+	left, right := loadObjectOrigin(newLoadObject(nil)), loadObjectOrigin(newLoadObject(nil))
+	shared, fresh := newLoadObject(nil), newLoadObject(nil)
+	for i := range 12 {
+		name := strconv.Itoa(i)
+		tasks.record(i, shared, name, nil, []loadOrigin{left})
+		tasks.record(i, shared, name, nil, []loadOrigin{right})
+		tasks.record((i+1)%12, shared, name, nil, []loadOrigin{right})
+		tasks.record(i, fresh, name, nil, []loadOrigin{right})
+	}
+	snapshot := newLoadCapture()
+	saved := snapshot.origins([]loadOrigin{loadObjectOrigin(shared)})[0].demand.object
+	tasks.freeze(snapshot)
+	if len(tasks.slots) != 12 {
+		t.Fatalf("expected only captured fields, got %d", len(tasks.slots))
+	}
+	for i := range 12 {
+		name := strconv.Itoa(i)
+		tasks.restore(i, i)
+		origins := saved.fields[name]
+		if len(origins) != 1 || origins[0].demand.object != snapshot.objects[right.demand.object] {
+			t.Fatalf("task %d did not see its sibling's isolated write", i)
+		}
+		tasks.restore(i, -1)
+		if len(saved.fields[name]) != 2 {
+			t.Fatalf("task %d did not join both writes", i)
+		}
+	}
+	tasks.record(0, saved, "0", nil, []loadOrigin{left})
+	if len(tasks.slots) != 12 {
+		t.Fatal("a repeated write created another field after snapshotting")
+	}
+}
+
+func TestProjectionAwaitSmallGroup(t *testing.T) {
+	tasks := &loadAwaitTasks{body: &ast.Block{Stmts: make([]ast.Stmt, 2)}}
+	owner := newLoadObject(nil)
+	for i := range 12 {
+		tasks.record(i%2, owner, strconv.Itoa(i), nil, []loadOrigin{loadObjectOrigin(owner)})
+	}
+	tasks.restore(0, 0)
+	if len(owner.fields) != 6 {
+		t.Fatalf("expected only the six fields written by task 0, got %v", owner.keys)
 	}
 }

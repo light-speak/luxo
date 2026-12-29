@@ -44,7 +44,7 @@ func (repeated *loadRepetition) recordSources(statement loadWriteSite, owner *lo
 	} else {
 		// Sibling writes and replays can reuse the traversal maps. The
 		// underlying slots may change between writes, so retain no entries.
-		walk := &repeated.await.sources
+		walk := &repeated.await.group.sources
 		tree, _ = walk.record(previous, origins)
 		clear(walk.memo)
 	}

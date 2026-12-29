@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"maps"
+	"slices"
 
 	"github.com/light-speak/luxo/pkg/ast"
 )
@@ -13,26 +14,28 @@ type loadRepetition struct {
 	depth     int
 	changed   bool
 	replaying bool
-	await     *loadAwaitGroup
+	await     *loadAwaitTasks
 }
 
 func (a *loadDemandAnalysis) repeatedBlock(bindings map[string][]loadOrigin, visit func(map[string][]loadOrigin) []loadOrigin) []loadOrigin {
-	return a.storageFlow(bindings, false, visit)
+	return a.storageFlow(bindings, nil, visit)
 }
 
-func (a *loadDemandAnalysis) storageFlow(bindings map[string][]loadOrigin, concurrent bool, visit func(map[string][]loadOrigin) []loadOrigin) []loadOrigin {
+func (a *loadDemandAnalysis) storageFlow(bindings map[string][]loadOrigin, await *ast.Block, visit func(map[string][]loadOrigin) []loadOrigin) []loadOrigin {
 	if !a.objectStorage || !a.storageWrites {
 		return visit(bindings)
 	}
 	parent := a.repeated
 	inherited := parent != nil && parent.replaying || a.writebacks != nil && a.writebacks.replaying()
-	if inherited && !concurrent {
+	if inherited && await == nil && !a.replayLoopInAwait() {
 		return visit(bindings)
 	}
 	// A loop-carried input may first reach a task-local object on replay.
 	repeated := loadRepetition{parent: parent, depth: len(a.scopes), bindings: bindings, replaying: inherited}
-	if concurrent {
-		repeated.await = &loadAwaitGroup{root: &repeated}
+	if await != nil {
+		group := &loadAwaitGroup{root: &repeated}
+		group.tasks = loadAwaitTasks{group: group, body: await}
+		repeated.await = &group.tasks
 	}
 	a.repeated = &repeated
 	result := visit(maps.Clone(bindings))
@@ -58,6 +61,32 @@ func (a *loadDemandAnalysis) storageFlow(bindings map[string][]loadOrigin, concu
 	return result
 }
 
+// An await task starts from its own entry again, so its loop has to recover
+// loop-carried values locally. An enclosing loop still owns its own replay.
+func (a *loadDemandAnalysis) replayLoopInAwait() bool {
+	if repeat := a.repeated.replayingOwner(); repeat != nil {
+		return repeat.await != nil && repeat.await.active != 0
+	}
+	if a.writebacks == nil || a.writebacks.calls.replaying {
+		return false
+	}
+	for _, loop := range slices.Backward(a.writebacks.loops) {
+		if repeat := loop.repeated.replayingOwner(); repeat != nil {
+			return repeat.await != nil && repeat.await.active != 0
+		}
+	}
+	return false
+}
+
+func (repeated *loadRepetition) replayingOwner() *loadRepetition {
+	for repeat := repeated; repeat != nil; repeat = repeat.parent {
+		if repeat.replaying {
+			return repeat
+		}
+	}
+	return nil
+}
+
 func (a *loadDemandAnalysis) recordRepeatedWrite(object *loadObject, statement *ast.AssignStmt, depth int, value []loadOrigin) {
 	site := loadWriteSite{statement: statement}
 	if a.writebacks != nil {
@@ -77,15 +106,18 @@ func (repeated *loadRepetition) recordWrite(scopes []map[string][]loadOrigin, ob
 	for repeat := repeated; repeat != nil; repeat = repeat.parent {
 		if depth < repeat.depth && (object == nil || repeat.containsObject(scopes[:repeat.depth], object)) {
 			owner = repeat
+			if object != nil && repeat.await != nil && repeat.await.active != 0 {
+				repeat.await.recordField(object, statement, value)
+			}
 		}
 	}
 	if owner == nil {
 		return
 	}
-	if owner.await != nil && owner.await.root != owner {
+	if owner.await != nil && owner.await.group.root != owner {
 		// The call site, not a fresh wrapper, identifies a nested write.
 		// Retain a snapshot only when it will carry a new source forward.
-		if owner.await.root.recordSources(statement, nil, value) {
+		if owner.await.group.root.recordSources(statement, nil, value) {
 			owner.changed = true
 		}
 		return

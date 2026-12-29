@@ -329,6 +329,11 @@ func (a *loadDemandAnalysis) assignObject(base []loadOrigin, member *ast.MemberE
 			a.consume(bound)
 			a.propagateExternal(bound)
 		}
+		merge := a.controlDepth != 0 || statement.Op != "="
+		var prior []loadOrigin
+		if merge {
+			prior = a.objectField(object, member)
+		}
 		if a.repeated != nil {
 			a.recordRepeatedWrite(object, statement, -1, bound)
 		}
@@ -338,8 +343,8 @@ func (a *loadDemandAnalysis) assignObject(base []loadOrigin, member *ast.MemberE
 				markStoredOrigins(bound)
 			}
 		}
-		if a.controlDepth != 0 || statement.Op != "=" {
-			bound = mergeLoadOrigins(a.objectField(object, member), bound)
+		if merge {
+			bound = mergeLoadOrigins(prior, bound)
 		}
 		origin.demand.object.set(member.Field, bound)
 	}

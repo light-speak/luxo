@@ -10,7 +10,7 @@ const writebackClientModels = `
 model Publisher @noTime { id: Int @id name: String }
 model Author @noTime { id: Int @id publisherId: Int publisher: Publisher? @by(publisherId -> id) }
 model Article @noTime { id: Int @id authorId: Int author: Author? @by(authorId -> id) }
-model Holder @noTime { id: Int @id article: Article? @by(id -> id) }
+model Holder @noTime { id: Int @id article: Article? @by(id -> id) other: Article? @by(id -> id) }
 type Pair { left: Article? right: Article? }
 fn populate(holder: Holder): Boolean {
   holder.article = Article.where(id: holder.id).first()
@@ -414,6 +414,262 @@ api observeOuterAlias(): String {
   if number == 1 { return name }
   return ""
 }
+` + writebackTouchOther + `api observeOuterWriter(): String {
+  val before = Holder { id: 1, article: null }
+  val alias = before
+  val (name, touched) = await { stagedFor(before) touchOther(alias) }
+  if touched == 1 { return name }
+  return ""
+}
+api observeOuterStatement(): Int {
+  val before = Holder { id: 1, article: null }
+  await {
+    val _ = stagedFor(before)
+    val _ = touchOther(before)
+  }
+  return before.article?.id ?: 0
+}
+fn readSiblingThenReplace(ready: Channel<Int>, before: Holder): String {
+  val _ = <-ready
+  val inner = Holder { id: 1, article: null }
+  val signal: Channel<Int> = Channel(0)
+  val (name, sent) = await { publisherAfterSignal(signal, inner) transferThenSignal(signal, inner, before.article) }
+  val later = Holder { id: 2, article: null }
+  populate(later)
+  val item = later.article ?: throw error.NotFound
+  before.article = item
+  if sent == 1 && item.id == 2 { return name }
+  return ""
+}
+api observeSiblingWriter(): String {
+  val before = Holder { id: 1, article: null }
+  val alias = before
+  val ready: Channel<Int> = Channel(0)
+  val (name, sent) = await { readSiblingThenReplace(ready, before) populateThenSignal(ready, alias) }
+  if sent == 1 { return name }
+  return ""
+}
+fn runNestedStage(before: Holder): String {
+  val (name, touched) = await { stagedFor(before) touchOther(before) }
+  if touched == 1 { return name }
+  return ""
+}
+fn touchOutside(before: Holder, outside: Holder): Int {
+  outside.other = null
+  return before.id
+}
+api observeNestedWriter(): String {
+  val before = Holder { id: 1, article: null }
+  val outside = Holder { id: 2, article: null }
+  val (name, touched) = await { runNestedStage(before) touchOutside(before, outside) }
+  if touched == 1 { return name }
+  return ""
+}
+fn readLoopHandoff(ready: Channel<Int>, origin: Holder, carried: Holder): String {
+  val _ = <-ready
+  var name = ""
+  for step in [1, 2] {
+    if step == 2 { name = carried.article?.author?.publisher?.name ?: "missing" }
+    carried.article = origin.article
+  }
+  return name
+}
+api observeLoopHandoff(): String {
+  val origin = Holder { id: 1, article: null }
+  val carried = Holder { id: 2, article: null }
+  val ready: Channel<Int> = Channel(0)
+  val (name, sent) = await { readLoopHandoff(ready, origin, carried) populateThenSignal(ready, origin) }
+  if sent == 1 { return name }
+  return ""
+}
+`
+
+const writebackTouchOther = `fn touchOther(holder: Holder): Int {
+  holder.other = null
+  return 1
+}
+`
+
+const writebackJoinedQueries = `
+fn publishBeforeRebind(before: Holder, output: Channel<String>): Int {
+  val gate: Channel<Int> = Channel(0)
+  val (name, sent) = await { publisherAfterSignal(gate, before) populateThenSignal(gate, before) }
+  output <- name
+  return sent
+}
+fn runAwaitRebind(input: Holder): String {
+  var before = input
+  val output: Channel<String> = Channel(1)
+  await {
+    val _ = publishBeforeRebind(before, output)
+    val later = Holder { id: 2, article: null }
+    val _ = populate(later)
+    before = later
+  }
+  val item = before.article ?: throw error.NotFound
+  val name = <-output
+  if item.id == 2 { return name }
+  return ""
+}
+api observeConditionalRebind(): String {
+  var before = Holder { id: 1, article: null }
+  val output: Channel<String> = Channel(1)
+  await {
+    val _ = publishBeforeRebind(before, output)
+    val later = Holder { id: 2, article: null }
+    val _ = populate(later)
+    if later.id == 2 { before = later }
+  }
+  val item = before.article ?: throw error.NotFound
+  val name = <-output
+  if item.id == 2 { return name }
+  return ""
+}
+api observeFieldAfterJoin(): String {
+  val before = Holder { id: 1, article: null }
+  val output: Channel<String> = Channel(1)
+  await {
+    val _ = publishBeforeRebind(before, output)
+    val later = Holder { id: 2, article: null }
+    val _ = populate(later)
+    before.article = later.article
+  }
+  val item = before.article ?: throw error.NotFound
+  val name = <-output
+  if item.id == 2 { return name }
+  return ""
+}
+api observeJoinedTuple(): String {
+  val before = Holder { id: 1, article: null }
+  val output: Channel<String> = Channel(1)
+  val (sent, item) = await {
+    publishBeforeRebind(before, output)
+    val later = Holder { id: 2, article: null }
+    val _ = populate(later)
+    before.article = later.article
+    later.article ?: throw error.NotFound
+  }
+  val name = <-output
+  if sent == 1 && item.id == 2 { return name }
+  return ""
+}
+api observeAwaitRebind(): String {
+  return runAwaitRebind(Holder { id: 1, article: null })
+}
+api observeNestedAwaitRebind(): String {
+  val before = Holder { id: 1, article: null }
+  val (name, touched) = await { runAwaitRebind(before) touchOther(before) }
+  if touched == 1 { return name }
+  return ""
+}
+api observeAwaitLocal(): String {
+  val ready: Channel<Int> = Channel(0)
+  var name = ""
+  await {
+    val before = Holder { id: 1, article: null }
+    val observed = publisherAfterSignal(ready, before)
+    val _ = populateThenSignal(ready, before)
+    name = observed
+  }
+  return name
+}
+api observeAwaitLocalTuple(): String {
+  val ready: Channel<Int> = Channel(0)
+  val (entered, seen, sent) = await {
+    val before = Holder { id: 1, article: null }
+    before.id
+    publisherAfterSignal(ready, before)
+    populateThenSignal(ready, before)
+  }
+  if entered == sent { return seen }
+  return ""
+}
+fn chooseAfter(token: Int, holder: Holder): Article {
+  if token != 1 { throw error.Conflict }
+  return holder.article ?: throw error.NotFound
+}
+api observeAwaitLexical(): String {
+  val before = Holder { id: 1, article: null }
+  populate(before)
+  val (item, id, alt) = await {
+    val token = 1
+    chooseAfter(token, before)
+    val before = Holder { id: 2, article: null }
+    7
+    before.id
+  }
+  val author = item.author ?: throw error.NotFound
+  val publisher = author.publisher ?: throw error.NotFound
+  if id == 7 && alt == 2 { return publisher.name }
+  return ""
+}
+fn replaceAfterLevel(before: Holder, completed: Boolean): Int {
+  if !completed { throw error.Conflict }
+  val later = Holder { id: 2, article: null }
+  populate(later)
+  val item = later.article ?: throw error.NotFound
+  before.article = item
+  return item.id
+}
+api observeAwaitDependentLevel(): String {
+  val before = Holder { id: 1, article: null }
+  val output: Channel<String> = Channel(1)
+  var id = 0
+  await {
+    val sent = publishBeforeRebind(before, output)
+    val replaced = replaceAfterLevel(before, sent == 1)
+    id = replaced
+  }
+  val name = <-output
+  val item = before.article ?: throw error.NotFound
+  if id == 2 && item.id == 2 { return name }
+  return ""
+}
+api observeAwaitIndependentLevel(): String {
+  val before = Holder { id: 1, article: null }
+  val ready: Channel<Int> = Channel(0)
+  var name = ""
+  var id = 0
+  await {
+    val observed = forwardAfterSignal(ready, before)
+    val replaced = replaceAfterLevel(before, observed == "North")
+    val _ = populateThenSignal(ready, before)
+    name = observed
+    id = replaced
+  }
+  val item = before.article ?: throw error.NotFound
+  if id == 2 && item.id == 2 { return name }
+  return ""
+}
+fn readBeforeLevelShadow(marker: Int, ready: Channel<Int>, holder: Holder): String {
+  if marker != 1 { throw error.Conflict }
+  return publisherAfterSignal(ready, holder)
+}
+fn fillBeforeLevelShadow(marker: Int, ready: Channel<Int>, holder: Holder): Int {
+  if marker != 1 { throw error.Conflict }
+  return populateThenSignal(ready, holder)
+}
+fn nestedAwaitLevelShadow(source: Holder): String {
+  val before = Holder { id: source.id, article: null }
+  val ready: Channel<Int> = Channel(0)
+  var name = ""
+  await {
+    val marker = 1
+    val observed = readBeforeLevelShadow(marker, ready, before)
+    val filled = fillBeforeLevelShadow(marker, ready, before)
+    val before = Holder { id: 2, article: null }
+    val shadowID = before.id + marker - 1
+    if filled != 1 || shadowID != 2 { throw error.Conflict }
+    name = observed
+  }
+  return name
+}
+api observeAwaitNestedLevelShadow(): String {
+  val source = Holder { id: 1, article: null }
+  val (name, touched) = await { nestedAwaitLevelShadow(source) touchOther(source) }
+  if touched == 1 { return name }
+  return ""
+}
 `
 
 func sharedWriteGraph(depth int) string {
@@ -474,6 +730,14 @@ func BenchmarkAwaitWritebackProjection(b *testing.B) {
 	benchmarkWritebackProjection(b, writebackClientModels+writebackSignalQueries)
 }
 
+func BenchmarkAwaitSiblingProjection(b *testing.B) {
+	benchmarkWritebackProjection(b, writebackClientModels+writebackSignalQueries+writebackStageObservers)
+}
+
+func BenchmarkAwaitJoinedProjection(b *testing.B) {
+	benchmarkWritebackProjection(b, writebackClientModels+writebackSignalQueries+writebackTouchOther+writebackJoinedQueries)
+}
+
 func BenchmarkScopedWritebackProjection(b *testing.B) {
 	benchmarkWritebackProjection(b, writebackClientModels+writebackScopeQueries)
 }
@@ -486,12 +750,12 @@ api chosenGates(): Int @scope(chosen) { return Gate.count() }
 }
 
 func TestGeneratedQueryWritebackClientFields(t *testing.T) {
-	runGeneratedFixture(t, writebackClientModels+writebackSharedQueries+writebackCheckedQueries+writebackScopeQueries+writebackSignalQueries+writebackStageObservers, writebackClientAssertions, StableIDs{ModelFields: map[string]map[string]int{
+	runGeneratedFixture(t, writebackClientModels+writebackSharedQueries+writebackCheckedQueries+writebackScopeQueries+writebackSignalQueries+writebackStageObservers+writebackJoinedQueries, writebackClientAssertions, StableIDs{ModelFields: map[string]map[string]int{
 		"Gate":      {"id": 1},
 		"Publisher": {"id": 1, "name": 2},
 		"Author":    {"id": 1, "publisherId": 2, "publisher": 3},
 		"Article":   {"id": 1, "authorId": 2, "author": 3},
-		"Holder":    {"id": 1, "article": 2},
+		"Holder":    {"id": 1, "article": 2, "other": 3},
 		"Pair":      {"left": 1, "right": 2},
 		"Draft":     {"id": 1, "title": 2, "approved": 3, "revision": 4, "authorId": 5, "author": 6},
 		"DraftBox":  {"id": 1, "draft": 2},
@@ -581,6 +845,22 @@ func TestCallerSelection(t *testing.T) {
   {"outerStages", "", "\"North\"", 4},
   {"observeOuterId", "", "\"North\"", 4},
   {"observeOuterAlias", "", "\"North\"", 4},
+  {"observeOuterWriter", "", "\"North\"", 4},
+  {"observeOuterStatement", "", "2", 4},
+  {"observeSiblingWriter", "", "\"North\"", 4},
+  {"observeNestedWriter", "", "\"North\"", 4},
+  {"observeLoopHandoff", "", "\"North\"", 3},
+  {"observeConditionalRebind", "", "\"North\"", 4},
+  {"observeJoinedTuple", "", "\"North\"", 4},
+  {"observeFieldAfterJoin", "", "\"North\"", 4},
+  {"observeAwaitRebind", "", "\"North\"", 4},
+  {"observeNestedAwaitRebind", "", "\"North\"", 4},
+  {"observeAwaitLexical", "", "\"North\"", 3},
+  {"observeAwaitLocal", "", "\"North\"", 3},
+  {"observeAwaitLocalTuple", "", "\"North\"", 3},
+  {"observeAwaitDependentLevel", "", "\"North\"", 4},
+  {"observeAwaitIndependentLevel", "", "\"North\"", 4},
+  {"observeAwaitNestedLevelShadow", "", "\"North\"", 3},
   {"repeatedHandoff", "", "4", 2},
   {"handoff", "", "4", 1},
   {"handoffArticle", "id", "{\"id\":2}", 1},
@@ -634,7 +914,22 @@ func TestCallerSelection(t *testing.T) {
     if strings.Contains(sink.statements[0],"approved") || strings.Contains(sink.statements[0],"revision") {
      t.Fatalf("unrelated caller read private fields: %v",sink.statements)
     }
-   case "outerStages","observeOuterId","observeOuterAlias","stages","separateHandoffs":
+   case "observeOuterWriter","observeOuterStatement","observeSiblingWriter","observeNestedWriter":
+    if !strings.HasPrefix(sink.statements[3], "SELECT \"id\" FROM \"articles\"") {
+     t.Fatalf("post-await article must read only id: %v", sink.statements)
+    }
+   case "observeAwaitDependentLevel","observeAwaitIndependentLevel":
+    if !strings.Contains(sink.statements[0], "\"author_id\"") || !strings.Contains(sink.statements[0], "FROM \"articles\"") ||
+       !strings.Contains(sink.statements[1], "FROM \"authors\"") || !strings.Contains(sink.statements[2], "FROM \"publishers\"") ||
+       !strings.HasPrefix(sink.statements[3], "SELECT \"id\" FROM \"articles\"") {
+     t.Fatalf("first level must hydrate North before the dependent ID-only read: %v", sink.statements)
+    }
+   case "observeAwaitNestedLevelShadow":
+    if !strings.Contains(sink.statements[0], "\"author_id\"") || !strings.Contains(sink.statements[0], "FROM \"articles\"") ||
+       !strings.Contains(sink.statements[1], "FROM \"authors\"") || !strings.Contains(sink.statements[2], "FROM \"publishers\"") {
+     t.Fatalf("nested replay must retain the handoff to the pre-shadow holder: %v", sink.statements)
+    }
+   case "outerStages","observeOuterId","observeOuterAlias","observeAwaitRebind","observeNestedAwaitRebind","observeConditionalRebind","observeJoinedTuple","observeFieldAfterJoin","stages","separateHandoffs":
     articles, authors := 0,0
     for _,sql:=range sink.statements{
      if strings.Contains(sql, "FROM \"articles\""){
