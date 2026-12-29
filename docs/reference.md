@@ -862,7 +862,9 @@ Append `test-change` to the last command to change only the greeting test input 
 
 The example fingerprints the Go files and embedded data selected by `go list -deps -test`, including imports from the application and local replacements. The verified Luxo outputs for this fixture are tracked through the behavior plan. If your runner cannot account for other inputs, such as files read at runtime or C headers outside the package, run the full suite and leave the corresponding input digest unset. Run `bash tests/shadow-test-plan/verify_dependencies.sh` to check Go input selection without compiling the service.
 
-Run `bash tests/shadow-test-plan/verify_receipts.sh` to check skipped tests, cached results and teardown failures without compiling the service. Replay from the Go test cache produces no new receipts for that package, even with coverage enabled.
+The example inventories Go tests by package import path and top-level test name. It includes subtests in the parent result. A skipped or unfinished subtest prevents a passing parent receipt, and a missing or duplicate top-level result makes the suite incomplete. A failure receipt requires an observed top-level failure.
+
+Run `bash tests/shadow-test-plan/verify_receipts.sh` to check subtests, missing results, cached results and teardown failures without compiling the service. Replay from the Go test cache produces no new receipts for that package, even with coverage enabled.
 
 ### Encrypted fields
 

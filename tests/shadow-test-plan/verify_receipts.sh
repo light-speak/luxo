@@ -6,31 +6,73 @@ demo=$(cd "$(dirname "$0")" && pwd -P)
 classifier=${1:-"$demo/receipts.jq"}
 plan='{"plan":{"target":"target-revision","decisions":[
   {"id":"checks/TestGreeting","inputKey":"greeting-key"},
-  {"id":"checks/TestStatus","inputKey":"status-key"},
-  {"id":"cached/TestCached","inputKey":"cached-key"}
+  {"id":"checks/TestStatus","inputKey":"status-key"}
 ]}}'
+cached_plan=$(jq -c '.plan.decisions += [{id:"cached/TestCached",inputKey:"cached-key"}]' <<< "$plan")
 
 classify() {
   jq -s --arg run target-run --argjson code "$1" --arg teardown_package checks \
-    --slurpfile plan <(printf '%s\n' "$plan") -f "$classifier"
+    --slurpfile plan <(printf '%s\n' "${2:-$plan}") -f "$classifier"
 }
 
 check() {
   local mode=$1 code=$2 package_result=$3 greeting=$4 status=$5 expected_suite=$6 expected_receipts=$7
   local extra_events=${8:-'[]'}
+  local inventory=${9:-$plan}
   local actual
   actual=$(
     jq -nc --arg mode "$mode" --arg package "$package_result" --arg greeting "$greeting" --arg status "$status" \
       --argjson extra "$extra_events" '
       def event($action): {Action: $action, Package: "checks"};
-      def test($name; $result): (event("run"), event($result)) + {Test: $name};
+      def action($name; $action): event($action) + {Test: $name};
+      def test($name; $result): action($name; "run"), action($name; $result);
       def teardown: event("output") + {Output: "luxo-shadow: teardown completed\n"};
+      def greeting:
+        if $mode == "test-end-before-start" then
+          [test("TestGreeting"; $greeting)] | reverse[]
+        elif $mode == "empty-checks" or $mode == "not-run" then empty
+        elif $mode == "orphan-child" then test("TestGreeting/language"; "pass")
+        elif $mode == "child-after-parent" then
+          test("TestGreeting"; $greeting), test("TestGreeting/language"; "pass")
+        elif $mode == "child-before-parent" then
+          test("TestGreeting/language"; "pass"), test("TestGreeting"; $greeting)
+        elif $mode == "duplicate-parent-pass" or $mode == "duplicate-parent-fail" then
+          action("TestGreeting"; "run"), action("TestGreeting"; "pause"),
+          action("TestGreeting"; "run"), action("TestGreeting"; "pause"),
+          action("TestGreeting"; "cont"), action("TestGreeting"; $greeting),
+          action("TestGreeting"; "cont"), action("TestGreeting"; "pass")
+        elif $mode == "parallel-child-abort" or $mode == "parent-failure-unfinished-child" then
+          action("TestGreeting"; "run"),
+          test("TestGreeting/language"; "fail"),
+          action("TestGreeting/region"; "run"), action("TestGreeting/region"; "pause"),
+          action("TestGreeting/region"; "cont"),
+          (if $mode == "parent-failure-unfinished-child" then action("TestGreeting"; "fail") else empty end)
+        elif $mode == "parallel-children-pass" or $mode == "parallel-children-skip" then
+          action("TestGreeting"; "run"),
+          action("TestGreeting/language"; "run"), action("TestGreeting/language"; "pause"),
+          action("TestGreeting/language#01"; "run"), action("TestGreeting/language#01"; "pause"),
+          action("TestGreeting/language"; "cont"), action("TestGreeting/language#01"; "cont"),
+          action("TestGreeting/language"; "pass"),
+          action("TestGreeting/language#01"; if $mode == "parallel-children-skip" then "skip" else "pass" end),
+          action("TestGreeting"; $greeting)
+        elif $mode == "child-pass" or $mode == "child-fail" or $mode == "child-skip"
+             or $mode == "child-mixed" or $mode == "grandchild-skip" or $mode == "slash-child" then
+          action("TestGreeting"; "run"),
+          (if $mode == "grandchild-skip" then
+             action("TestGreeting/language"; "run"), test("TestGreeting/language/french"; "skip"),
+             action("TestGreeting/language"; "pass")
+           elif $mode == "slash-child" then test("TestGreeting/language/french"; "pass")
+           elif $mode == "child-mixed" then
+             test("TestGreeting/language"; "fail"), test("TestGreeting/region"; "skip")
+           else test("TestGreeting/language"; ($mode | split("-")[1]))
+           end),
+          action("TestGreeting"; $greeting)
+        else test("TestGreeting"; $greeting)
+        end;
       $extra[],
       event("start"),
       (if $mode == "early-marker" then teardown else empty end),
-      (if $mode == "test-end-before-start" then
-        [test("TestGreeting"; $greeting)] | reverse[]
-      elif $mode != "empty-checks" then test("TestGreeting"; $greeting) else empty end),
+      greeting,
       (if $mode != "empty-checks" then test("TestStatus"; $status) else empty end),
       (if $mode == "end-before-marker" then event($package) else empty end),
       (if $mode == "suite" or $mode == "fail-suite" or $mode == "missing-marker"
@@ -51,7 +93,7 @@ check() {
       else empty end),
       (if $mode == "duplicate-end" then event($package) else empty end),
       (if $mode != "end-before-marker" then event($package) else empty end)
-    ' | classify "$code"
+    ' | classify "$code" "$inventory"
   )
   if ! jq -e --arg suite "$expected_suite" --argjson receipts "$expected_receipts" '
     .suite == {runId: "target-run", status: $suite} and (.results | map_values(.passed)) == $receipts
@@ -75,6 +117,25 @@ check cached     0 pass pass pass passed     '{}'
 check cached-coverage  0 pass pass pass passed '{}'
 check fresh-coverage   0 pass pass pass passed "$passed"
 check fresh-cached-log 0 pass pass pass passed "$passed"
+only_status='{"checks/TestStatus":true}'
+check child-pass 0 pass pass pass passed "$passed"
+check child-fail 1 fail fail pass failed "$failed"
+check child-skip 0 pass pass pass incomplete "$only_status"
+check child-mixed 1 fail fail pass incomplete "$failed"
+check grandchild-skip 0 pass pass pass incomplete "$only_status"
+check slash-child 0 pass pass pass passed "$passed"
+check parallel-children-pass 0 pass pass pass passed "$passed"
+check parallel-children-skip 0 pass pass pass incomplete "$only_status"
+check parallel-child-abort 1 fail pass pass incomplete "$only_status"
+check parent-failure-unfinished-child 1 fail fail pass incomplete "$failed"
+check orphan-child 0 pass pass pass incomplete "$only_status"
+check child-after-parent 0 pass pass pass incomplete "$only_status"
+check child-before-parent 0 pass pass pass incomplete "$only_status"
+check duplicate-parent-pass 0 pass pass pass incomplete "$only_status"
+check duplicate-parent-fail 1 fail fail pass incomplete "$failed"
+check not-run 0 pass pass pass incomplete "$only_status"
+removed_plan=$(jq -c '.plan.decisions[0].action = "review"' <<< "$plan")
+check not-run 0 pass pass pass passed "$only_status" '[]' "$removed_plan"
 cached_events='[
   {"Package":"cached","Action":"start"},
   {"Package":"cached","Action":"run","Test":"TestCached"},
@@ -82,11 +143,19 @@ cached_events='[
   {"Package":"cached","Action":"output","Output":"ok  \tcached\t(cached)\n"},
   {"Package":"cached","Action":"pass"}
 ]'
-check mixed-cache 1 fail fail pass failed "$failed" "$cached_events"
+check mixed-cache 1 fail fail pass failed "$failed" "$cached_events" "$cached_plan"
 
 unknown_events=$(jq -c 'map(if .Test then .Test = "TestUnregistered" else . end)' <<< "$cached_events")
-if rejected=$(jq -c '.[]' <<< "$unknown_events" | classify 0 2>&1); then
+if rejected=$(jq -c '.[]' <<< "$unknown_events" | classify 0 "$cached_plan" 2>&1); then
   printf 'Accepted an unregistered test in replayed events: %s\n' "$rejected" >&2
+  exit 1
+fi
+[[ "$rejected" == *"Go ran a test absent from the inventory"* ]]
+
+child_plan=$(jq -c '.plan.decisions[0].id += "/language"' <<< "$plan")
+if rejected=$(printf '%s\n' '{"Package":"checks","Action":"run","Test":"TestGreeting/language"}' |
+    classify 0 "$child_plan" 2>&1); then
+  printf 'Accepted a child without an inventoried top-level test: %s\n' "$rejected" >&2
   exit 1
 fi
 [[ "$rejected" == *"Go ran a test absent from the inventory"* ]]
