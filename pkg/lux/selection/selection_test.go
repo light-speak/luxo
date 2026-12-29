@@ -8,6 +8,42 @@ import (
 	"github.com/light-speak/luxo/pkg/lux/str"
 )
 
+func TestWithoutLoadedRelation(t *testing.T) {
+	for _, tc := range []struct {
+		name, requested, loaded, want string
+		absent                        bool
+	}{
+		{name: "fully loaded", requested: "parent{name}", loaded: "parent{name,id}"},
+		{name: "nested covered", requested: "parent{parent{name}}", loaded: "parent{id,parent{name}}"},
+		{name: "missing column", requested: "parent{name}", loaded: "parent{id}", want: "parent{name}"},
+		{name: "missing child", requested: "parent{parent{name}}", loaded: "parent{parent}", want: "parent{parent{name}}"},
+		{name: "missing relation", requested: "parent{name}", loaded: "author{name}", want: "parent{name}"},
+		{name: "partial grandchild cannot cover all", requested: "parent{parent}", loaded: "parent{parent{id}}", want: "parent{parent}"},
+		{name: "same child at different levels", requested: "parent{parent{id,name}}", loaded: "parent{name,parent{id}}", want: "parent{parent{id,name}}"},
+		{name: "known absent", requested: "parent{name},author{name}", absent: true, want: "author{name}"},
+		{name: "keep other fields", requested: "id,parent{name},author{name}", loaded: "parent{name}", want: "id,author{name}"},
+		{name: "relation not requested", requested: "id,parent", loaded: "parent{name}", want: "id,parent"},
+		{name: "keep preceding fields", requested: "id,parent{name}", loaded: "parent{name}", want: "id"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request, err := Parse(tc.requested)
+			if err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := Parse(tc.loaded)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := Format(WithoutLoadedRelation(request, loaded, "parent", tc.absent)); got != tc.want {
+				t.Fatalf("unloaded selection = %q, want %q", got, tc.want)
+			}
+			if got := Format(request); got != tc.requested {
+				t.Fatalf("request selection changed: %q", got)
+			}
+		})
+	}
+}
+
 func TestReadProjectionDefersOnlyResponseAggregates(t *testing.T) {
 	ledger := ReadProjection{
 		Stored: []*Field{{Name: "id"}, {Name: "ref"}},

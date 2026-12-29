@@ -10,7 +10,7 @@ import (
 func (queries queryDemands) relations(models map[string]*ast.ModelDecl) map[ast.Expr]loadProjection {
 	var selected map[ast.Expr]loadProjection
 	for expr, demand := range queries {
-		if !modelHasStoredRelations(models[demand.model], models) {
+		if demand.usedAs(loadRelationWalk) || !modelHasStoredRelations(models[demand.model], models) {
 			continue
 		}
 		paths := relationBusinessPaths(demand, models)
@@ -125,7 +125,12 @@ func (c *compiler) hydratedQuery(expr ast.Expr, value string) string {
 	}
 	// Assemble each query wrapper once, including the potentially large selection.
 	parts := make([]string, 0, 50)
-	parts = append(parts, "func() (", prefix, resultType.name, extra, ", error) {\n", result, " := ", value,
+	parts = append(parts, "func() (", prefix, resultType.name, extra, ", error) {\n")
+	if projection.relationWalk {
+		parts = append(parts, relationWalkFields, " := ", projection.logic, "\n")
+		projection.logic = relationWalkFields
+	}
+	parts = append(parts, result, " := ", value,
 		"\nif err != nil { return ", failure, " }\n")
 	if projection.shared {
 		// Build the shared suffixes once, after a successful nonempty
@@ -189,6 +194,9 @@ func (c *compiler) deferQueryResponseAggregates(expr ast.Expr, model string, pro
 // may receive additional business fields selected by its caller. Local load
 // batches resolve their own aggregates before returning individual rows.
 func (c *compiler) queryHydration(expr ast.Expr, model string, projection loadProjection) (aggregates, relations bool) {
+	if projection.relationWalk {
+		return false, true
+	}
 	m := c.models[model]
 	if !modelHasComputedAggregates(m) {
 		return false, true

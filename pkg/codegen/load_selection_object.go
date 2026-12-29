@@ -64,10 +64,15 @@ func walkLoadInputs(body *ast.Block, visit func(ast.Expr)) (storage, writes bool
 			}
 		},
 		Expr: func(expression ast.Expr) {
-			_, object := expression.(*ast.ObjectExpr)
-			storage = storage || object
-			if call, ok := expression.(*ast.CallExpr); ok && isLoadObjectConstructor(call) {
+			switch value := expression.(type) {
+			case *ast.ObjectExpr:
 				storage = true
+			case *ast.CallExpr:
+				storage = storage || isLoadObjectConstructor(value)
+			case *ast.BinaryExpr:
+				if structuredSend(value) {
+					storage, writes = true, true
+				}
 			}
 			visit(expression)
 		},
@@ -154,12 +159,29 @@ func (a *loadDemandAnalysis) objectFields(fields []*ast.NamedArg) []loadOrigin {
 	return []loadOrigin{loadObjectOrigin(object)}
 }
 
+// A list shares its storage, but a record is copied when put into a list,
+// bound to an iteration variable or stored as the result of a callback.
+func (a *loadDemandAnalysis) storedElement(expr ast.Expr) []loadOrigin {
+	return a.bindObject(a.expression(expr), expr, nil)
+}
+
+func (a *loadDemandAnalysis) listElements(origins []loadOrigin, list ast.Expr) []loadOrigin {
+	if len(origins) != 0 && origins[0].demand.object != nil && a.valueRecord(list.GetTypeTag()) {
+		return a.copyLoadObjectSlots(origins, true)
+	}
+	return origins
+}
+
+func (a *loadDemandAnalysis) valueRecord(name string) bool {
+	return name != "Channel" && a.models[name] == nil
+}
+
 func (a *loadDemandAnalysis) bindObject(origins []loadOrigin, expression ast.Expr, expected *ast.TypeRef) []loadOrigin {
 	if !a.loadObjectValue(origins, expression, expected) {
 		return origins
 	}
-	// A literal has just created unique slots; only existing values need a copy.
-	if _, fresh := expression.(*ast.ObjectExpr); fresh {
+	// Literals and channel receives already own their top-level slots.
+	if _, fresh := expression.(*ast.ObjectExpr); fresh || structuredReceive(expression) {
 		return origins
 	}
 	if call, ok := expression.(*ast.CallExpr); ok && isLoadObjectConstructor(call) {
@@ -169,13 +191,12 @@ func (a *loadDemandAnalysis) bindObject(origins []loadOrigin, expression ast.Exp
 }
 
 func (a *loadDemandAnalysis) loadObjectValue(origins []loadOrigin, expression ast.Expr, expected *ast.TypeRef) bool {
-	return len(origins) != 0 && origins[0].demand.object != nil && !expression.IsNullable() &&
-		a.models[expression.GetTypeTag()] == nil && (expected == nil || a.models[expected.Name] == nil)
+	return len(origins) != 0 && origins[0].demand.object != nil && !expression.IsListType() && !expression.IsNullable() && a.valueRecord(expression.GetTypeTag()) && (expected == nil || a.models[expected.Name] == nil)
 }
 
 func (a *loadDemandAnalysis) bindLoadAliases(scope map[string][]loadOrigin, names []string, origins []loadOrigin, expression ast.Expr, expected *ast.TypeRef) {
 	bound := a.bindObject(origins, expression, expected)
-	copySlots := len(names) > 1 && !expression.IsListType() && a.loadObjectValue(bound, expression, expected) &&
+	copySlots := len(names) > 1 && a.loadObjectValue(bound, expression, expected) &&
 		(expected == nil || !expected.Nullable && !expected.IsList)
 	if copySlots && len(bound) == 1 && bound[0].demand.object.initial == nil {
 		bindFreshLoadAliases(scope, names, bound)
@@ -226,11 +247,7 @@ func bindFreshLoadAliases(scope map[string][]loadOrigin, names []string, bound [
 		}
 		slot := &slots[0]
 		slots = slots[1:]
-		slot.object = *object
-		slot.object.origin.object = &slot.object
-		slot.origins[0] = bound[0]
-		slot.origins[0].demand = &slot.object.origin
-		scope[name] = slot.origins[:]
+		scope[name] = slot.bind(bound[0], true)
 	}
 }
 
@@ -253,22 +270,35 @@ func (a *loadDemandAnalysis) copyLoadObjectSlots(origins []loadOrigin, shareFres
 	return bound
 }
 
+// One record is the common case. Keep its binding and the object it
+// points to in a single allocation, as for aliases of a fresh literal.
+func (slot *loadAliasSlot) bind(origin loadOrigin, shareFresh bool) []loadOrigin {
+	slot.origins[0] = origin
+	slot.origins[0].demand = slot.object.copySlotsFrom(origin.demand.object, shareFresh)
+	return slot.origins[:]
+}
+
+func (dst *loadObject) copySlotsFrom(src *loadObject, shareFresh bool) *loadDemand {
+	if shareFresh && src.initial == nil {
+		src.shareInitialSlots()
+	} else {
+		src.initialFields()
+	}
+	*dst = *src
+	dst.loadObjectFields = src.loadObjectFields.clone()
+	dst.origin.object = dst
+	return &dst.origin
+}
+
 func copyLoadObjectSlots(origins []loadOrigin, shareFresh bool) []loadOrigin {
+	if len(origins) == 1 && origins[0].demand.object != nil {
+		return new(loadAliasSlot).bind(origins[0], shareFresh)
+	}
 	bound := slices.Clone(origins)
 	for index, origin := range bound {
-		object := origin.demand.object
-		if object == nil {
-			continue
+		if object := origin.demand.object; object != nil {
+			bound[index].demand = new(loadObject).copySlotsFrom(object, shareFresh)
 		}
-		if shareFresh && object.initial == nil {
-			object.shareInitialSlots()
-		} else {
-			object.initialFields()
-		}
-		copy := *object
-		copy.loadObjectFields = object.loadObjectFields.clone()
-		copy.origin.object = &copy
-		bound[index].demand = &copy.origin
 	}
 	return bound
 }
@@ -416,12 +446,12 @@ func (a *loadDemandAnalysis) assignObject(base []loadOrigin, member *ast.MemberE
 			prior = a.objectField(object, member)
 		}
 		if a.repeated != nil {
-			a.recordRepeatedWrite(object, statement, -1, bound)
+			a.recordRepeatedWrite(object, &statement.Pos, member.Field, -1, bound)
 		}
 		if a.writebacks != nil {
-			a.writebacks.recordRepeatedWrites(object, statement, bound)
+			a.writebacks.recordRepeatedWrites(object, &statement.Pos, member.Field, bound)
 			if calls := a.writebacks.calls; calls != nil && calls.current.fn != nil {
-				markStoredOrigins(bound)
+				markStoredOrigins(bound, false)
 			}
 		}
 		if merge {
@@ -439,7 +469,7 @@ func (a *loadDemandAnalysis) assignObjectBinding(scope map[string][]loadOrigin, 
 	expected := &ast.TypeRef{Name: target.GetTypeTag(), IsList: target.IsListType(), Nullable: target.IsNullable()}
 	bound := a.bindObject(value, statement.Value, expected)
 	if a.repeated != nil {
-		a.recordRepeatedWrite(nil, statement, depth, bound)
+		a.recordRepeatedWrite(nil, &statement.Pos, "", depth, bound)
 	}
 	if a.controlDepth != 0 {
 		bound = mergeLoadOrigins(previous, bound)

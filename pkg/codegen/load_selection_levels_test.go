@@ -99,9 +99,10 @@ fn phaseProbe(holder: Holder, other: Holder, gate: Channel<Int>): Int {
 			models, _ := collectInferredAPIs(input)
 			functions := collectFunctionDeclarations(input)
 			body := functions["phaseProbe"].Body.Stmts[0].(*ast.ValStmt).Value.(*ast.AwaitExpr).Body
+			effects, _ := queryWritebackFunctions(functions, models, usesStructuredChannels(input))
 			analysis := loadDemandAnalysis{
 				models: models, functions: functions, awaitTypes: generationTypes{models: models}, objectStorage: true, storageWrites: true,
-				writebacks: &loadWritebacks{effects: queryWritebackFunctions(functions, models)},
+				writebacks: &loadWritebacks{effects: effects},
 				scopes: []map[string][]loadOrigin{{
 					"holder": {loadObjectOrigin(newLoadObject(nil))},
 					"other":  {loadObjectOrigin(newLoadObject(nil))},

@@ -6,6 +6,7 @@ import (
 	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/semantic"
+	"github.com/light-speak/luxo/pkg/token"
 )
 
 type loadWritebacks struct {
@@ -29,11 +30,18 @@ func (types generationTypes) analyzeQueryWritebacks(result *semantic.Result, fun
 	if len(functions) == 0 || !hasWritebackRelations(models) {
 		return nil
 	}
-	effects := queryWritebackFunctions(functions, models)
-	if len(effects) == 0 {
+	channels := usesStructuredChannels(result)
+	effects, channelReaders := queryWritebackFunctions(functions, models, channels)
+	if len(effects) == 0 && !channelReaders {
 		return nil
 	}
+	if effects == nil {
+		effects = make(map[string]bool)
+	}
 	writebacks := &loadWritebacks{effects: effects, bodies: make(map[*ast.Block]queryDemands)}
+	if channels {
+		writebacks.calls = &writebackCalls{structuredChannels: true}
+	}
 	scopes := make(map[*ast.ScopeDecl]bool)
 	for _, file := range result.Files {
 		for _, api := range file.APIs {
@@ -73,7 +81,7 @@ func (w *loadWritebacks) analyzeScope(scope *ast.ScopeDecl, types generationType
 		if found {
 			body := &ast.Block{Stmts: []ast.Stmt{&ast.ExprStmt{Expr: value}}}
 			analysis := w.rootAnalysis(nil, types, functions)
-			analysis.consume(analysis.block(body, nil, true, false))
+			analysis.consume(analysis.rootBlock(body, false))
 			w.finishClients(nil, types.models)
 			if len(analysis.queries) != 0 {
 				if w.scopes == nil {
@@ -95,10 +103,25 @@ func hasWritebackRelations(models map[string]*ast.ModelDecl) bool {
 	return false
 }
 
-func queryWritebackFunctions(functions map[string]*ast.FnDecl, models map[string]*ast.ModelDecl) map[string]bool {
+func usesStructuredChannels(result *semantic.Result) bool {
+	for _, ref := range result.GenericExprTypes {
+		if ref.Name == "Channel" && len(ref.TypeArgs) == 1 && inferred.StructuredType(ref.TypeArgs[0].Name) && ref.TypeArgs[0].Kind != semantic.TypeEnum {
+			return true
+		}
+	}
+	return false
+}
+
+func queryWritebackFunctions(functions map[string]*ast.FnDecl, models map[string]*ast.ModelDecl, channels bool) (map[string]bool, bool) {
 	var effects map[string]bool
+	channelReaders := false
 	for name, fn := range functions {
-		if !isCompiledLocalFunction(fn) || !hasStructuredLoadParameter(fn) || !hasStructuredMemberWrite(fn.Body) {
+		if !isCompiledLocalFunction(fn) {
+			continue
+		}
+		writes, readsChannel := querySourceEffects(fn, channels)
+		channelReaders = channelReaders || readsChannel || channels && structuredChannel(fn.ReturnType)
+		if !writes {
 			continue
 		}
 		if effects == nil {
@@ -107,7 +130,7 @@ func queryWritebackFunctions(functions map[string]*ast.FnDecl, models map[string
 		effects[name] = true
 	}
 	if effects == nil {
-		return nil
+		return nil, channelReaders
 	}
 	callers := make(map[string][]string, len(functions))
 	for name, fn := range functions {
@@ -128,7 +151,7 @@ func queryWritebackFunctions(functions map[string]*ast.FnDecl, models map[string
 		})
 	}
 	propagateSelectionFunctions(effects, callers)
-	return effects
+	return effects, channelReaders
 }
 
 func returnsStructuredValue(fn *ast.FnDecl) bool {
@@ -158,19 +181,48 @@ func hasStructuredLoadParameter(fn *ast.FnDecl) bool {
 	})
 }
 
-func hasStructuredMemberWrite(body *ast.Block) bool {
-	found := false
-	ast.Walk(body, ast.Visitor{Stmt: func(statement ast.Stmt) {
-		if assignment, ok := statement.(*ast.AssignStmt); ok {
-			if member, ok := assignment.Target.(*ast.MemberExpr); ok && inferred.StructuredType(member.GetTypeTag()) {
-				found = true
+func querySourceEffects(fn *ast.FnDecl, channels bool) (writes, readsChannel bool) {
+	input := hasStructuredLoadParameter(fn)
+	// A helper can pass the queue to a native reader without receiving
+	// a value itself. Follow the actual argument to that opaque boundary.
+	if channels && input {
+		readsChannel = slices.ContainsFunc(fn.Params, func(param *ast.ParamDecl) bool {
+			return structuredChannel(param.Type)
+		})
+	}
+	if !input && !channels {
+		return false, false
+	}
+	visitor := ast.Visitor{
+		Stmt: func(statement ast.Stmt) {
+			if channels {
+				if loop, ok := statement.(*ast.ForStmt); ok && loop.Collection != nil && loop.Collection.GetTypeTag() == "Channel" {
+					readsChannel = true
+				}
 			}
+			if !input || writes {
+				return
+			}
+			if assignment, ok := statement.(*ast.AssignStmt); ok {
+				member, ok := assignment.Target.(*ast.MemberExpr)
+				writes = ok && inferred.StructuredType(member.GetTypeTag())
+			}
+		},
+	}
+	if channels {
+		visitor.Expr = func(expr ast.Expr) {
+			writes = writes || structuredSend(expr)
+			readsChannel = readsChannel || structuredReceive(expr)
 		}
-	}})
-	return found
+	}
+	ast.Walk(fn.Body, visitor)
+	return writes, readsChannel
 }
 
 func (w *loadWritebacks) callsWriter(expr ast.Expr) bool {
+	if w.calls != nil && w.calls.structuredChannels && structuredSend(expr) {
+		return true
+	}
 	call, ok := expr.(*ast.CallExpr)
 	if !ok {
 		return false
@@ -184,7 +236,7 @@ func (writebacks *loadWritebacks) analyze(body *ast.Block, result *ast.TypeRef, 
 	ast.WalkExprs(body, func(expr ast.Expr) { found = found || writebacks.callsWriter(expr) })
 	if found {
 		analysis := writebacks.rootAnalysis(result, types, functions)
-		analysis.block(body, nil, true, result != nil && inferred.StructuredType(result.Name))
+		analysis.rootBlock(body, result != nil && inferred.StructuredType(result.Name))
 		writebacks.finishClients(body, types.models)
 	}
 }
@@ -214,7 +266,11 @@ func (a *loadDemandAnalysis) writebackCall(call *ast.CallExpr) ([]loadOrigin, bo
 		return nil, false
 	}
 	fn := a.functions[ident.Name]
-	if !isCompiledLocalFunction(fn) || !a.writebacks.effects[ident.Name] && !traceStructuredArguments(fn, a.models) {
+	if !isCompiledLocalFunction(fn) {
+		return nil, false
+	}
+	channel := a.writebacks.calls.structuredChannels && structuredChannel(fn.ReturnType)
+	if !channel && !a.writebacks.effects[ident.Name] && !traceStructuredArguments(fn, a.models) {
 		return nil, false
 	}
 	bindings := a.writebackArguments(call, fn)
@@ -231,8 +287,8 @@ func (a *loadDemandAnalysis) traceBoundCall(call *ast.CallExpr, fn *ast.FnDecl, 
 		a.writebacks.loops = append(a.writebacks.loops, loadWritebackLoop{a.repeated, a.scopes})
 	}
 	child := loadDemandAnalysis{records: a.records, models: a.models, functions: a.functions,
-		writebacks: a.writebacks, awaitTypes: a.awaitTypes, nativeState: a.nativeState,
-		queries: calls.enter(call, fn, a.writebacks.replaying()), objectStorage: true, storageWrites: true, controlDepth: a.controlDepth}
+		writebacks: a.writebacks, awaitTypes: a.awaitTypes, nativeState: a.nativeState, channels: a.channels,
+		queries: calls.enter(call, fn, a.writebacks.replaying() || a.channels != nil && a.channels.replaying), objectStorage: true, storageWrites: true, controlDepth: a.controlDepth}
 	results := child.block(fn.Body, bindings, true, false)
 	if len(calls.pending) != 0 {
 		results = child.replayWritebacks(fn, bindings, results)
@@ -243,6 +299,7 @@ func (a *loadDemandAnalysis) traceBoundCall(call *ast.CallExpr, fn *ast.FnDecl, 
 	calls.spare = bindings
 	calls.current = calls.current.parent
 	a.writebacks.loops = a.writebacks.loops[:depth]
+	a.channels = child.channels
 	return results
 }
 
@@ -323,9 +380,9 @@ func newForwardedInput(seen []loadOrigin, next loadOrigin, reachable []*loadObje
 	})
 }
 
-func (writebacks *loadWritebacks) recordRepeatedWrites(object *loadObject, statement *ast.AssignStmt, value []loadOrigin) {
+func (writebacks *loadWritebacks) recordRepeatedWrites(object *loadObject, position *token.Position, field string, value []loadOrigin) {
 	for _, loop := range writebacks.loops {
-		loop.repeated.recordWrite(loop.scopes, object, loadWriteSite{statement, writebacks.calls.current}, -1, value)
+		loop.repeated.recordWrite(loop.scopes, object, loadWriteSite{position, writebacks.calls.current}, field, -1, value)
 	}
 }
 

@@ -336,16 +336,15 @@ func (tasks *loadAwaitTasks) restore(task, exclude int) bool {
 	return touched
 }
 
-func (tasks *loadAwaitTasks) recordField(object *loadObject, site loadWriteSite, origins []loadOrigin) {
-	member, ok := site.statement.Target.(*ast.MemberExpr)
-	if !ok {
+func (tasks *loadAwaitTasks) recordField(object *loadObject, field string, origins []loadOrigin) {
+	if field == "" && !object.origin.usedAs(loadChannelReference) {
 		return
 	}
-	before, written := object.get(member.Field)
+	before, written := object.get(field)
 	if !written && object.initial != nil {
-		before = object.initial.values(member.Field)
+		before = object.initial.values(field)
 	}
-	tasks.record(tasks.active-1, object, member.Field, before, origins)
+	tasks.record(tasks.active-1, object, field, before, origins)
 }
 
 // Most groups hand off one field. Index the writers only when the number
@@ -512,7 +511,7 @@ func (frozen loadCapture) origins(origins []loadOrigin) []loadOrigin {
 	var result []loadOrigin
 	for i, origin := range origins {
 		object := origin.demand.object
-		if object == nil {
+		if object == nil || object.origin.usedAs(loadChannelReference) {
 			continue
 		}
 		if frozen.objects[object] == nil {

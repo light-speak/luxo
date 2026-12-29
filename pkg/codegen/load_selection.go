@@ -17,6 +17,7 @@ type loadProjection struct {
 	client          bool
 	responseOnly    bool
 	shared          bool
+	relationWalk    bool
 	columns         [][]string
 	clientSelection *loadSelectionMapping
 }
@@ -83,12 +84,29 @@ type loadOrigin struct {
 	path   []string
 }
 
+// A read may be stored in a record and sent over a channel. Pack these
+// independent uses together so ordinary reads keep the same allocation size.
+type loadUsage uint8
+
+const (
+	loadStored loadUsage = 1 << iota
+	loadChannelPayload
+	loadChannelReference
+	loadChannelRecord
+	loadChannelEscapes
+	loadRelationWalk
+)
+
+func (d *loadDemand) usedAs(usage loadUsage) bool {
+	return d.usage&usage != 0
+}
+
 type loadDemand struct {
 	model          string
 	paths          [][]string
+	usage          loadUsage
 	client         bool
 	whole          bool
-	stored         bool // This invocation assigns the source to a caller-visible field.
 	responseOnly   bool // This read can defer client aggregates until the response.
 	opaqueMembers  bool // Native model fields have unknown origins until assigned.
 	nativeSummary  bool // Multiple unopened descendants may share this typed slot.
@@ -133,6 +151,7 @@ type loadDemandAnalysis struct {
 	presenceReads  []loadOrigin
 	objectStorage  bool
 	storageWrites  bool
+	channels       *loadChannelFlow
 	controlDepth   int
 	valueReturns   loadReturnFlow
 	params         []*ast.ParamDecl
@@ -168,7 +187,7 @@ func (sites aggregateSites) analyzeQueries(body *ast.Block, resultType *ast.Type
 	}
 	analysis := loadDemandAnalysis{records: sources.records, models: models, resultType: resultType, functions: functions,
 		objectStorage: storage, storageWrites: writes, queries: make(queryDemands), params: params, sites: sites}
-	analysis.block(body, nil, true, resultType != nil)
+	analysis.rootBlock(body, resultType != nil)
 	return analysis.queries
 }
 
@@ -318,6 +337,10 @@ func (c *compiler) projectQuery(b *strings.Builder, model string, expr ast.Expr)
 	if demand == nil {
 		return
 	}
+	if demand.usedAs(loadRelationWalk) {
+		fmt.Fprintf(b, ".Select(%s...)", c.compiledQueryColumns(model, loadProjection{client: true}, relationWalkFields))
+		return
+	}
 	// A SQL terminal needs column paths, never a generated selection tree.
 	projection := demand.clientProjection()
 	projection.columns = pruneSelectionPrefixes(demand.paths)
@@ -429,7 +452,7 @@ func (queries queryDemands) loadProjections(body *ast.Block, sources querySource
 			}
 		}
 	}
-	result := analysis.block(body, nil, true, resultType != nil)
+	result := analysis.rootBlock(body, resultType != nil)
 	if resultType == nil {
 		analysis.consume(result)
 	}
@@ -554,6 +577,9 @@ func (a *loadDemandAnalysis) declaration(declaration *ast.ValStmt, publicReturn 
 		return a.bindAwaitResults(scope, declaration, await, publicReturn)
 	}
 	origins := a.expression(declaration.Value)
+	if channel := a.allocatedChannel(declaration); channel != nil {
+		origins = channel
+	}
 	if len(declaration.Names) == 0 {
 		scope[declaration.Name] = a.bindObject(origins, declaration.Value, declaration.Type)
 		return nil
@@ -668,12 +694,7 @@ func (a *loadDemandAnalysis) assignment(value *ast.AssignStmt) {
 }
 
 func (a *loadDemandAnalysis) loop(loop *ast.ForStmt, lastValue, publicReturn bool) []loadOrigin {
-	origins := a.expression(loop.Collection)
-	// Every batch loader already fetches its correlation keys. Presence/iteration
-	// alone must not guess an external model's primary-key name.
-	a.presence(origins)
-	bindings := map[string][]loadOrigin{loop.VarName: origins}
-	return a.repeatedBlock(bindings, func(scope map[string][]loadOrigin) []loadOrigin {
+	return a.repeatedCollection(loop, func(scope map[string][]loadOrigin) []loadOrigin {
 		return a.conditionalBlock(loop.Body, scope, lastValue, publicReturn)
 	})
 }
@@ -682,15 +703,25 @@ func (a *loadDemandAnalysis) loopValue(loop *ast.ForStmt) []loadOrigin {
 	previous := a.loopYields
 	a.loopYields = nil
 	// Ordinary nested loops share this target; value loops save their own target.
-	origins := a.expression(loop.Collection)
-	a.presence(origins)
-	bindings := map[string][]loadOrigin{loop.VarName: origins}
-	result := a.repeatedBlock(bindings, func(scope map[string][]loadOrigin) []loadOrigin {
+	result := a.repeatedCollection(loop, func(scope map[string][]loadOrigin) []loadOrigin {
 		return a.loopValueBody(loop, scope)
 	})
 	result = append(result, a.loopYields...)
 	a.loopYields = previous
 	return result
+}
+
+func (a *loadDemandAnalysis) repeatedCollection(loop *ast.ForStmt, visit func(map[string][]loadOrigin) []loadOrigin) []loadOrigin {
+	origins := a.expression(loop.Collection)
+	if loop.Collection != nil && loop.Collection.GetTypeTag() == "Channel" {
+		return a.repeatedBlock(nil, func(_ map[string][]loadOrigin) []loadOrigin {
+			return visit(map[string][]loadOrigin{loop.VarName: a.receiveChannel(origins)})
+		})
+	}
+	// Every batch loader already fetches its correlation keys. Presence/iteration
+	// alone must not guess an external model's primary-key name.
+	a.presence(origins)
+	return a.repeatedBlock(map[string][]loadOrigin{loop.VarName: a.listElements(origins, loop.Collection)}, visit)
 }
 
 func (a *loadDemandAnalysis) loopValueBody(loop *ast.ForStmt, bindings map[string][]loadOrigin) []loadOrigin {
@@ -708,7 +739,7 @@ func (a *loadDemandAnalysis) loopValueBody(loop *ast.ForStmt, bindings map[strin
 		if collect && index == len(loop.Body.Stmts)-1 {
 			switch value := statement.(type) {
 			case *ast.ExprStmt:
-				return a.expression(value.Expr)
+				return a.storedElement(value.Expr)
 			case *ast.ReturnStmt:
 				if value.Value != nil {
 					return a.expression(value.Value)
@@ -825,6 +856,9 @@ func (a *loadDemandAnalysis) consumeOrigins(origins []loadOrigin, seen map[*load
 			// Opaque rows without a query or materialized slot have
 			// nothing to read and cannot introduce a traversal cycle.
 			if len(object.base) == 0 && len(object.fields) == 0 && (object.initial == nil || len(object.initial.fields) == 0) {
+				continue
+			}
+			if origin.demand.usedAs(loadChannelReference) {
 				continue
 			}
 			if seen == nil {

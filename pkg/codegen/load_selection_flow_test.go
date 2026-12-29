@@ -37,8 +37,7 @@ func TestProjectionAwaitStorageOwners(t *testing.T) {
 	}
 	tasks := &loadAwaitTasks{active: 1, body: &ast.Block{Stmts: []ast.Stmt{&ast.ExprStmt{}}}}
 	object := newLoadObject(nil)
-	site := loadWriteSite{statement: &ast.AssignStmt{Target: &ast.Ident{Name: "local"}}}
-	tasks.recordField(object, site, []loadOrigin{loadObjectOrigin(object)})
+	tasks.recordField(object, "", []loadOrigin{loadObjectOrigin(object)})
 	if len(tasks.slots) != 0 {
 		t.Fatal("a local binding is not a shared object field")
 	}
@@ -79,7 +78,7 @@ func TestProjectionAwaitNestedPassBound(t *testing.T) {
 			if i+1 < depth {
 				visit(i + 1)
 			}
-			a.recordRepeatedWrite(nil, &writes[i], 0, source)
+			a.recordRepeatedWrite(nil, &writes[i].Pos, "", 0, source)
 			return nil
 		})
 	}
@@ -252,7 +251,7 @@ func TestProjectionAwaitSharedWriteGraph(t *testing.T) {
 func TestProjectionRepeatedStorageKeepsFieldPaths(t *testing.T) {
 	repeated := loadRepetition{}
 	statement := &ast.AssignStmt{}
-	site := loadWriteSite{statement: statement}
+	site := loadWriteSite{position: &statement.Pos}
 	firstOwner, secondOwner := newLoadObject(nil), newLoadObject(nil)
 	query := &loadDemand{model: "Article"}
 	left := []loadOrigin{{demand: query, path: []string{"author"}}}
@@ -281,7 +280,7 @@ func TestProjectionRepeatedStorageKeepsFieldPaths(t *testing.T) {
 		t.Fatal("a returning alias can carry a new path")
 	}
 	if !repeated.recordSources(site, secondOwner, value) ||
-		!repeated.recordSources(loadWriteSite{statement, &writebackInvocation{}}, firstOwner, value) {
+		!repeated.recordSources(loadWriteSite{&statement.Pos, &writebackInvocation{}}, firstOwner, value) {
 		t.Fatal("separate receivers and invocations must record their own sources")
 	}
 }
@@ -298,7 +297,8 @@ func TestProjectionRepeatedStorageReusesTraversal(t *testing.T) {
 		node = parent
 	}
 	owners := [2]*loadObject{newLoadObject(nil), newLoadObject(nil)}
-	site := loadWriteSite{statement: &ast.AssignStmt{}}
+	statement := &ast.AssignStmt{}
+	site := loadWriteSite{position: &statement.Pos}
 	value := []loadOrigin{loadObjectOrigin(node)}
 	repeated := loadRepetition{await: &loadAwaitTasks{group: &loadAwaitGroup{}}}
 	repeated.await.group.root = &repeated
@@ -336,7 +336,7 @@ func TestProjectionRepeatedStorageCutsCyclesPerEntry(t *testing.T) {
 	root.set("right", []loadOrigin{loadObjectOrigin(right)})
 	value := []loadOrigin{loadObjectOrigin(root)}
 	repeated := loadRepetition{}
-	site := loadWriteSite{statement: &ast.AssignStmt{}}
+	site := loadWriteSite{position: &(&ast.AssignStmt{}).Pos}
 	if !repeated.recordSources(site, nil, value) || repeated.recordSources(site, nil, value) {
 		t.Fatal("cyclic source paths must converge")
 	}

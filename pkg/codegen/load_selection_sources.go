@@ -3,14 +3,14 @@ package codegen
 import (
 	"slices"
 
-	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/token"
 )
 
-// One assignment in a helper can link several stages of a pipeline.
+// One write in a helper can link several stages of a pipeline.
 // Count each caller separately, just as query demands are per invocation.
 type loadWriteSite struct {
-	statement *ast.AssignStmt
-	frame     *writebackInvocation
+	position *token.Position // Address of the AST node's position, used as its identity.
+	frame    *writebackInvocation
 }
 
 type loadStoredSource struct {

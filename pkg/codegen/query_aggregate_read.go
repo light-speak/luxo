@@ -65,31 +65,11 @@ func (c *compiler) readSelection(expr *ast.CallExpr, demand *loadDemand, project
 }
 
 func (c *compiler) writeAggregateReadPlan(b *strings.Builder, name string, nested []responseAggregate) {
-	b.WriteString("{Stored: []*selection.Field{")
 	if model := c.models[name]; model != nil {
-		keys := make(map[string]string)
-		c.generator.collectProjectionKeys(keys, model, c.enums)
-		required := make(map[string]bool)
-		for _, f := range model.Fields {
-			if f.Computed != nil {
-				required[keys[f.Name]] = true
-			}
-		}
-		for _, f := range model.Fields {
-			private := hasDirective(f.Directives, "hidden") || hasDirective(f.Directives, "internal")
-			if f.Computed == nil && !isRelationField(f, c.enums) && (!private || required[f.Name]) {
-				fmt.Fprintf(b, "{Name:%q},", f.Name)
-			}
-		}
-		b.WriteString("}, Keys: map[string]*selection.Field{")
-		for _, f := range model.Fields {
-			if f.Computed != nil {
-				fmt.Fprintf(b, "%q:{Name:%q},", f.Name, keys[f.Name])
-			}
-		}
-		b.WriteString("}}")
+		c.writeModelReadProjection(b, model, false)
 		return
 	}
+	b.WriteString("{Stored: []*selection.Field{")
 	c.writeAggregateContainerFields(b, name)
 	b.WriteString("}, Children: map[string]selection.ReadProjection{")
 	slices.SortFunc(nested, func(a, b responseAggregate) int { return slices.Compare(a.path, b.path) })
@@ -107,6 +87,33 @@ func (c *compiler) writeAggregateReadPlan(b *strings.Builder, name string, neste
 		}
 		c.writeAggregateReadPlan(b, child, next)
 		b.WriteByte(',')
+	}
+	b.WriteString("}}")
+}
+
+// Project stored columns without making the loader compute a response or
+// follow requested relations on intermediate rows.
+func (c *compiler) writeModelReadProjection(b *strings.Builder, model *ast.ModelDecl, relationKeys bool) {
+	b.WriteString("{Stored: []*selection.Field{")
+	keys := make(map[string]string)
+	c.generator.collectProjectionKeys(keys, model, c.enums)
+	required := make(map[string]bool)
+	for _, f := range model.Fields {
+		if f.Computed != nil {
+			required[keys[f.Name]] = true
+		}
+	}
+	for _, f := range model.Fields {
+		private := hasDirective(f.Directives, "hidden") || hasDirective(f.Directives, "internal")
+		if f.Computed == nil && !isRelationField(f, c.enums) && (!private || required[f.Name]) {
+			fmt.Fprintf(b, "{Name:%q},", f.Name)
+		}
+	}
+	b.WriteString("}, Keys: map[string]*selection.Field{")
+	for _, f := range model.Fields {
+		if f.Computed != nil || relationKeys && keys[f.Name] != "" {
+			fmt.Fprintf(b, "%q:{Name:%q},", f.Name, keys[f.Name])
+		}
 	}
 	b.WriteString("}}")
 }

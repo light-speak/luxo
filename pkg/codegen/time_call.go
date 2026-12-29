@@ -101,7 +101,7 @@ func (c *compiler) compileDateTimeCall(call *ast.CallExpr) string {
 	}
 	receiver := c.compileMaterializedValue(member.Object, nil)
 	argument := call.Args[0].Value
-	if expressionNeedsOrderedEvaluation(argument) {
+	if c.needsOrderedEvaluation(argument) {
 		receiver = c.captureExpressionValue(member.Object, receiver, "time.Time")
 	}
 	value := c.compileMaterializedValue(argument, nil)

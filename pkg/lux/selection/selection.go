@@ -134,6 +134,51 @@ func IncludesAny(fields []*Field, names ...string) bool {
 	return false
 }
 
+// WithoutLoadedRelation leaves a response relation out of resolution when
+// the same receiver already has its complete selection, or its key found no
+// row. The caller retains the original response selection for serialization.
+func WithoutLoadedRelation(fields, loaded []*Field, name string, absent bool) []*Field {
+	for index, field := range fields {
+		if field.Name != name || field.Children == nil {
+			continue
+		}
+		if !absent && !coversField(loaded, field) {
+			return fields
+		}
+		if index == 0 {
+			return fields[1:]
+		}
+		if index == len(fields)-1 {
+			return fields[:index]
+		}
+		remaining := make([]*Field, len(fields)-1)
+		copy(remaining, fields[:index])
+		copy(remaining[index:], fields[index+1:])
+		return remaining
+	}
+	return fields
+}
+
+func coversField(fields []*Field, want *Field) bool {
+	for _, field := range fields {
+		if field.Name != want.Name {
+			continue
+		}
+		// A bare node has no explicit column list. A narrower, loaded
+		// subtree does not prove that all requested columns are present.
+		if (want.Children == nil) != (field.Children == nil) {
+			return false
+		}
+		for _, child := range want.Children {
+			if !coversField(field.Children, child) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
 // EnsureField returns fields with name selected. It preserves nil because nil
 // means all fields, and never mutates the caller-owned selection slice.
 func EnsureField(fields []*Field, name string) []*Field {

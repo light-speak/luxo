@@ -19,14 +19,15 @@ type writebackInvocation struct {
 }
 
 type writebackCalls struct {
-	current     *writebackInvocation
-	frames      []*writebackInvocation
-	cycles      []writebackEdge
-	pending     []writebackReentry
-	replaying   bool
-	inputsOnly  bool
-	readsInside bool
-	spare       map[string][]loadOrigin
+	current            *writebackInvocation
+	frames             []*writebackInvocation
+	cycles             []writebackEdge
+	pending            []writebackReentry
+	replaying          bool
+	inputsOnly         bool
+	readsInside        bool
+	structuredChannels bool
+	spare              map[string][]loadOrigin
 }
 
 type writebackReentry struct {
@@ -92,15 +93,19 @@ func (calls *writebackCalls) enter(call *ast.CallExpr, fn *ast.FnDecl, replay bo
 	return frame.queries
 }
 
-func markStoredOrigins(origins []loadOrigin) {
+func markStoredOrigins(origins []loadOrigin, channel bool) {
+	usage := loadStored
+	if channel {
+		usage |= loadChannelPayload
+	}
 	for _, origin := range origins {
-		if origin.demand.stored {
+		if origin.demand.usage&usage == usage {
 			continue
 		}
-		origin.demand.stored = true
+		origin.demand.usage |= usage
 		if object := origin.demand.object; object != nil {
-			markStoredOrigins(object.base)
-			object.eachField(markStoredOrigins)
+			markStoredOrigins(object.base, channel)
+			object.eachField(func(fields []loadOrigin) { markStoredOrigins(fields, channel) })
 		}
 	}
 }
@@ -136,9 +141,9 @@ func (w *loadWritebacks) finishClients(body *ast.Block, models map[string]*ast.M
 			if demand == nil || !modelHasStoredRelations(models[demand.model], models) {
 				return
 			}
-			if demand.stored || returnsStructuredValue(frame.fn) {
+			if demand.usedAs(loadStored) || returnsStructuredValue(frame.fn) {
 				w.sites = append(w.sites, writebackSite{frame, expr, demand})
-				if !demand.stored {
+				if !demand.usedAs(loadStored) {
 					return
 				}
 			}
@@ -167,7 +172,7 @@ func (w *loadWritebacks) routeSelections(models map[string]*ast.ModelDecl) {
 	dynamic := make(map[ast.Expr]bool)
 	first := make(map[ast.Expr]*loadDemand)
 	for _, site := range w.sites {
-		if !site.demand.stored {
+		if !site.demand.usedAs(loadStored) {
 			// Ordinary calls keep their own demands if this query also
 			// writes back elsewhere. Otherwise use normal return selection.
 			dynamic[site.expr] = true
@@ -176,8 +181,9 @@ func (w *loadWritebacks) routeSelections(models map[string]*ast.ModelDecl) {
 		previous := first[site.expr]
 		// Loaders need the relation key in the batch selection itself, before
 		// hydration can run. Always carry their caller's projection.
+		// A sender compiled on its own does not see the receiver's projection.
 		_, loader := directLoadModel(site.expr)
-		if loader || site.demand.client || previous != nil && (previous.branches() != nil || site.demand.branches() != nil || !slices.EqualFunc(previous.paths, site.demand.paths, slices.Equal[[]string])) {
+		if loader || site.demand.usedAs(loadChannelPayload) || site.demand.client || previous != nil && (previous.branches() != nil || site.demand.branches() != nil || !slices.EqualFunc(previous.paths, site.demand.paths, slices.Equal[[]string])) {
 			dynamic[site.expr] = true
 		}
 		first[site.expr] = site.demand

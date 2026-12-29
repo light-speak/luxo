@@ -441,6 +441,32 @@ func TestSelectedQueryEmptyAwaitBindingShadowsOuterBinding(t *testing.T) {
 	}
 }
 
+func TestProjectionRecordCopyAllocations(t *testing.T) {
+	source := newLoadObject(nil)
+	row := newLoadObject(nil)
+	source.set("row", []loadOrigin{loadObjectOrigin(row)})
+	origins := []loadOrigin{loadObjectOrigin(source)}
+	var result []loadOrigin
+	// After the first copy, the original fields are shared. One more
+	// receiver needs just its own private slots and the binding to them.
+	n := testing.AllocsPerRun(50, func() {
+		result = copyLoadObjectSlots(origins, true)
+	})
+	if n > 1 {
+		t.Fatalf("copying a record with shared initial fields allocated %g times", n)
+	}
+	analysis := loadDemandAnalysis{}
+	member := &ast.MemberExpr{Field: "row"}
+	receiver := result[0].demand.object
+	if receiver == source || analysis.objectField(receiver, member)[0].demand.object != row {
+		t.Fatal("received value lost its independent storage or its original reference")
+	}
+	receiver.set("row", nil)
+	if analysis.objectField(source, member)[0].demand.object != row {
+		t.Fatal("the receiver replaced the sender's field")
+	}
+}
+
 func TestSelectedQueryAliasCopyPreservesDirectOrigins(t *testing.T) {
 	object := newLoadObject(nil)
 	direct := loadOrigin{demand: &loadDemand{model: "Node"}, path: []string{"name"}}

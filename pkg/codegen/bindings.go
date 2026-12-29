@@ -212,7 +212,7 @@ func runtimeLocalName(name string) bool {
 		return true
 	}
 	switch name {
-	case "ctx", "req", "err", "app", "result", "snapshot", "identity", "stream", "router", "resolver", "params", "g", "gctx":
+	case "ctx", "req", "err", "app", "result", "snapshot", "identity", "stream", "router", "resolver", "params", "g", "gctx", "MaxRelationDepth":
 		return true
 	// Source names must not hide Go's types, constants, or generated built-in calls.
 	case "any", "bool", "byte", "comparable", "complex64", "complex128", "error", "float32", "float64",

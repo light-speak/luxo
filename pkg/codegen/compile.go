@@ -156,6 +156,9 @@ func (g *GeneratorContext) compileNamedAPIBody(b *strings.Builder, api *ast.ApiD
 	c.planAPIQueries()
 	c.loadSelections = c.querySelections.loadProjections(api.Body, g.querySources(models, c.functions), api.ReturnType)
 	g.writeLoadProjectionBindings(b, api.Body, c.loadSelections)
+	if c.relationWalk != nil {
+		c.relationWalk.writeResponseProjection(c, b)
+	}
 	plan := c.responseAggregates
 	if plan != nil && c.needsAggregateReadBindings() {
 		plan.bindings = b
@@ -411,7 +414,7 @@ func (c *compiler) useFunctionQueryMetadata(fn *ast.FnDecl) {
 	c.generator.queryWritebacks.merge(fn.Body, queries, c.models)
 	c.querySelections = queries
 	c.loadSelections = queries.loadProjections(fn.Body, sources, result)
-	c.queryRelations = queries.relations(c.models)
+	c.planQueryRelations(fn.Body, fn.Params)
 }
 
 func writeCompiledFunctionSignature(b *strings.Builder, fn *ast.FnDecl, models map[string]*ast.ModelDecl, usesSelection bool, writebackCount int, bindings localBindings, staticTarget string) {
@@ -574,6 +577,7 @@ type compiler struct {
 	loadSelections     map[*ast.NamedArg]loadProjection // exact load expression → compiled demand
 	querySelections    queryDemands
 	queryRelations     map[ast.Expr]loadProjection
+	relationWalk       *runtimeRelationWalk
 	responseAggregates *aggregateResponsePlan
 	expressionBindings map[ast.Expr]string // Specialized condition leaves retain their static Go representation.
 	awaitPhasePrefix   *awaitPhasePrefix
@@ -604,6 +608,9 @@ func (c *compiler) compileStmt(stmt ast.Stmt) {
 	case *ast.ValStmt:
 		c.compileVal(s)
 		c.retainLocalInitialization(s)
+		if walk := c.relationWalk; walk != nil {
+			walk.compileMove(c, s)
+		}
 	case *ast.ReturnStmt:
 		c.compileReturn(s)
 	case *ast.ThrowStmt:
@@ -618,6 +625,9 @@ func (c *compiler) compileStmt(stmt ast.Stmt) {
 		c.compileFor(s)
 	case *ast.AssignStmt:
 		c.compileAssign(s)
+		if walk := c.relationWalk; walk != nil {
+			walk.compileMove(c, s)
+		}
 	case *ast.BreakStmt:
 		c.compileLoopJump("break")
 	case *ast.ContinueStmt:
@@ -795,8 +805,12 @@ func (c *compiler) isChannelConstructor(expr ast.Expr) bool {
 	if !ok {
 		return false
 	}
+	return constructsChannel(call, c.functions, c.nativeFunctions)
+}
+
+func constructsChannel(call *ast.CallExpr, functions map[string]*ast.FnDecl, native map[string]bool) bool {
 	ident, ok := call.Func.(*ast.Ident)
-	return ok && ident.Name == "Channel" && (call.TypeArgs != nil || c.functions[ident.Name] == nil && !c.nativeFunctions[ident.Name])
+	return ok && ident.Name == "Channel" && (call.TypeArgs != nil || functions[ident.Name] == nil && !native[ident.Name])
 }
 
 // unwrapQuestion checks if expr is `inner?` (UnaryExpr with "?" operator).
@@ -849,6 +863,9 @@ func (c *compiler) compileReturn(s *ast.ReturnStmt) {
 		expected = c.api.ReturnType
 	}
 	c.computedReady = expected != nil && modelHasComputedAggregates(c.models[expected.Name]) && c.aggregateResponseReady(s, expected.Name)
+	if c.relationWalk != nil {
+		c.relationWalk.compileResponse(c, s)
+	}
 	c.compileAPIResult(s, expected)
 }
 
@@ -1436,6 +1453,14 @@ func compileBuiltinError(name string) string {
 
 // compileMember: obj.field
 func (c *compiler) compileMember(e *ast.MemberExpr) string {
+	if walk := c.relationWalk; walk != nil && walk.compileRead(c, e) {
+		value := c.compileMemberValue(e)
+		return c.captureExpressionValue(e, value, "")
+	}
+	return c.compileMemberValue(e)
+}
+
+func (c *compiler) compileMemberValue(e *ast.MemberExpr) string {
 	if _, namespace := builtinUtilityMember(e); namespace == "math" {
 		if constant := builtin.MathConstant(e.Field); constant.GoName != "" && c.vars[namespace].name == "" {
 			return resolveGoType(&ast.TypeRef{Name: constant.Result}) + "(math." + constant.GoName + ")"
@@ -1523,7 +1548,7 @@ func (c *compiler) compileInstanceMethod(e *ast.CallExpr) string {
 	// touch the database client when evaluating a setter can still fail.
 	key := primaryKeyGoName(c.models[modelName])
 	id := c.compileFieldAccess(member.Object, key)
-	if !c.awaitPhasePrefix.splitsQuery(e) && lastEffectfulArgument(e.Args) >= 0 {
+	if !c.awaitPhasePrefix.splitsQuery(e) && c.lastEffectfulArgument(e.Args) >= 0 {
 		id = c.captureExpressionValue(member.Object, id, "")
 	}
 	var b strings.Builder
@@ -2073,7 +2098,7 @@ func (c *compiler) compileModelChain(modelName string, links []chainLink) string
 
 // Evaluate the preceding query before lowering side effects in the next call.
 func (c *compiler) captureQueryReceiver(b *strings.Builder, args []*ast.NamedArg) {
-	if b.Len() == 0 || lastEffectfulArgument(args) < 0 {
+	if b.Len() == 0 || c.lastEffectfulArgument(args) < 0 {
 		return
 	}
 	c.resultTmp++
@@ -2126,7 +2151,7 @@ func (c *compiler) compileModifierMethod(b *strings.Builder, modelName string, l
 func (c *compiler) compileCreateLink(b *strings.Builder, modelName string, link chainLink, isLast bool) {
 	m := c.models[modelName]
 	fmt.Fprintf(b, "app.%s.Create()", modelName)
-	lastEffect := lastEffectfulArgument(link.args)
+	lastEffect := c.lastEffectfulArgument(link.args)
 	for index, arg := range link.args {
 		input := c.compileMutationArgument(m, arg, index < lastEffect)
 		val := input.value
@@ -2167,7 +2192,7 @@ func (c *compiler) nullableCreateArgument(arg *ast.NamedArg, value string) strin
 // Supports both named args (id: userId → ModelWhere.Id.Eq(userId))
 // and expression args (it.email == email → ModelWhere.Email.Eq(email)).
 func (c *compiler) compileWhereChain(b *strings.Builder, modelName string, args []*ast.NamedArg, isFirst bool) {
-	lastEffect := lastEffectfulArgument(args)
+	lastEffect := c.lastEffectfulArgument(args)
 	if isFirst {
 		fmt.Fprintf(b, "app.%s.Where(", modelName)
 	} else {
@@ -2229,7 +2254,7 @@ func (c *compiler) compileWherePredicate(modelName string, expr ast.Expr, receiv
 			combine = "AnyOf"
 		}
 		left := c.compileWherePredicate(modelName, bin.Left, receiver)
-		if expressionNeedsOrderedEvaluation(bin.Right) {
+		if c.needsOrderedEvaluation(bin.Right) {
 			left = c.captureExpressionValue(bin.Left, left, "")
 		}
 		right := c.compileWherePredicate(modelName, bin.Right, receiver)
@@ -2391,7 +2416,7 @@ func (c *compiler) compileBinary(e *ast.BinaryExpr) string {
 		return c.compileLogicalBinary(e, left)
 	}
 	wait := c.awaitPhasePrefix.completionSite(e) != nil
-	if left != "nil" && (wait || expressionNeedsOrderedEvaluation(e.Right)) {
+	if left != "nil" && (wait || c.needsOrderedEvaluation(e.Right)) {
 		leftType := c.goTypeForExpr(e.Left)
 		if c.models[e.Left.GetTypeTag()] != nil && !e.Left.IsListType() {
 			leftType = "*" + e.Left.GetTypeTag()
@@ -2843,7 +2868,7 @@ func (c *compiler) compileUpdateChain(b *strings.Builder, modelName string, args
 	model := c.models[modelName]
 	var sets []string
 	capture := len(snapshot) > 0 && snapshot[0]
-	lastEffect := lastEffectfulArgument(args)
+	lastEffect := c.lastEffectfulArgument(args)
 	for index, arg := range args {
 		sets = append(sets, c.compileUpdateSet(model, arg, capture || index < lastEffect, capture))
 	}
@@ -2881,7 +2906,7 @@ func (c *compiler) compileBulkUpdate(b *strings.Builder, modelName string, link 
 		c.captureAwaitQueryReceiver(b, false)
 	}
 	var sets []string
-	lastEffect := lastEffectfulArgument(link.args)
+	lastEffect := c.lastEffectfulArgument(link.args)
 	for index, arg := range link.args {
 		c.captureQueryReceiver(b, []*ast.NamedArg{arg})
 		if arg.Name == "where" {
@@ -3300,6 +3325,10 @@ func (c *compiler) compileFor(s *ast.ForStmt) {
 }
 
 func (c *compiler) compileForStatement(s *ast.ForStmt) {
+	walk := c.relationWalk
+	if walk != nil && walk.loop == s {
+		walk.compileFields(c)
+	}
 	binding := c.saveBinding(s.VarName)
 	if c.awaitPhasePrefix.splitsChannel(s) {
 		c.compileAwaitChannelRangeHeader(s)
@@ -3456,13 +3485,13 @@ func (c *compiler) compileAssignment(s *ast.AssignStmt, target string) {
 		return
 	}
 	expected := &ast.TypeRef{Name: s.Target.GetTypeTag(), IsList: s.Target.IsListType(), Nullable: s.Target.IsNullable()}
-	if _, member := s.Target.(*ast.MemberExpr); member && s.Op == "=" && expressionNeedsOrderedEvaluation(s.Value) {
+	if _, member := s.Target.(*ast.MemberExpr); member && s.Op == "=" && c.needsOrderedEvaluation(s.Value) {
 		slot := c.captureAssignmentSlot(target)
 		value := c.compileAssignedValue(s.Value, expected)
 		c.write("*%s = %s", slot, value)
 		return
 	}
-	if s.Op != "=" && expressionNeedsOrderedEvaluation(s.Value) {
+	if s.Op != "=" && c.needsOrderedEvaluation(s.Value) {
 		slot, old := c.captureAssignmentTarget(target)
 		value := c.compileAssignedValue(s.Value, expected)
 		c.write("*%s = %s %s (%s)", slot, old, strings.TrimSuffix(s.Op, "="), value)
@@ -3585,7 +3614,7 @@ func (c *compiler) compileRange(e *ast.RangeExpr) string {
 // Preserve the start value before evaluating a potentially effectful end.
 func (c *compiler) compileRangeBounds(bounds *ast.RangeExpr) (string, string) {
 	start := c.compileExpr(bounds.Start)
-	if expressionNeedsOrderedEvaluation(bounds.End) {
+	if c.needsOrderedEvaluation(bounds.End) {
 		start = c.captureExpressionValue(bounds.Start, start, "int64")
 	}
 	return start, c.compileExpr(bounds.End)
@@ -3611,7 +3640,7 @@ func (c *compiler) compileObject(e *ast.ObjectExpr) string {
 // Evaluate fields in source order before constructing an object or event payload.
 func (c *compiler) compileObjectFields(values []*ast.NamedArg, references bool) []string {
 	var fields []string
-	lastEffect := lastEffectfulArgument(values)
+	lastEffect := c.lastEffectfulArgument(values)
 	for index, f := range values {
 		expected := objectFieldType(f.ExpectedType, references, c.enums)
 		val := c.compileAssignedValue(f.Value, expected)
@@ -3838,6 +3867,7 @@ func (c *compiler) subCompiler() *compiler {
 		loadSelections:     c.loadSelections,
 		querySelections:    c.querySelections,
 		queryRelations:     c.queryRelations,
+		relationWalk:       c.relationWalk,
 		pagePlan:           c.pagePlan,
 		pageQueries:        c.pageQueries,
 		pageSlots:          c.pageSlots,
@@ -4517,7 +4547,7 @@ func (c *compiler) compileStringMethod(e *ast.CallExpr) string {
 	if receiver, arguments, named := c.compileNamedStringArguments(e, member); named {
 		return c.compileStringOperation(member.Field, func() string { return receiver }, func(index int) string { return arguments[index] }, len(e.Args))
 	}
-	lastEffect := lastEffectfulArgument(e.Args)
+	lastEffect := c.lastEffectfulArgument(e.Args)
 	obj := func() string {
 		value := c.compileExpr(member.Object)
 		if lastEffect >= 0 {
@@ -4580,7 +4610,7 @@ func (c *compiler) compileNamedStringArguments(call *ast.CallExpr, member *ast.M
 	if issue.Kind != "" {
 		panic(&InternalCompilerError{Detail: "invalid String." + member.Field + " argument binding: " + issue.Kind})
 	}
-	lastEffect := lastEffectfulArgument(call.Args)
+	lastEffect := c.lastEffectfulArgument(call.Args)
 	receiver := c.compileExpr(member.Object)
 	if lastEffect >= 0 {
 		receiver = c.captureExpressionValue(member.Object, receiver, c.goTypeForExpr(member.Object))

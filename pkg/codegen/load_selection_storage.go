@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/token"
 )
 
 type loadRepetition struct {
@@ -39,13 +40,21 @@ func (a *loadDemandAnalysis) storageFlow(bindings map[string][]loadOrigin, await
 	}
 	a.repeated = &repeated
 	result := visit(maps.Clone(bindings))
+	if repeated.changed {
+		result = a.replayStorage(&repeated, result, visit)
+	}
+	a.repeated = parent
+	return result
+}
+
+func (a *loadDemandAnalysis) replayStorage(repeated *loadRepetition, result []loadOrigin, visit func(map[string][]loadOrigin) []loadOrigin) []loadOrigin {
 	repeated.replaying = true
 	// Each replay exposes a prior iteration's writes to statements before
 	// them. Compare query provenance, not the new wrappers allocated on a
 	// replay. The number of distinct write sites bounds the replays.
 	for replayed := 0; repeated.changed && replayed < len(repeated.writes); replayed++ {
 		repeated.changed = false
-		result = append(result, visit(maps.Clone(bindings))...)
+		result = append(result, visit(maps.Clone(repeated.bindings))...)
 	}
 	if repeated.changed {
 		// Cyclic or growing paths can still carry aliases. Keep the complete
@@ -57,7 +66,6 @@ func (a *loadDemandAnalysis) storageFlow(bindings map[string][]loadOrigin, await
 			}
 		}
 	}
-	a.repeated = parent
 	return result
 }
 
@@ -87,15 +95,20 @@ func (repeated *loadRepetition) replayingOwner() *loadRepetition {
 	return nil
 }
 
-func (a *loadDemandAnalysis) recordRepeatedWrite(object *loadObject, statement *ast.AssignStmt, depth int, value []loadOrigin) {
-	site := loadWriteSite{statement: statement}
+func (a *loadDemandAnalysis) writeSite(position *token.Position) loadWriteSite {
+	site := loadWriteSite{position: position}
 	if a.writebacks != nil {
 		site.frame = a.writebacks.calls.current
 	}
-	a.repeated.recordWrite(a.scopes, object, site, depth, value)
+	return site
 }
 
-func (repeated *loadRepetition) recordWrite(scopes []map[string][]loadOrigin, object *loadObject, statement loadWriteSite, depth int, value []loadOrigin) {
+func (a *loadDemandAnalysis) recordRepeatedWrite(object *loadObject, position *token.Position, field string, depth int, value []loadOrigin) {
+	site := a.writeSite(position)
+	a.repeated.recordWrite(a.scopes, object, site, field, depth, value)
+}
+
+func (repeated *loadRepetition) recordWrite(scopes []map[string][]loadOrigin, object *loadObject, statement loadWriteSite, field string, depth int, value []loadOrigin) {
 	if len(value) == 0 {
 		return
 	}
@@ -107,7 +120,7 @@ func (repeated *loadRepetition) recordWrite(scopes []map[string][]loadOrigin, ob
 		if depth < repeat.depth && (object == nil || repeat.containsObject(scopes[:repeat.depth], object)) {
 			owner = repeat
 			if object != nil && repeat.await != nil && repeat.await.active != 0 {
-				repeat.await.recordField(object, statement, value)
+				repeat.await.recordField(object, field, value)
 			}
 		}
 	}
