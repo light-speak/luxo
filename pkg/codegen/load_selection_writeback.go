@@ -193,7 +193,9 @@ func (writebacks *loadWritebacks) rootAnalysis(result *ast.TypeRef, types genera
 	if writebacks.calls == nil {
 		writebacks.calls = &writebackCalls{}
 	}
-	return loadDemandAnalysis{models: types.models, functions: functions, writebacks: writebacks, awaitTypes: types,
+	sources := types.generator.querySources(types.models, functions)
+	return loadDemandAnalysis{records: sources.records, models: sources.models, functions: sources.functions,
+		writebacks: writebacks, awaitTypes: types,
 		queries: writebacks.calls.enter(nil, nil, false), objectStorage: true, storageWrites: true, resultType: result}
 }
 
@@ -228,12 +230,14 @@ func (a *loadDemandAnalysis) traceBoundCall(call *ast.CallExpr, fn *ast.FnDecl, 
 	if a.repeated != nil {
 		a.writebacks.loops = append(a.writebacks.loops, loadWritebackLoop{a.repeated, a.scopes})
 	}
-	child := loadDemandAnalysis{models: a.models, functions: a.functions, writebacks: a.writebacks, awaitTypes: a.awaitTypes,
+	child := loadDemandAnalysis{records: a.records, models: a.models, functions: a.functions,
+		writebacks: a.writebacks, awaitTypes: a.awaitTypes, nativeState: a.nativeState,
 		queries: calls.enter(call, fn, a.writebacks.replaying()), objectStorage: true, storageWrites: true, controlDepth: a.controlDepth}
 	results := child.block(fn.Body, bindings, true, false)
 	if len(calls.pending) != 0 {
 		results = child.replayWritebacks(fn, bindings, results)
 	}
+	a.nativeState = child.nativeState
 	// The caller retains origins, never the completed function's lexical
 	// scope. Keep one map for the next sibling in this analysis only.
 	calls.spare = bindings
@@ -350,12 +354,7 @@ func (a *loadDemandAnalysis) writebackArguments(call *ast.CallExpr, fn *ast.FnDe
 	next := 0
 	for _, arg := range call.Args {
 		origins := a.expression(arg.Value)
-		index := next
-		if arg.Name != "" {
-			index = slices.IndexFunc(fn.Params, func(param *ast.ParamDecl) bool { return param.Name == arg.Name })
-		} else if next < len(fn.Params) && !fn.Params[next].Spread {
-			next++
-		}
+		index := loadArgumentIndex(fn, arg, &next)
 		if index < 0 || index >= len(fn.Params) {
 			a.consume(origins)
 			continue
@@ -390,9 +389,10 @@ func (writebacks *loadWritebacks) merge(body *ast.Block, queries queryDemands, m
 			// across all callers would hydrate unrelated relations on every call.
 			query.paths = nil
 			query.client = true
-			query.clientSelection = nil
+			query.mapping = nil
 			continue
 		}
+		query.includeBranches(propagated, nil)
 		for _, path := range propagated.paths {
 			if len(path) == 0 {
 				continue

@@ -341,9 +341,9 @@ func (tasks *loadAwaitTasks) recordField(object *loadObject, site loadWriteSite,
 	if !ok {
 		return
 	}
-	before, written := object.fields[member.Field]
+	before, written := object.get(member.Field)
 	if !written && object.initial != nil {
-		before = object.initial.fields[member.Field]
+		before = object.initial.values(member.Field)
 	}
 	tasks.record(tasks.active-1, object, member.Field, before, origins)
 }
@@ -501,11 +501,11 @@ func (a *loadDemandAnalysis) nestedAwait(group *loadAwaitGroup, body *ast.Block,
 // The underlying query demands remain shared with the caller.
 type loadCapture struct {
 	objects map[*loadObject]*loadObject
-	initial map[*loadObjectFields]*loadObjectFields
+	initial map[*loadInitial]*loadInitial
 }
 
 func newLoadCapture() loadCapture {
-	return loadCapture{objects: make(map[*loadObject]*loadObject), initial: make(map[*loadObjectFields]*loadObjectFields)}
+	return loadCapture{objects: make(map[*loadObject]*loadObject), initial: make(map[*loadInitial]*loadInitial)}
 }
 
 func (frozen loadCapture) origins(origins []loadOrigin) []loadOrigin {
@@ -517,6 +517,9 @@ func (frozen loadCapture) origins(origins []loadOrigin) []loadOrigin {
 		}
 		if frozen.objects[object] == nil {
 			saved := newLoadObject(nil)
+			saved.origin.opaqueMembers = object.origin.opaqueMembers
+			saved.origin.nativeSummary = object.origin.nativeSummary
+			saved.origin.nativeIndirect = object.origin.nativeIndirect
 			frozen.objects[object] = saved
 			saved.base = frozen.origins(object.base)
 			saved.loadObjectFields = frozen.fields(object.loadObjectFields)
@@ -535,28 +538,29 @@ func (frozen loadCapture) origins(origins []loadOrigin) []loadOrigin {
 
 // Value copies share lazy input members, even before the first read.
 // Register the copy before descending so cycles resolve to the same slots.
-func (frozen loadCapture) initialFields(initial *loadObjectFields) *loadObjectFields {
+func (frozen loadCapture) initialFields(initial *loadInitial) *loadInitial {
 	if initial == nil {
 		return nil
 	}
 	if saved := frozen.initial[initial]; saved != nil {
 		return saved
 	}
-	saved := &loadObjectFields{}
+	saved := &loadInitial{}
 	frozen.initial[initial] = saved
-	*saved = frozen.fields(*initial)
+	saved.loadObjectFields = frozen.fields(initial.loadObjectFields)
+	for ref := initial.native; ref != nil; ref = ref.next {
+		model := ref.model
+		model.descendants = frozen.initialFields(model.descendants)
+		saved.native = &nativeReference{model, frozen.origins(ref.origins), saved.native}
+	}
 	return saved
 }
 
 func (frozen loadCapture) fields(values loadObjectFields) loadObjectFields {
-	if len(values.keys) == 0 {
-		return loadObjectFields{}
-	}
-	// Names are append-only. Limit the view so a new slot in either copy
-	// cannot overwrite a name belonging to the other.
-	result := loadObjectFields{keys: slices.Clip(values.keys), fields: make(map[string][]loadOrigin, len(values.keys))}
-	for _, name := range values.keys {
-		result.fields[name] = frozen.origins(values.fields[name])
+	result := values.clone()
+	for i := range result.fields {
+		field := &result.fields[i]
+		field.origins = frozen.origins(field.origins)
 	}
 	return result
 }

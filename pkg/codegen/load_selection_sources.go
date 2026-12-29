@@ -88,7 +88,7 @@ func (walk *loadSourceWalk) record(tree *loadSourceTree, origins []loadOrigin) (
 		}
 		// A fresh query wrapper adds only the query leaf until a field is
 		// explicitly replaced. It needs no graph or cycle bookkeeping.
-		if len(object.base) == 1 && object.base[0].demand.object == nil && len(object.keys) == 0 {
+		if len(object.base) == 1 && object.base[0].demand.object == nil && len(object.fields) == 0 {
 			tree = tree.withOrigin(object.base[0])
 			continue
 		}
@@ -133,8 +133,8 @@ func (walk *loadSourceWalk) recordObject(previous *loadSourceTree, object *loadO
 		object.eachNamedField(field)
 	} else {
 		// Lazily projected members already belong to the query base.
-		for _, name := range object.keys {
-			field(name, object.fields[name])
+		for _, slot := range object.fields {
+			field(slot.name, slot.origins)
 		}
 	}
 	delete(walk.active, object)

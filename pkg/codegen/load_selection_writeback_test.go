@@ -6,10 +6,17 @@ import (
 	"testing"
 )
 
-const writebackClientModels = `
+const writebackArticleModels = `
 model Publisher @noTime { id: Int @id name: String }
 model Author @noTime { id: Int @id publisherId: Int publisher: Publisher? @by(publisherId -> id) }
 model Article @noTime { id: Int @id authorId: Int author: Author? @by(authorId -> id) }
+`
+
+const writebackHolderModels = writebackArticleModels + `
+model Holder @noTime { id: Int @id article: Article? @by(id -> id) }
+`
+
+const writebackClientModels = writebackArticleModels + `
 model Holder @noTime { id: Int @id article: Article? @by(id -> id) other: Article? @by(id -> id) }
 type Pair { left: Article? right: Article? }
 fn populate(holder: Holder): Boolean {
@@ -955,6 +962,18 @@ api scopeLoad(): Int @scope(byLoad) { return Gate.count() }
 	}
 }
 
+const writebackTraceAssertions = queryTraceAssertions + `
+type writebackTrace struct {
+ genericFunctionTrace
+ mu sync.Mutex
+}
+func(s *writebackTrace)StartDatabaseQuery(ctx context.Context, meta lux.DatabaseTraceMeta)context.Context {
+ s.mu.Lock()
+ defer s.mu.Unlock()
+ return s.genericFunctionTrace.StartDatabaseQuery(ctx,meta)
+}
+`
+
 const writebackClientAssertions = `package generated
 
 import (
@@ -973,16 +992,7 @@ import (
  "github.com/light-speak/luxo/pkg/lux/pg"
 )
 
-` + queryTraceAssertions + `
-type writebackTrace struct {
- genericFunctionTrace
- mu sync.Mutex
-}
-func(s *writebackTrace)StartDatabaseQuery(ctx context.Context, meta lux.DatabaseTraceMeta)context.Context {
- s.mu.Lock()
- defer s.mu.Unlock()
- return s.genericFunctionTrace.StartDatabaseQuery(ctx,meta)
-}
+` + writebackTraceAssertions + `
 func TestCallerSelection(t *testing.T) {
  ctx := t.Context()
  db,err := pg.NewDB(ctx,fixturePostgresConnection(t))

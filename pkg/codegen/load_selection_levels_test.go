@@ -204,7 +204,7 @@ func TestProjectionAwaitCaptureSharedInitialSlots(t *testing.T) {
 		t.Fatal("snapshot must keep the shared initial slots private to the copied objects")
 	}
 	initial.set("article", nil)
-	slot := second.initial.fields["article"]
+	slot := second.initial.values("article")
 	if len(slot) != 1 || slot[0].demand != original {
 		t.Fatalf("snapshot lost the original query origin: %v", slot)
 	}

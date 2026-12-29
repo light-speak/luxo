@@ -51,6 +51,10 @@ func TestViaReusesExistingLoaders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	handler := string(generated.Files["handler.gen.go"])
+	if !strings.Contains(handler, "selection.MergeReadOnly(selected, extra)") {
+		t.Fatal("via loaders must preserve shared selection subtrees")
+	}
 	source := string(generated.Files["dataloader.gen.go"])
 	if source == "" || strings.Contains(source, "UserTeams") || !strings.Contains(source, "UserMemberships") || !strings.Contains(source, "MembershipTeam") {
 		t.Fatal("via needs to reuse both declared, transaction-aware loaders")

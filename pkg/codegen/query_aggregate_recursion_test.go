@@ -47,7 +47,7 @@ func TestAggregateHelperRecursionPaths(t *testing.T) {
 	models := inferred.Models(input.Files)
 	functions := collectFunctionDeclarations(input)
 	c := compiler{generator: defaultGenerator().withModelReferences(input), api: api, models: models, functions: functions}
-	queries := aggregateSites(nil).analyzeQueries(api.Body, api.ReturnType, models, functions, true)
+	queries := aggregateSites(nil).analyzeQueries(api.Body, api.ReturnType, querySources{models: models, functions: functions})
 	var first, second *ast.CallExpr
 	for expr := range queries {
 		call, ok := expr.(*ast.CallExpr)

@@ -124,7 +124,8 @@ type scopeReadPlan struct {
 
 // Scope arguments run outside any handler body. Share this read plan with
 // callers inspecting the generated queries, without inheriting handler locals.
-func scopeQueryDemands(scope *ast.ScopeDecl, models map[string]*ast.ModelDecl, functions map[string]*ast.FnDecl, writes *loadWritebacks) queryDemands {
+func scopeQueryDemands(scope *ast.ScopeDecl, sources querySources, writes *loadWritebacks) queryDemands {
+	models, functions := sources.models, sources.functions
 	var result queryDemands
 	shared := false
 	visitScopeValues(scope, func(value ast.Expr) bool {
@@ -143,7 +144,7 @@ func scopeQueryDemands(scope *ast.ScopeDecl, models map[string]*ast.ModelDecl, f
 				return false
 			}
 			body := &ast.Block{Stmts: []ast.Stmt{&ast.ExprStmt{Expr: value}}}
-			queries = analyzeQueryDemand(body, nil, models, functions)
+			queries = aggregateSites(nil).analyzeQueries(body, nil, sources)
 		}
 		if len(result) == 0 {
 			result = queries
@@ -166,7 +167,7 @@ func (c *compiler) scopeReads(scope *ast.ScopeDecl) scopeReadPlan {
 	if plan, ok := state.reads[scope]; ok {
 		return plan
 	}
-	queries := scopeQueryDemands(scope, c.models, c.functions, c.generator.queryWritebacks)
+	queries := scopeQueryDemands(scope, c.generator.querySources(c.models, c.functions), c.generator.queryWritebacks)
 	if len(queries) == 0 {
 		return scopeReadPlan{}
 	}

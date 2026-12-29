@@ -513,8 +513,9 @@ func (g *GeneratorContext) generateRegisterEvents(b *strings.Builder, listeners 
 		fmt.Fprintf(b, ", func(ctx context.Context, %s %s) error {\n", paramName, eventType)
 		// Compile on-handler body if present
 		if l.Body != nil && len(l.Body.Stmts) > 0 {
-			loadSelections := analyzeLoadProjections(l.Body, models, nil)
-			queries := analyzeQueryDemand(l.Body, nil, models, functions)
+			sources := g.querySources(models, functions)
+			queries := aggregateSites(nil).analyzeQueries(l.Body, nil, sources)
+			loadSelections := queries.loadProjections(l.Body, sources, nil)
 			g.queryWritebacks.merge(l.Body, queries, models)
 			if len(loadSelections) > 0 || bodyCallsScopedFunction(l.Body, scopeFunctions) {
 				writeRequestScope(b, "\t\t", "ctx")
