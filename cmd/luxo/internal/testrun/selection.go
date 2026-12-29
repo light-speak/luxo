@@ -34,9 +34,16 @@ type testPackage struct {
 	Error          *struct{ Err string }
 }
 
+// requestedTests records whether each requested name was found in an active Go file.
+type requestedTests map[string]bool
+
 // Select uses the active files reported by go list so build tags, platforms and
 // nested modules agree with go test without executing TestMain for discovery.
-func Select(listing []byte, name string) (Selection, error) {
+func Select(listing []byte, names []string) (Selection, error) {
+	requested := make(requestedTests, len(names))
+	for _, name := range names {
+		requested[name] = false
+	}
 	var selection Selection
 	decoder := json.NewDecoder(bytes.NewReader(listing))
 	for {
@@ -49,18 +56,18 @@ func Select(listing []byte, name string) (Selection, error) {
 			return Selection{}, fmt.Errorf("read Go package list: %w", err)
 		}
 		if pkg.Error != nil {
-			if pkg.excludesTest(name) {
+			if pkg.excludesTests(requested) {
 				continue
 			}
 			return Selection{}, fmt.Errorf("list Go package %s: %s", pkg.ImportPath, pkg.Error.Err)
 		}
 		before := len(selection.tests)
 		for _, file := range append(pkg.TestGoFiles, pkg.XTestGoFiles...) {
-			if err := selection.addFile(pkg, file, name); err != nil {
+			if err := selection.addFile(pkg, file, requested); err != nil {
 				return Selection{}, err
 			}
 		}
-		if name != "" && len(selection.tests) != before {
+		if len(requested) > 0 && len(selection.tests) != before {
 			pattern, err := pkg.localArgument()
 			if err != nil {
 				return Selection{}, err
@@ -68,14 +75,40 @@ func Select(listing []byte, name string) (Selection, error) {
 			selection.Packages = append(selection.Packages, pattern)
 		}
 	}
-	if name == "" {
+	if len(requested) == 0 {
 		// Cover compilation as well as tests in the unfiltered module check.
 		selection.Packages = []string{"./..."}
-	} else if len(selection.tests) == 0 {
-		return Selection{}, fmt.Errorf("no Go test named %s in this module", name)
+	} else if err := requested.verifyNames(names); err != nil {
+		return Selection{}, err
 	}
 	slices.Sort(selection.tests)
 	return selection, nil
+}
+
+func (requested requestedTests) verifyNames(names []string) error {
+	var missing []string
+	for _, name := range names {
+		if !requested[name] {
+			missing = append(missing, name)
+		}
+	}
+	switch len(missing) {
+	case 0:
+		return nil
+	case 1:
+		return fmt.Errorf("no Go test named %s in this module", missing[0])
+	default:
+		return fmt.Errorf("no Go tests named %s in this module", strings.Join(missing, ", "))
+	}
+}
+
+func (requested requestedTests) mayMatch(source []byte) bool {
+	for name := range requested {
+		if bytes.Contains(source, []byte(name)) {
+			return true
+		}
+	}
+	return false
 }
 
 // Go expands "..." in module paths as a package pattern.
@@ -94,8 +127,8 @@ func (pkg testPackage) localArgument() (string, error) {
 // A broken package may have an incomplete file list. Search its directory,
 // except for files Go explicitly excluded from this build. Go still checks
 // dependencies when building the selected packages.
-func (pkg testPackage) excludesTest(name string) bool {
-	if name == "" || pkg.Dir == "" {
+func (pkg testPackage) excludesTests(requested requestedTests) bool {
+	if len(requested) == 0 || pkg.Dir == "" {
 		return false
 	}
 	entries, err := os.ReadDir(pkg.Dir)
@@ -112,23 +145,24 @@ func (pkg testPackage) excludesTest(name string) bool {
 			return false
 		}
 		src, err := os.ReadFile(filepath.Join(pkg.Dir, file))
-		if err != nil || bytes.Contains(src, []byte(name)) {
+		if err != nil || requested.mayMatch(src) {
 			return false
 		}
 	}
 	return true
 }
 
-func (s *Selection) addFile(pkg testPackage, file, name string) error {
+func (s *Selection) addFile(pkg testPackage, file string, requested requestedTests) error {
 	path := filepath.Join(pkg.Dir, file)
 	src, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
 	mode := parser.SkipObjectResolution
-	if name == "" {
+	all := len(requested) == 0
+	if all {
 		mode |= parser.ParseComments
-	} else if !bytes.Contains(src, []byte(name)) {
+	} else if !requested.mayMatch(src) {
 		return nil
 	}
 	f, err := parser.ParseFile(token.NewFileSet(), path, src, mode)
@@ -137,15 +171,23 @@ func (s *Selection) addFile(pkg testPackage, file, name string) error {
 	}
 	for _, decl := range f.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Recv != nil || name != "" && fn.Name.Name != name {
+		if !ok || fn.Recv != nil {
 			continue
 		}
 		id := fn.Name.Name
+		if !all {
+			if _, wanted := requested[id]; !wanted {
+				continue
+			}
+		}
 		if (IsTestName(id) && !isMain(fn)) || matchesPrefix(id, "Fuzz") {
 			s.tests = append(s.tests, pkg.ImportPath+"/"+id)
+			if !all {
+				requested[id] = true
+			}
 		}
 	}
-	if name == "" {
+	if all {
 		for _, example := range doc.Examples(f) {
 			if example.Output != "" || example.EmptyOutput {
 				s.tests = append(s.tests, pkg.ImportPath+"/Example"+example.Name)

@@ -215,7 +215,7 @@ func (b *builder) model(m *ast.ModelDecl) {
 	b.managedFields(m)
 	for _, s := range m.Scopes {
 		n := b.add(b.scopeID(m.Name, s.Name), s.Pos)
-		b.walk(n, b.owners[m.Name]).scopeDefinition(m.Name, s)
+		b.walk(n, b.owners[m.Name]).scopeDefinition(m, s)
 	}
 	for _, op := range m.CRUDOperations() {
 		name := ast.CRUDAPIName(m.Name, op)
@@ -245,6 +245,10 @@ func (b *builder) modelField(m *ast.ModelDecl, f *ast.FieldDecl) {
 			n.add("unknown", "", "missing relation target "+f.Type.Name, f.Pos)
 		}
 		return
+	}
+	if object := b.catalog.Models[m.Name]; object != nil {
+		field := object.Fields[f.Name]
+		n.privateRelation = field.Role() == wire.Relation && !emitsResponseField(field)
 	}
 	if via := directive(f.Directives, "via"); via != nil {
 		first, second := via.ViaFields()

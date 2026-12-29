@@ -1,11 +1,13 @@
 package scripts_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -69,7 +71,77 @@ func TestCodegenShardRejectsInvalidInventoryAndPropagatesGoFailures(t *testing.T
 	}
 }
 
-func runCodegenShard(t *testing.T, listing string, listFailure, runFailure int, shard, total string) (string, string, int) {
+func TestCodegenCoverageShardAndComplementRecordExactInventories(t *testing.T) {
+	inventory := []string{"ExampleFixture", "FuzzFixture", "TestApply", "TestApplyAgain", "TestΩ"}
+	listing := "TestΩ\nTestApply\nExampleFixture\nTestApplyAgain\nFuzzFixture\n" + codegenShardSummary
+	for _, tc := range []struct {
+		name, selection string
+		mode, profile   []string
+		want            []string
+	}{
+		{"primary", "-run=^(ExampleFixture|TestΩ)$ -skip=", nil,
+			[]string{"-coverprofile=codegen-coverage.out"}, []string{"ExampleFixture", "TestΩ"}},
+		{"complement", "-run=^(Test|Fuzz|Example) -skip=^(ExampleFixture|TestΩ)$", []string{"--complement"},
+			[]string{"-coverprofile", "codegen-coverage.out"}, []string{"FuzzFixture", "TestApply", "TestApplyAgain"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := filepath.Join(codegenShardDir(t), "codegen manifest.json")
+			args := slices.Concat(tc.mode, []string{"--manifest", manifest, "-v", "-tags=fixture", "-covermode=set", "-coverpkg=./pkg/codegen"},
+				tc.profile, []string{"-run=^TestOther$", "-skip=^TestApply$"})
+			log, output, code := runCodegenShard(t, listing, 0, 0, "0", "4", args...)
+			if code != 0 {
+				t.Fatalf("coverage shard failed: %s\n%s", output, log)
+			}
+			lines := strings.Split(strings.TrimSuffix(log, "\n"), "\n")
+			if len(lines) != 2 || !strings.Contains(lines[0], "-list=") || strings.Contains(lines[0], "codegen-coverage.out") || !strings.Contains(lines[0], "-coverprofile= ") {
+				t.Fatalf("inventory may write the coverage profile:\n%s", log)
+			}
+			const options = "-v -tags=fixture -covermode=set -coverpkg=./pkg/codegen"
+			if !strings.Contains(lines[0], options) || !strings.Contains(lines[1], options+" "+strings.Join(tc.profile, " ")) {
+				t.Fatalf("inventory and execution must share the build flags:\n%s", log)
+			}
+			if !strings.HasSuffix(lines[1], tc.selection) {
+				t.Fatalf("run flags = %q, want %q", lines[1], tc.selection)
+			}
+			contents, err := os.ReadFile(manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got map[string][]string
+			if err := json.Unmarshal(contents, &got); err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != 2 || !slices.Equal(got["inventory"], inventory) || !slices.Equal(got["selected"], tc.want) {
+				t.Fatalf("manifest = %v, want inventory %v and selected %v", got, inventory, tc.want)
+			}
+		})
+	}
+}
+
+func TestCodegenShardListingPreservesConfiguredProfile(t *testing.T) {
+	fixture := newQualityFixture(t)
+	fixture.write(t, "go.mod", "module github.com/light-speak/luxo\n\ngo 1.23\n")
+	fixture.write(t, "pkg/codegen/a.go", "package codegen\n\nfunc a() {}\n")
+	fixture.write(t, "pkg/codegen/a_test.go", "package codegen\n\nimport \"testing\"\n\nfunc TestOnly(t *testing.T) {a()}\n")
+	fixture.write(t, "shard.sh", readQualityFile(t, "test-codegen-shard.sh"))
+	fixture.write(t, "go.env", "GOFLAGS=-coverprofile=previous.out\n")
+	fixture.write(t, "previous.out", "previous coverage\n")
+
+	// An empty slice stops after -list; no test was run to replace this profile.
+	command := exec.CommandContext(t.Context(), "bash", "shard.sh", "1", "2")
+	command.Dir = string(fixture)
+	command.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=", "GOPROXY=off",
+		"GOENV="+filepath.Join(command.Dir, "go.env"))
+	output, err := command.CombinedOutput()
+	if err == nil || !strings.Contains(string(output), "empty codegen test shard") {
+		t.Fatalf("expected an empty shard after listing: %v\n%s", err, output)
+	}
+	if got := readQualityFile(t, filepath.Join(command.Dir, "previous.out")); got != "previous coverage\n" {
+		t.Fatalf("listing replaced the configured coverage profile: %q", got)
+	}
+}
+
+func codegenShardDir(t *testing.T) string {
 	t.Helper()
 	tmp, err := filepath.Abs("../.tmp")
 	if err != nil {
@@ -90,6 +162,12 @@ func runCodegenShard(t *testing.T, listing string, listFailure, runFailure int, 
 			t.Error(err)
 		}
 	})
+	return dir
+}
+
+func runCodegenShard(t *testing.T, listing string, listFailure, runFailure int, shard, total string, flags ...string) (string, string, int) {
+	t.Helper()
+	dir := codegenShardDir(t)
 	const fakeGo = `#!/bin/sh
 printf '%s|%s\n' "$GOFLAGS" "$*" >> "$SHARD_LOG"
 case "$*" in
@@ -102,7 +180,10 @@ esac
 		t.Fatal(err)
 	}
 	logPath := filepath.Join(dir, "calls.log")
-	command := exec.CommandContext(t.Context(), "bash", "test-codegen-shard.sh", shard, total, "-cover")
+	if len(flags) == 0 {
+		flags = []string{"-cover"}
+	}
+	command := exec.CommandContext(t.Context(), "bash", append([]string{"test-codegen-shard.sh", shard, total}, flags...)...)
 	command.Env = append(os.Environ(),
 		"PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"), "GOFLAGS=-trimpath -race",
 		"SHARD_LOG="+logPath, "SHARD_LIST="+listing,

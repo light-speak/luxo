@@ -282,3 +282,18 @@ func TestUpdateRepeatedRemovalPreservesTombstones(t *testing.T) {
 		t.Fatalf("reused an ID: %s", lockJSON(t, lf))
 	}
 }
+
+func TestUpdateAllocatesSortedIDsAfterRetiringAllFields(t *testing.T) {
+	lf := snapshotFixture()
+	if err := lf.Update(Contract{}); err != nil {
+		t.Fatal(err)
+	}
+	input := snapshotFixture()
+	input.Models["M"].Fields["a"] = Field{Type: "String"}
+	if err := lf.Update(input.Catalog); err != nil {
+		t.Fatal(err)
+	}
+	if lf.FieldID("M", "a") != 2 || lf.FieldID("M", "v") != 3 || lf.Models["M"].NextID != 4 {
+		t.Fatalf("numbering after an empty field space changed: %+v", lf.Models["M"])
+	}
+}

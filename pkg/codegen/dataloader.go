@@ -96,11 +96,10 @@ func (g *GeneratorContext) analyzeRelations(m *ast.ModelDecl, enums map[string]b
 		if origin != f {
 			rel.Type, rel.RemoteKey = Via, ""
 		}
-		// Check if the FK field is nullable (e.g., userId: Int?)
-		rel.FKNullable = isFKNullable(m.Fields, rel.LocalKey)
-
-		// Determine Go type of the local key field
-		rel.KeyGoType = fkGoType(m.Fields, rel.LocalKey)
+		// Read the key type and nullability from the same declaration.
+		name, nullable := fkType(m.Fields, rel.LocalKey)
+		rel.FKNullable = nullable
+		rel.KeyGoType = mapBaseType(name)
 
 		relations = append(relations, rel)
 	}
@@ -141,6 +140,23 @@ func loadServiceName(lc loadCallInfo) string {
 	return "svc:load:" + lc.modelName + ":" + strings.Join(lc.argNames, ":")
 }
 
+// Positional loads need no field metadata. Build the shared index only
+// when a named load first needs its argument types.
+type loadCallFieldIndex struct {
+	source *semantic.Result
+	fields map[string][]*ast.FieldDecl
+}
+
+func (index *loadCallFieldIndex) modelFields(model string) []*ast.FieldDecl {
+	if index == nil {
+		return nil
+	}
+	if index.fields == nil {
+		index.fields = buildModelFieldIndex(index.source)
+	}
+	return index.fields[model]
+}
+
 // buildModelFieldIndex maps each model name to its field declarations, merging
 // in extend fields. Used to resolve load() argument types from the schema.
 func buildModelFieldIndex(result *semantic.Result) map[string][]*ast.FieldDecl {
@@ -164,7 +180,7 @@ func collectLoadCalls(result *semantic.Result) []loadCallInfo {
 		return nil
 	}
 	var calls []loadCallInfo
-	fieldIndex := buildModelFieldIndex(result)
+	fieldIndex := loadCallFieldIndex{source: result}
 	seenByModule := make(map[string]map[string]bool)
 
 	for _, file := range result.Files {
@@ -175,7 +191,7 @@ func collectLoadCalls(result *semantic.Result) []loadCallInfo {
 			seenByModule[moduleName] = seen
 		}
 		start := len(calls)
-		record := func(expr ast.Expr) { recordLoadCallExpr(expr, seen, &calls, fieldIndex) }
+		record := func(expr ast.Expr) { recordLoadCallExpr(expr, seen, &calls, &fieldIndex) }
 		visitQueryBodies(file, func(body *ast.Block, _ *ast.ApiDecl) bool {
 			ast.WalkExprs(body, record)
 			return false
@@ -196,6 +212,11 @@ type scopeLoads map[scopeLoadKey][]ast.Expr
 // A scope is declared on a model but executed by the API which applies it.
 // Index only direct loads, without allocating an index for ordinary scopes.
 func indexScopeLoads(files []*ast.File) scopeLoads {
+	// Without an API, no file can apply a scope. Check all files before
+	// skipping the model walk: an API can live outside its model's file.
+	if !slices.ContainsFunc(files, func(file *ast.File) bool { return len(file.APIs) > 0 }) {
+		return nil
+	}
 	var loads scopeLoads
 	for _, file := range files {
 		for _, model := range file.Models {
@@ -264,20 +285,20 @@ func visitQueryBodies(file *ast.File, visit func(*ast.Block, *ast.ApiDecl) bool)
 }
 
 // scanLoadCalls recursively scans an AST statement for Model.load(...) calls.
-func scanLoadCalls(stmt ast.Stmt, seen map[string]bool, calls *[]loadCallInfo, fieldIndex map[string][]*ast.FieldDecl) {
+func scanLoadCalls(stmt ast.Stmt, seen map[string]bool, calls *[]loadCallInfo, fieldIndex *loadCallFieldIndex) {
 	ast.WalkExprs(&ast.Block{Stmts: []ast.Stmt{stmt}}, func(expr ast.Expr) {
 		recordLoadCallExpr(expr, seen, calls, fieldIndex)
 	})
 }
 
 // scanLoadCallsExpr recursively scans an expression for Model.load(...) calls.
-func scanLoadCallsExpr(expr ast.Expr, seen map[string]bool, calls *[]loadCallInfo, fieldIndex map[string][]*ast.FieldDecl) {
+func scanLoadCallsExpr(expr ast.Expr, seen map[string]bool, calls *[]loadCallInfo, fieldIndex *loadCallFieldIndex) {
 	ast.WalkExprs(&ast.Block{Stmts: []ast.Stmt{&ast.ExprStmt{Expr: expr}}}, func(nested ast.Expr) {
 		recordLoadCallExpr(nested, seen, calls, fieldIndex)
 	})
 }
 
-func recordLoadCallExpr(expr ast.Expr, seen map[string]bool, calls *[]loadCallInfo, fieldIndex map[string][]*ast.FieldDecl) {
+func recordLoadCallExpr(expr ast.Expr, seen map[string]bool, calls *[]loadCallInfo, fieldIndex *loadCallFieldIndex) {
 	if expr == nil {
 		return
 	}
@@ -299,18 +320,23 @@ func recordLoadCallExpr(expr ast.Expr, seen map[string]bool, calls *[]loadCallIn
 		return
 	}
 
-	fields := fieldIndex[modelName]
+	var fields []*ast.FieldDecl
 	var argNames []string
 	var argTypes []string
 	var argTypeNames []string
 	for _, arg := range call.Args {
-		if arg.Name != "" {
-			argNames = append(argNames, arg.Name)
-			// Resolve the key type from the model field decl (defaults to int64
-			// for FK columns when the field can't be found).
-			argTypes = append(argTypes, fkGoType(fields, arg.Name))
-			argTypeNames = append(argTypeNames, fkTypeName(fields, arg.Name))
+		if arg.Name == "" {
+			continue
 		}
+		if len(argNames) == 0 {
+			fields = fieldIndex.modelFields(modelName)
+		}
+		// Resolve the key type from the field declaration, defaulting to Int
+		// when the field cannot be found.
+		typeName, _ := fkType(fields, arg.Name)
+		argNames = append(argNames, arg.Name)
+		argTypes = append(argTypes, mapBaseType(typeName))
+		argTypeNames = append(argTypeNames, typeName)
 	}
 
 	// Dedup
@@ -461,8 +487,22 @@ func (g *GeneratorContext) emitDataLoaders(result *semantic.Result, packageName 
 func (g *GeneratorContext) collectDataLoaderInputs(result *semantic.Result, enums map[string]bool, externalSoftModels map[string]bool) dataLoaderInputs {
 	var inputs dataLoaderInputs
 
+	if len(externalSoftModels) > 0 {
+		inputs.softModels = make(map[string]bool, len(externalSoftModels))
+		for k, v := range externalSoftModels {
+			if v {
+				inputs.softModels[k] = true
+			}
+		}
+	}
 	for _, file := range result.Files {
 		for _, m := range file.Models {
+			if isSoftDelete(m) {
+				if inputs.softModels == nil {
+					inputs.softModels = make(map[string]bool)
+				}
+				inputs.softModels[m.Name] = true
+			}
 			rels := g.analyzeRelations(m, enums)
 			n := 0
 			for i := range rels {
@@ -483,24 +523,6 @@ func (g *GeneratorContext) collectDataLoaderInputs(result *semantic.Result, enum
 	}
 
 	inputs.collectLoadCalls(g, result)
-	if len(externalSoftModels) > 0 {
-		inputs.softModels = make(map[string]bool, len(externalSoftModels))
-		for k, v := range externalSoftModels {
-			if v {
-				inputs.softModels[k] = true
-			}
-		}
-	}
-	for _, file := range result.Files {
-		for _, m := range file.Models {
-			if isSoftDelete(m) {
-				if inputs.softModels == nil {
-					inputs.softModels = make(map[string]bool)
-				}
-				inputs.softModels[m.Name] = true
-			}
-		}
-	}
 	inputs.hasRemote = inputs.hasRemote || len(inputs.remotePKModels) > 0
 	return inputs
 }
@@ -1298,28 +1320,20 @@ func goTypeToCondField(goType string) string {
 	}
 }
 
-// fkGoType returns the Go type of a FK field by name. Defaults to "int64".
-func fkGoType(fields []*ast.FieldDecl, fkName string) string {
-	return mapBaseType(fkTypeName(fields, fkName))
-}
-
-func fkTypeName(fields []*ast.FieldDecl, fkName string) string {
+// fkType defaults an implicit integer key to non-nullable Int.
+func fkType(fields []*ast.FieldDecl, fkName string) (string, bool) {
 	for _, f := range fields {
 		if f.Name == fkName && f.Type != nil {
-			return f.Type.Name
+			return f.Type.Name, f.Type.Nullable
 		}
 	}
-	return "Int"
+	return "Int", false
 }
 
 // isFKNullable checks if a FK field is nullable.
 func isFKNullable(fields []*ast.FieldDecl, fkName string) bool {
-	for _, f := range fields {
-		if f.Name == fkName && f.Type != nil {
-			return f.Type.Nullable
-		}
-	}
-	return false
+	_, nullable := fkType(fields, fkName)
+	return nullable
 }
 
 // relTypeName returns a display name for a relation type.

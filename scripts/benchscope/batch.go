@@ -13,7 +13,8 @@ import (
 )
 
 const dependencyFields = "ImportPath,ForTest,Dir,DepOnly,Deps,Match," +
-	"GoFiles,CgoFiles,CFiles,CXXFiles,MFiles,HFiles,FFiles,SFiles,SwigFiles,SwigCXXFiles,SysoFiles,EmbedFiles"
+	"GoFiles,CgoFiles,CFiles,CXXFiles,MFiles,HFiles,FFiles,SFiles,SwigFiles,SwigCXXFiles,SysoFiles," +
+	"EmbedFiles,TestEmbedFiles,XTestEmbedFiles"
 
 func listBenchmarkInputs(root string, packagePaths []string) (map[string][]string, error) {
 	if len(packagePaths) > 1 {
@@ -85,7 +86,7 @@ func parseBatchInputs(root string, physical map[string][]string, input io.Reader
 		if !exists {
 			return nil, fmt.Errorf("missing go list argument %s", argument)
 		}
-		files, err := graph.productionInputs(pkg)
+		files, err := graph.benchmarkInputs(root, pkg)
 		if err != nil {
 			return nil, err
 		}
@@ -128,7 +129,7 @@ func (graph dependencyGraph) addPackage(root string, pkg listedPackage) error {
 	}
 	graph.files[pkg.ImportPath] = nil
 	if !isTestVariant(pkg) {
-		graph.files[pkg.ImportPath] = appendPackageInputs(nil, root, pkg)
+		graph.files[pkg.ImportPath] = appendPackageFiles(nil, root, pkg.Dir, pkg.productionFiles())
 	}
 	if pkg.DepOnly {
 		return nil
@@ -152,11 +153,13 @@ func (graph dependencyGraph) addPackage(root string, pkg listedPackage) error {
 	return nil
 }
 
-func (graph dependencyGraph) productionInputs(pkg listedPackage) ([]string, error) {
+func (graph dependencyGraph) benchmarkInputs(checkout string, pkg listedPackage) ([]string, error) {
 	// go list includes the original package and its explicitly requested test
 	// packages as separate roots. Their Deps retain the test-specific import IDs.
 	roots := append([]listedPackage{pkg}, graph.tests[pkg.ImportPath]...)
-	var files []string
+	// Test embeds belong only to the requested package, even when another
+	// requested package imports it.
+	files := appendPackageFiles(nil, checkout, pkg.Dir, pkg.TestEmbedFiles, pkg.XTestEmbedFiles)
 	for _, root := range roots {
 		files = append(files, graph.files[root.ImportPath]...)
 		for _, dependency := range root.Deps {

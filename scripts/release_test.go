@@ -281,7 +281,7 @@ func TestSwiftCandidateCheckoutIsPinned(t *testing.T) {
 	if core < 0 || pin <= core || swift <= pin {
 		t.Fatal("Swift workflow must check out the exact core revision, read its approved SDK revision, then check out the SDK")
 	}
-	if revision := swiftNativeRevision(t); revision != "e0b82f7027df16ff7820bc48ba645ae7125476ee" {
+	if revision := swiftNativeRevision(t); revision != "06c549997b7805d03b95afc169e77fb50e6d6abe" {
 		t.Errorf("Swift conformance must use the verified Swift rollout candidate, got %q", revision)
 	}
 }

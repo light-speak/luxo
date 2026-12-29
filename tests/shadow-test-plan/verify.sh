@@ -3,10 +3,10 @@ set -euo pipefail
 
 demo=$(cd "$(dirname "$0")" && pwd -P)
 root=$(cd "$demo/../.." && pwd -P)
-cli=$(command -v "${1:?usage: verify.sh path/to/luxo [pass|test-change|helper-change|fail|skip|suite|fail-suite]}")
+cli=$(command -v "${1:?usage: verify.sh path/to/luxo [pass|test-change|helper-change|fail|skip|suite|fail-suite|suite-early-exit]}")
 cli=$(cd "$(dirname "$cli")" && printf '%s/%s\n' "$PWD" "$(basename "$cli")")
 mode=${2:-pass}
-case "$mode" in pass|test-change|helper-change|fail|skip|suite|fail-suite) ;; *) exit 2 ;; esac
+case "$mode" in pass|test-change|helper-change|fail|skip|suite|fail-suite|suite-early-exit) ;; *) exit 2 ;; esac
 
 work_root="$root/.tmp"
 mkdir -p "$work_root"
@@ -94,6 +94,7 @@ run_suite() {
   suite_status=0
   (cd "$snapshot" && go test -mod=readonly -json -count=1 ./...) > "$work/events.jsonl" || suite_status=$?
   jq -s --arg run "${work##*/}-$run" --argjson code "$suite_status" \
+    --arg teardown_package example.com/luxo-shadow/checks \
     --slurpfile plan "$frozen_plan" -f "$demo/receipts.jq" \
     "$work/events.jsonl" > "$work/$run.results.json"
   inventory "$snapshot" > "$work/$run.after.json"
@@ -133,6 +134,7 @@ jq -e '.suite.status == "passed" and (.results | length == 2 and all(.[]; .passe
 
 if [[ "$mode" == skip ]]; then export LUXO_SHADOW_SKIP=1; fi
 if [[ "$mode" == suite || "$mode" == fail-suite ]]; then export LUXO_SHADOW_SUITE_FAILURE=1; fi
+if [[ "$mode" == suite-early-exit ]]; then export LUXO_SHADOW_SUITE_FAILURE=early-exit; fi
 inventory "$work/target" > "$work/target.json"
 plan "$work/target.json" "$work/target" --slurpfile prior "$work/baseline.results.json" > "$work/target.plan.json"
 run_suite "$work/target" "$work/target.plan.json" target

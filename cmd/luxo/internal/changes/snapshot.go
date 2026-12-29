@@ -4,6 +4,7 @@ package changes
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -77,10 +79,10 @@ func readSnapshot(ctx context.Context, input Input, withSources bool) (snapshot,
 }
 
 func readApplicationSnapshot(ctx context.Context, input Input, content collector) (snapshot, error) {
-	return readSnapshotWithKnownContracts(ctx, input, content, nil)
+	return readSnapshotAgainst(ctx, input, content, nil)
 }
 
-func readSnapshotWithKnownContracts(ctx context.Context, input Input, content collector, known *snapshot) (snapshot, error) {
+func readSnapshotAgainst(ctx context.Context, input Input, content collector, base *snapshot) (snapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return snapshot{}, err
 	}
@@ -99,21 +101,54 @@ func readSnapshotWithKnownContracts(ctx context.Context, input Input, content co
 	if err != nil {
 		return snapshot{}, err
 	}
-	result := snapshot{revision: rev, files: content.files, sources: content.sources,
+	next := snapshot{revision: rev, files: content.files, sources: content.sources,
 		cache: content.cache, contracts: content.contracts, migrations: content.migrations}
 	if !content.behavior {
-		result.lock, result.schema, err = readContracts(&content, known)
+		next.lock, next.schema, err = content.readNumberedContracts(base)
 		if err != nil {
 			return snapshot{}, err
 		}
 	}
-	hash := sha256.New()
-	fmt.Fprintln(hash, "luxo-app-preview/v1")
-	for _, path := range slices.Sorted(maps.Keys(content.files)) {
-		fmt.Fprintf(hash, "%d:%s:%x\n", len(path), path, content.files[path])
+	next.revision.Digest = snapshotDigest(content.files)
+	return next, nil
+}
+
+func (c *collector) readNumberedContracts(base *snapshot) (*lockfile.LockFile, *schema.Schema, error) {
+	if base == nil {
+		return readContracts(c.artifacts)
 	}
-	result.revision.Digest = fmt.Sprintf("sha256:%x", hash.Sum(nil))
-	return result, nil
+	// Both snapshots have already read their own files. The baseline lends
+	// only matching decoded artifacts, never source or file inventory.
+	var lf *lockfile.LockFile
+	var doc *schema.Schema
+	if sum, ok := c.files[lockPath]; ok && sum == base.files[lockPath] {
+		lf = base.lock
+	}
+	if sum, ok := c.files[schemaPath]; ok && sum == base.files[schemaPath] {
+		doc = base.schema
+	}
+	if lf != nil && doc != nil {
+		return lf, doc, nil
+	}
+	return readContractsReusing(c.artifacts, lf, doc)
+}
+
+// Keep the v1 byte count, path and lowercase hex digest in canonical order.
+// Reuse a single record buffer rather than boxing paths and hashes per file.
+func snapshotDigest(files map[string][sha256.Size]byte) string {
+	hash := sha256.New()
+	hash.Write([]byte("luxo-app-preview/v1\n"))
+	record := make([]byte, 0, 128)
+	for _, path := range slices.Sorted(maps.Keys(files)) {
+		sum := files[path]
+		record = strconv.AppendInt(record[:0], int64(len(path)), 10)
+		record = append(record, ':')
+		record = append(record, path...)
+		record = append(record, ':')
+		record = hex.AppendEncode(record, sum[:])
+		hash.Write(append(record, '\n'))
+	}
+	return "sha256:" + hex.EncodeToString(hash.Sum(nil))
 }
 
 func readInput(ctx context.Context, dir, revision string, content *collector) (Revision, error) {
@@ -160,8 +195,7 @@ func readDirectory(ctx context.Context, dir string, content *collector) error {
 			return fmt.Errorf("snapshot path %s must be a regular file / 快照路径须为普通文件", start)
 		}
 		if info.Mode().IsRegular() {
-			// Reuse the metadata checked above. The reader still verifies
-			// the opened file and checks for changes after reading it.
+			// Reuse the checked metadata. The reader also verifies the open file.
 			err = walk(start, fs.FileInfoToDirEntry(info), nil)
 		} else {
 			err = fs.WalkDir(root.FS(), start, walk)
@@ -301,8 +335,7 @@ func selectedPath(path string) bool {
 	if strings.HasPrefix(path, "origin/") {
 		return projectfiles.IsSource(path)
 	}
-	// Both the runner's glob and module references include dot-prefixed SQL
-	// filenames. Skip hidden directories in Git snapshots as the walker does.
+	// The runner accepts dot-prefixed SQL filenames, but skips hidden directories.
 	if strings.HasPrefix(path, "migrations/") {
 		dir, _ := filepath.Split(path)
 		return strings.HasSuffix(path, ".sql") && !strings.Contains(dir, "/.")

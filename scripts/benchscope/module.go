@@ -12,7 +12,8 @@ import (
 )
 
 func moduleDependenciesChanged(baseRoot, headRoot string, changed []string) bool {
-	rootModuleChanged := false
+	rootModuleChanged, setupChanged := false, false
+	var sums []string
 	for _, name := range changed {
 		path := filepath.Clean(name)
 		switch filepath.Base(path) {
@@ -21,9 +22,28 @@ func moduleDependenciesChanged(baseRoot, headRoot string, changed []string) bool
 				return true
 			}
 			rootModuleChanged = true
-		case "go.sum", "go.work", "go.work.sum":
+		case "go.sum":
+			if !filepath.IsLocal(name) || filepath.ToSlash(path) != name {
+				return true
+			}
+			sums = append(sums, name)
+		case "go.work", "go.work.sum":
 			return true
 		}
+		slash := filepath.ToSlash(path)
+		switch slash {
+		case "VERSION", "scripts/setup-modules.sh", ".github/workflows/test.yml", ".github/actions/setup-modules/action.yml":
+			setupChanged = true
+		}
+		// The runner and its layout determine which packages and profiles
+		// the workflow actually compiles and runs.
+		if (strings.HasPrefix(slash, "scripts/benchrun/") || strings.HasPrefix(slash, "internal/benchlayout/")) &&
+			strings.HasSuffix(slash, ".go") && !strings.HasSuffix(slash, "_test.go") {
+			setupChanged = true
+		}
+	}
+	if len(sums) > 0 {
+		return rootModuleChanged || setupChanged || !onlyLocalModuleZipSumsChanged(baseRoot, headRoot, sums)
 	}
 	return rootModuleChanged && !onlyIndirectMarkersChanged(baseRoot, headRoot)
 }
@@ -51,9 +71,14 @@ func onlyIndirectMarkersChanged(baseRoot, headRoot string) bool {
 		return false
 	}
 	baseInputs, headInputs := moduleInputs(baseRoot), moduleInputs(headRoot)
-	if baseInputs == nil || headInputs == nil || !maps.Equal(baseInputs, headInputs) {
+	if baseInputs == nil || headInputs == nil || !maps.Equal(baseInputs, headInputs) || !moduleGraphsMatch(baseRoot, headRoot) {
 		return false
 	}
+	baseAfter, headAfter := moduleInputs(baseRoot), moduleInputs(headRoot)
+	return baseAfter != nil && headAfter != nil && maps.Equal(baseAfter, baseInputs) && maps.Equal(headAfter, headInputs)
+}
+
+func moduleGraphsMatch(baseRoot, headRoot string) bool {
 	// Identical roots and requirement edges select the same MVS build list.
 	// Unlike go list -m all, go mod graph does not update workspace sums.
 	for _, args := range [][]string{{"env", "GOFLAGS"}, {"mod", "graph"}} {
@@ -65,8 +90,7 @@ func onlyIndirectMarkersChanged(baseRoot, headRoot string) bool {
 			return false
 		}
 	}
-	baseAfter, headAfter := moduleInputs(baseRoot), moduleInputs(headRoot)
-	return baseAfter != nil && headAfter != nil && maps.Equal(baseAfter, baseInputs) && maps.Equal(headAfter, headInputs)
+	return true
 }
 
 type moduleSource struct {
@@ -81,9 +105,13 @@ func readModuleRequirements(root string) *moduleSource {
 	if err != nil {
 		return nil
 	}
+	return parseModuleRequirements(string(data))
+}
+
+func parseModuleRequirements(data string) *moduleSource {
 	source := &moduleSource{requirements: make(map[string]moduleRequirement)}
 	inBlock := false
-	for line := range strings.SplitSeq(string(data), "\n") {
+	for line := range strings.SplitSeq(data, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
 			continue

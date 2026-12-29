@@ -33,6 +33,7 @@ func (w *walker) call(e *ast.CallExpr) {
 	}
 	if fn, ok := e.Func.(*ast.Ident); ok {
 		if callee := w.lookup(w.functions, fn.Name); callee != "" {
+			w.forgetPassedInstances(e.Args)
 			w.step("call", callee, "", fn.Pos)
 			w.callDefaults(w.functionDefaults[callee], e.Args)
 			return
@@ -45,7 +46,7 @@ func (w *walker) call(e *ast.CallExpr) {
 			w.rememberQuery(e, operation)
 		} else {
 			w.operation(operation, e.Func.GetPos())
-			if slices.Contains(w.pagedQueries, ast.Expr(e)) {
+			if w.pagination != nil && slices.Contains(w.pagination.Queries, ast.Expr(e)) {
 				w.step("pagination", w.modelID(operation.model), databasePagination, e.Func.GetPos())
 			}
 		}
@@ -67,6 +68,7 @@ func (w *walker) call(e *ast.CallExpr) {
 func (w *walker) operation(operation modelOperation, pos token.Position) {
 	model, op, args := operation.model, operation.method, operation.args
 	m := w.models[model]
+	var saved []instanceAssignment
 	kind := "query"
 	switch op {
 	case "createMany":
@@ -77,6 +79,7 @@ func (w *walker) operation(operation modelOperation, pos token.Position) {
 		}
 		w.step("unknown", w.modelID(model), "createMany row values and presence", pos)
 	case "save":
+		saved = w.prepareInstanceSave(m, operation.receiver)
 		// The generated writer decides which fields changed at runtime.
 		w.step("unknown", w.modelID(model), "save field set", pos)
 	case "load":
@@ -93,6 +96,9 @@ func (w *walker) operation(operation modelOperation, pos token.Position) {
 	}
 	w.generatedQueryEffects(m, op, args, pos)
 	w.recordInstanceMutationKey(operation, m, pos)
+	if op == "save" {
+		w.instanceSaveEffects(m, saved, pos)
+	}
 	start := len(w.node.Steps)
 	if (findMethod(op) || op == "load") && len(args) > 0 && args[0].Name == "" {
 		w.step("filter", w.fieldID(model, inferred.PrimaryKeyName(m)), "key", pos)

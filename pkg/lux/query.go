@@ -37,7 +37,19 @@ func BuildSelectSQL(table string, fields []string, conds []Condition, orderBy []
 // parameter index so it can follow parameters in an enclosing statement.
 func BuildSelectSQLStartingAt(argIdx int, table string, fields []string, conds []Condition, orderBy []string, limit, offset int) (string, []any) {
 	var b strings.Builder
-	b.Grow(selectPrefixSize(table, fields))
+	size := selectPrefixSize(table, fields)
+	// A window alone has a known minimum width. Include it in the first
+	// allocation without inspecting bindings or evaluating a condition.
+	plain := len(conds) == 0 && len(orderBy) == 0
+	if plain {
+		if limit > 0 {
+			size += len(" LIMIT $1")
+		}
+		if offset > 0 {
+			size += len(" OFFSET $1")
+		}
+	}
+	b.Grow(size)
 	if len(fields) == 0 {
 		b.WriteString("SELECT *")
 	} else {
@@ -48,27 +60,38 @@ func BuildSelectSQLStartingAt(argIdx int, table string, fields []string, conds [
 			b.WriteString(field)
 		}
 	}
-	args := appendSelectFrom(&b, nil, argIdx, table, conds, orderBy, limit, offset)
+	b.WriteString(" FROM ")
+	b.WriteString(table)
+	if plain && limit <= 0 && offset <= 0 {
+		return b.String(), nil
+	}
+	args := appendSelectClauses(&b, nil, argIdx, conds, orderBy, limit, offset)
 	return b.String(), args
 }
 
 // AppendSelectFrom adds FROM and the remaining query clauses after a SELECT
 // list. Bound parameters continue after those already present in args.
 func AppendSelectFrom(b *strings.Builder, args []any, table string, conds []Condition, orderBy []string, limit, offset int) []any {
-	return appendSelectFrom(b, args, len(args)+1, table, conds, orderBy, limit, offset)
-}
-
-func appendSelectFrom(b *strings.Builder, args []any, argIdx int, table string, conds []Condition, orderBy []string, limit, offset int) []any {
 	b.WriteString(" FROM ")
 	b.WriteString(table)
 	if len(conds) == 0 && len(orderBy) == 0 && limit <= 0 && offset <= 0 {
 		return args
 	}
-	if args == nil {
-		args = selectBindings(conds, limit, offset)
+	return appendSelectClauses(b, args, len(args)+1, conds, orderBy, limit, offset)
+}
+
+func appendSelectClauses(b *strings.Builder, args []any, argIdx int, conds []Condition, orderBy []string, limit, offset int) []any {
+	if len(conds) == 0 && len(orderBy) == 0 {
+		if args == nil && limit > 0 && offset > 0 {
+			args = make([]any, 0, 2)
+		}
+	} else {
+		if args == nil {
+			args = selectBindings(conds, limit, offset)
+		}
+		argIdx, args = appendWhere(b, argIdx, args, conds)
+		appendOrderBy(b, orderBy)
 	}
-	argIdx, args = appendWhere(b, argIdx, args, conds)
-	appendOrderBy(b, orderBy)
 	appendLimitOffset(b, &argIdx, &args, limit, offset)
 
 	return args

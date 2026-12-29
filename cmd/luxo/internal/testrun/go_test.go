@@ -184,6 +184,8 @@ func TestReadGoRepeatedTestNamesAndSubtests(t *testing.T) {
 	const passChild = `{"Action":"pass","Package":"example/app","Test":"TestSame/child"}`
 	const skipChild = `{"Action":"skip","Package":"example/app","Test":"TestSame/child"}`
 	const failChild = `{"Action":"fail","Package":"example/app","Test":"TestSame/child"}`
+	const runEarlyChild = `{"Action":"run","Package":"example/app","Test":"TestSame/early"}`
+	const failEarlyChild = `{"Action":"fail","Package":"example/app","Test":"TestSame/early"}`
 	const packagePass = `{"Action":"pass","Package":"example/app"}`
 	const packageFail = `{"Action":"fail","Package":"example/app"}`
 	for _, sample := range []struct {
@@ -236,6 +238,18 @@ func TestReadGoRepeatedTestNamesAndSubtests(t *testing.T) {
 			name:   "unfinished overlapping parent may share a known failure",
 			events: []string{start, run, run, runChild, failChild, fail, packageFail},
 			failed: []string{id}, issue: "incomplete events",
+		},
+		{
+			name:           "unfinished overlapping parent fails after sibling completion",
+			events:         []string{start, run, run, fail, runChild, failChild, packageFail},
+			failed:         []string{id},
+			failedSubtests: []string{id + "/child"}, issue: "incomplete events",
+		},
+		{
+			name:           "sibling completion can explain only the earlier child failure",
+			events:         []string{start, run, run, runEarlyChild, failEarlyChild, fail, runChild, failChild, packageFail},
+			failed:         []string{id},
+			failedSubtests: []string{id + "/child"}, issue: "incomplete events",
 		},
 		{
 			name:   "parallel declarations with passing subtest",

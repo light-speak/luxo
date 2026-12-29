@@ -21,6 +21,62 @@ func TestAppendSelectFromContinuesOuterBindings(t *testing.T) {
 	}
 }
 
+func TestSelectUnboundedProjection(t *testing.T) {
+	for _, tt := range []struct {
+		fields []string
+		want   string
+	}{
+		{nil, "SELECT * FROM jobs"},
+		{[]string{}, "SELECT * FROM jobs"},
+		{[]string{"id"}, "SELECT id FROM jobs"},
+		{[]string{"jobs.id", "jobs.name AS title"}, "SELECT jobs.id, jobs.name AS title FROM jobs"},
+	} {
+		got, args := BuildSelectSQLStartingAt(12, "jobs", tt.fields, []Condition{}, []string{}, 0, 0)
+		if got != tt.want || args != nil {
+			t.Fatalf("fields %v: got %q %#v, want %q with no bindings", tt.fields, got, args, tt.want)
+		}
+	}
+
+	var b strings.Builder
+	b.WriteString("SELECT $1")
+	outer := []any{"label"}
+	args := AppendSelectFrom(&b, outer, "jobs", nil, nil, 0, 0)
+	if b.String() != "SELECT $1 FROM jobs" || len(args) != 1 || &args[0] != &outer[0] || args[0] != "label" {
+		t.Fatalf("composed projection = %q %#v", b.String(), args)
+	}
+}
+
+func TestSelectWindowWithoutConditionsOrOrder(t *testing.T) {
+	const prefix = "SELECT id FROM jobs"
+	for _, tt := range []struct {
+		name          string
+		limit, offset int
+		suffix        string
+		args          []any
+	}{
+		{"unbounded", 0, 0, "", nil},
+		{"limit", 1, 0, " LIMIT $12", []any{1}},
+		{"offset", 0, 2, " OFFSET $12", []any{2}},
+		{"limit and offset", 1, 2, " LIMIT $12 OFFSET $13", []any{1, 2}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, args := BuildSelectSQLStartingAt(12, "jobs", []string{"id"}, nil, nil, tt.limit, tt.offset)
+			if got != prefix+tt.suffix || !slices.Equal(args, tt.args) || (args == nil) != (tt.args == nil) {
+				t.Fatalf("select = %s %#v, want %s %#v", got, args, prefix+tt.suffix, tt.args)
+			}
+		})
+	}
+
+	var b strings.Builder
+	b.WriteString("SELECT $1")
+	args := make([]any, 1, 3)
+	args[0] = "outer"
+	got := AppendSelectFrom(&b, args, "jobs", nil, nil, 1, 2)
+	if b.String() != "SELECT $1 FROM jobs LIMIT $2 OFFSET $3" || !slices.Equal(got, []any{"outer", 1, 2}) || &got[0] != &args[0] {
+		t.Fatalf("composed window = %s %#v", b.String(), got)
+	}
+}
+
 func TestBuildSelectSimple(t *testing.T) {
 	sql, args := BuildSelectSQL("users", nil, nil, nil, 0, 0)
 	if sql != "SELECT * FROM users" {
@@ -518,5 +574,19 @@ func TestBuildUpdateSQLAtomic(t *testing.T) {
 	}
 	if len(args) != 3 {
 		t.Errorf("args len = %d, want 3", len(args))
+	}
+}
+
+func TestSelectWindowOnlyAllocatesSQLAndBindings(t *testing.T) {
+	for _, window := range []struct{ limit, offset int }{{1, 0}, {0, 1}, {1, 2}} {
+		n := testing.AllocsPerRun(100, func() {
+			sql, args := BuildSelectSQL("jobs", nil, nil, nil, window.limit, window.offset)
+			if len(sql) == 0 || len(args) == 0 {
+				t.Fatalf("missing SQL or bindings for %+v", window)
+			}
+		})
+		if n > 2 {
+			t.Errorf("window %+v allocated %g times, want only SQL and bindings", window, n)
+		}
 	}
 }

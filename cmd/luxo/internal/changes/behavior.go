@@ -21,7 +21,9 @@ func inspectBehavior(target snapshot, result *semantic.Result, catalog wire.Cata
 // Never infer a behavioral change from a filename, an unchecked parse or
 // stale generated artifacts. Keep the original file evidence in every case.
 func (r *Report) compareBehavior(before, after snapshot, baseSource, targetSource *snapshotSource, refs []string) {
-	if !snapshotSourcesChanged(before, after) && before.files[contractsPath] == after.files[contractsPath] {
+	// Changed wire declarations can drift even when both snapshots have the same source.
+	wireChanged := slices.ContainsFunc(r.Changes, func(c Change) bool { return c.ID == "wire-contract" })
+	if !wireChanged && !snapshotSourcesChanged(before, after) && before.files[contractsPath] == after.files[contractsPath] {
 		return
 	}
 	var failures []string
@@ -49,7 +51,7 @@ func (r *Report) compareBehavior(before, after snapshot, baseSource, targetSourc
 	// The wire report already locates omitted-input defaults. Keep a
 	// separate behavior detail only if it adds implementation or contract
 	// evidence. The full graph remains available to the test planner.
-	if slices.ContainsFunc(r.Changes, func(c Change) bool { return c.ID == "wire-contract" }) {
+	if wireChanged {
 		diff = slices.DeleteFunc(diff, inputDefaultsOnly)
 	}
 	if len(diff) == 0 {

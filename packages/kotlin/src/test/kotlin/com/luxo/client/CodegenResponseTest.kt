@@ -162,6 +162,36 @@ class CodegenResponseTest {
     }
 
     @Test
+    fun `wire kind names can be declared API types`() {
+        val api = LuxoAPI(1, "read", "test", returnType = "Enum", returnList = true, returnNullable = true,
+            params = listOf(LuxoParam(1, "value", "Enum", typeName = "Enum")))
+        val schema = LuxoSchema(apis = mapOf(api.name to api), enums = mapOf("Enum" to LuxoEnum("Enum", listOf("Ready"))))
+        val client = LuxoCodegen.genClient(schema, "test")
+        assertContains(client, "suspend fun read(value: Enum): List<Enum>?")
+        assertContains(client, "encoder.writeString(value.rawValue)")
+        assertContains(client, "put(\"value\", p0.rawValue)")
+        assertContains(client, "Enum.fromValue(dec.readString())")
+        assertContains(client, "Enum.fromValue(decodeLuxoJsonString(it))")
+        assertFalse(client.contains("select: String?"))
+
+        val member = LuxoField(1, "id", "Int", typeName = "Int")
+        val modelAPI = api.copy(params = listOf(LuxoParam(1, "value", "Model", typeName = "Enum")))
+        val variantAPI = api.copy(params = listOf(LuxoParam(1, "value", "Sealed", typeName = "Enum")))
+        val structures = listOf(
+            LuxoSchema(apis = mapOf(api.name to modelAPI), models = mapOf("Enum" to LuxoModel("Enum", fields = listOf(member)))),
+            LuxoSchema(apis = mapOf(api.name to modelAPI), types = mapOf("Enum" to LuxoTypeDecl("Enum", fields = listOf(member)))),
+            LuxoSchema(apis = mapOf(api.name to variantAPI), sealeds = mapOf("Enum" to LuxoSealed("Enum",
+                variants = listOf(LuxoSealedVariant(1, "Ready"))))),
+        )
+        for (structured in structures) {
+            val source = LuxoCodegen.genClient(structured, "test")
+            assertContains(source, "suspend fun read(value: EnumInput, select: String?")
+            assertContains(source, "): List<Enum>?")
+            assertFalse(source.contains("Enum.fromValue("))
+        }
+    }
+
+    @Test
     fun `named enum returns use scalar readers without model selection`() {
         val api = LuxoAPI(1, "state", "test", returnType = "State")
         val schema = LuxoSchema(apis = mapOf("state" to api), enums = mapOf("State" to LuxoEnum("State", listOf("ready"))))

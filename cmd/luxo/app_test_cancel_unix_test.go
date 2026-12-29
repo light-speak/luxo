@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
@@ -153,3 +154,37 @@ func TestInterrupt(t *testing.T) {
 	}
 }
 `
+
+func TestAppTestDiscoversPackagesAndPlatformTogether(t *testing.T) {
+	writeGlobalGenerationProject(t, map[string]string{"shop/main": "api quantity(): Int {return 7}"})
+	writeCoverageFile(t, "checks/quantity_test.go", "package checks\nimport \"testing\"\nfunc TestQuantity(t *testing.T) {}\n")
+	if _, _, err := generateProject(t.Context(), io.Discard, generationOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	driver, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	t.Setenv("GO_TEST_DRIVER", driver)
+	t.Setenv("GO_PLATFORM_STARTED", filepath.Join(dir, "platform"))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// Require both independent commands to start before listing can finish.
+	script := `#!/bin/sh
+case "$1" in
+    env) : > "$GO_PLATFORM_STARTED" ;;
+    list) while ! test -f "$GO_PLATFORM_STARTED"; do sleep 0.02; done ;;
+esac
+exec "$GO_TEST_DRIVER" "$@"
+`
+	if err := os.WriteFile(filepath.Join(dir, "go"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	var log bytes.Buffer
+	result, err := runAppTests(ctx, []string{"TestQuantity"}, false, &log)
+	if err != nil || result.Status != "passed" {
+		t.Fatalf("independent Go commands did not finish: %v / %v / %s", err, result, &log)
+	}
+}

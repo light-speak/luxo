@@ -110,6 +110,8 @@ type loadDemandAnalysis struct {
 	external       map[*loadObject]bool
 	repeated       *loadRepetition
 	writebacks     *loadWritebacks
+
+	responseReturns map[*ast.ReturnStmt]struct{}
 }
 
 // Key the analysis by the read expression. Reusing a builder does not
@@ -439,6 +441,9 @@ func (a *loadDemandAnalysis) statement(statement ast.Stmt, publicReturn bool) []
 		origins := a.expression(value.Value)
 		if publicReturn {
 			a.returnedAt(value.Value, origins, nil, nil)
+			if a.responseReturns != nil {
+				a.responseReturns[value] = struct{}{}
+			}
 		}
 		return origins
 	case *ast.ExprStmt:
@@ -456,11 +461,23 @@ func (a *loadDemandAnalysis) statement(statement ast.Stmt, publicReturn bool) []
 		}
 	case *ast.IfStmt:
 		a.consume(a.expression(value.Condition))
-		return a.conditionalBlock(value.Then, nil, false, publicReturn)
+		return a.conditionalBlock(statementReturnBody(value), nil, false, publicReturn)
 	case *ast.ForStmt:
 		return a.loop(value, false, publicReturn)
 	}
 	return nil
+}
+
+// Statement branches and loops keep their enclosing response return target.
+func statementReturnBody(statement ast.Stmt) *ast.Block {
+	switch statement := statement.(type) {
+	case *ast.IfStmt:
+		return statement.Then
+	case *ast.ForStmt:
+		return statement.Body
+	default:
+		return nil
+	}
 }
 
 func (a *loadDemandAnalysis) declaration(declaration *ast.ValStmt, publicReturn bool) []loadOrigin {
@@ -575,7 +592,7 @@ func (a *loadDemandAnalysis) loop(loop *ast.ForStmt, lastValue, publicReturn boo
 	a.presence(origins)
 	bindings := map[string][]loadOrigin{loop.VarName: origins}
 	return a.repeatedBlock(bindings, func(scope map[string][]loadOrigin) []loadOrigin {
-		return a.conditionalBlock(loop.Body, scope, lastValue, publicReturn)
+		return a.conditionalBlock(statementReturnBody(loop), scope, lastValue, publicReturn)
 	})
 }
 
@@ -605,6 +622,12 @@ func (a *loadDemandAnalysis) loopValueBody(loop *ast.ForStmt, bindings map[strin
 		a.controlDepth--
 	}()
 	collect := !containsYield(loop.Body)
+	publicReturn := a.valueReturns.public
+	if a.responseReturns != nil && publicReturn {
+		// The generator inlines a value loop only to preserve an outward
+		// await return. In a value closure its returns are local.
+		publicReturn = containsAwaitReturn(loop)
+	}
 	for index, statement := range loop.Body.Stmts {
 		if collect && index == len(loop.Body.Stmts)-1 {
 			switch value := statement.(type) {
@@ -616,7 +639,7 @@ func (a *loadDemandAnalysis) loopValueBody(loop *ast.ForStmt, bindings map[strin
 				}
 			}
 		}
-		returned := a.statement(statement, a.valueReturns.public)
+		returned := a.statement(statement, publicReturn)
 		a.valueReturns.origins = append(a.valueReturns.origins, returned...)
 	}
 	return nil

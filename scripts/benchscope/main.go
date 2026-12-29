@@ -34,6 +34,9 @@ type listedPackage struct {
 	SwigCXXFiles []string
 	SysoFiles    []string
 	EmbedFiles   []string
+
+	TestEmbedFiles  []string
+	XTestEmbedFiles []string
 }
 
 var exitScope = os.Exit
@@ -51,6 +54,12 @@ func scopeCommand(args []string, output, errorOutput io.Writer, lister dependenc
 }
 
 func runScope(args []string, output io.Writer, lister dependencyLister) error {
+	if len(args) >= 4 && args[0] == "--verify-local-sums" {
+		if !onlyLocalModuleZipSumsChanged(args[1], args[2], args[3:]) {
+			return errors.New("could not verify a local workspace checksum rebinding")
+		}
+		return nil
+	}
 	if len(args) != 4 {
 		return errors.New("usage: benchscope <base-root> <head-root> <changed-files> <benchmark-packages>")
 	}
@@ -126,38 +135,45 @@ func parseProductionInputs(root string, input io.Reader) ([]string, error) {
 		if isTestVariant(packageInfo) {
 			continue
 		}
-		inputs = appendPackageInputs(inputs, root, packageInfo)
+		inputs = appendPackageFiles(inputs, root, packageInfo.Dir, packageInfo.productionFiles())
+		if !packageInfo.DepOnly && len(packageInfo.Match) > 0 {
+			inputs = appendPackageFiles(inputs, root, packageInfo.Dir, packageInfo.TestEmbedFiles, packageInfo.XTestEmbedFiles)
+		}
 	}
 	return uniqueSorted(inputs), nil
 }
 
-func appendPackageInputs(inputs []string, root string, packageInfo listedPackage) []string {
-	relativeDir, err := filepath.Rel(root, packageInfo.Dir)
+func appendPackageFiles(inputs []string, root, packageDir string, groups ...[]string) []string {
+	relativeDir, err := filepath.Rel(root, packageDir)
 	if err != nil || outsideRoot(relativeDir) {
 		return inputs
 	}
-	for _, file := range packageInfo.productionFiles() {
-		if strings.HasSuffix(file, "_test.go") {
-			continue
+	for _, files := range groups {
+		for _, file := range files {
+			path := filepath.Join(relativeDir, file)
+			inputs = append(inputs, filepath.ToSlash(filepath.Clean(path)))
 		}
-		path := filepath.Join(relativeDir, file)
-		inputs = append(inputs, filepath.ToSlash(filepath.Clean(path)))
 	}
 	return inputs
 }
 
 func (packageInfo listedPackage) productionFiles() []string {
-	files := append([]string{}, packageInfo.GoFiles...)
+	files := make([]string, 0, len(packageInfo.GoFiles)+len(packageInfo.EmbedFiles))
 	groups := [][]string{
-		packageInfo.CgoFiles, packageInfo.CFiles, packageInfo.CXXFiles,
+		packageInfo.GoFiles, packageInfo.CgoFiles, packageInfo.CFiles, packageInfo.CXXFiles,
 		packageInfo.MFiles, packageInfo.HFiles, packageInfo.FFiles,
 		packageInfo.SFiles, packageInfo.SwigFiles, packageInfo.SwigCXXFiles,
-		packageInfo.SysoFiles, packageInfo.EmbedFiles,
+		packageInfo.SysoFiles,
 	}
 	for _, group := range groups {
-		files = append(files, group...)
+		for _, file := range group {
+			if !strings.HasSuffix(file, "_test.go") {
+				files = append(files, file)
+			}
+		}
 	}
-	return files
+	// Embedded files are data even when their names end in _test.go.
+	return append(files, packageInfo.EmbedFiles...)
 }
 
 func readLines(path string) ([]string, error) {

@@ -51,12 +51,10 @@ import (
 	writeQueryCapabilities(&source, modelQueryCapabilities(model, enums))
 	source.WriteString("}\n}\n")
 	dir := writeProtocolFixture(t, source.String(), queryContractAssertions)
-	for _, args := range [][]string{{"test", "-count=1", "."}, {"vet", "."}} {
-		command := exec.Command("go", args...)
-		command.Dir = dir
-		if output, err := command.CombinedOutput(); err != nil {
-			t.Fatalf("generated query %v: %v\n%s", args, err, output)
-		}
+	command := exec.CommandContext(t.Context(), "go", "test", "-vet=all", "-count=1", ".")
+	command.Dir = dir
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("generated query contract: %v\n%s", err, output)
 	}
 }
 

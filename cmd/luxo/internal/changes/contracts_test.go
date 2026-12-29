@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -34,7 +35,7 @@ model Product @noTime {
 }
 model PrivateStock @noTime { id: Int productId: Int quantity: Int @internal }
 model History @soft { id: Int @id }
-model SerialStock @noTime { serialNumber: Int @serial id: Int }
+model SerialStock @noTime { serialNumber: Int @serial id: Int @auto }
 model HiddenPrimary @noTime { secretKey: Int @id @hidden label: String }
 api getProduct(id: Int): Product { return Product.find(id: id) }`
 
@@ -70,6 +71,13 @@ func TestCompareValidatesPublicModelFields(t *testing.T) {
 			key.PrimaryKey = false
 		}},
 		{"multiple primary key flags", "Product", "target", func(doc *schema.Schema) { doc.Models["Product"].FieldByName("price").PrimaryKey = true }},
+		{"multiple primary key candidates", "SerialStock", "target", func(doc *schema.Schema) {
+			doc.Models["SerialStock"].FieldByName("id").PrimaryKey = true
+		}},
+		{"serial marked on a non-generated key", "Product.id", "baseline", func(doc *schema.Schema) {
+			key := doc.Models["Product"].FieldByName("id")
+			key.Directives = append(key.Directives, "serial")
+		}},
 		{"serial primary key replaced by conventional id", "SerialStock.serialNumber", "target", func(doc *schema.Schema) {
 			model := doc.Models["SerialStock"]
 			model.FieldByName("serialNumber").PrimaryKey = false
@@ -80,6 +88,12 @@ func TestCompareValidatesPublicModelFields(t *testing.T) {
 			field.Directives = append(field.Directives, "id")
 		}},
 		{"missing local relation key", "Product.stocks", "target", func(doc *schema.Schema) { doc.Models["Product"].FieldByName("stocks").LocalKey = "" }},
+		{"plain field with remote service", "Product.price", "baseline", func(doc *schema.Schema) {
+			doc.Models["Product"].FieldByName("price").TargetModule = "warehouse"
+		}},
+		{"plain field with join keys", "Product.price", "target", func(doc *schema.Schema) {
+			doc.Models["Product"].FieldByName("price").LocalKey = "id"
+		}},
 		{"wrong cardinality", "Product.tags", "target", func(doc *schema.Schema) { doc.Models["Product"].FieldByName("tags").IsList = false }},
 		{"hidden field exposed", "Product.hidden", "target", func(doc *schema.Schema) {
 			doc.Models["Product"].Fields = append(doc.Models["Product"].Fields, schema.Field{ID: 997, Name: "hidden", Type: schema.FieldString, TypeName: "String"})
@@ -129,6 +143,39 @@ func TestCompareReportsPublicModelPrimaryKeyChanges(t *testing.T) {
 			if len(change.Details) != 1 || change.Details[0].Subject != "模型 Job · 公开主键" ||
 				change.Details[0].Before != "jobKey" || change.Details[0].After != scenario.want {
 				t.Fatalf("public primary key details: %+v", change.Details)
+			}
+		})
+	}
+}
+
+func TestCompareRequiresEmptyDeclarationArrays(t *testing.T) {
+	const source = publicTypeFixture + `sealed Uninhabited {}
+model InternalRow @noTime { id: Int @id @hidden secret: String @internal }`
+	dir := compiledProject(t, source)
+	raw, err := os.ReadFile(filepath.Join(dir, schemaPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report := compareFixtures(t, dir, dir); len(report.Changes) != 0 {
+		t.Fatal("generated empty arrays did not compare equal")
+	}
+	for _, decl := range []struct{ name, member string }{
+		{"InternalRow", "fields"}, {"Empty", "fields"}, {"Pending", "fields"}, {"Uninhabited", "variants"},
+	} {
+		name, member := decl.name, `,"`+decl.member+`":`
+		t.Run(name, func(t *testing.T) {
+			prefix, rest, ok := strings.Cut(string(raw), `"name":"`+name+`"`)
+			before, after, found := strings.Cut(rest, member+"[]")
+			if !ok || !found || strings.Contains(before, "}") {
+				t.Fatalf("missing generated empty array for %s", name)
+			}
+			for _, value := range []string{"", member + "null"} {
+				body := prefix + `"name":"` + name + `"` + before + value + after
+				writeArtifact(t, dir, schemaPath, body)
+				report, err := Compare(t.Context(), Input{Directory: dir}, Input{Directory: dir})
+				if err == nil || !strings.Contains(err.Error(), name) || report.FormatVersion != 0 {
+					t.Errorf("%s with %q returned format %d: %v", name, value, report.FormatVersion, err)
+				}
 			}
 		})
 	}
@@ -254,6 +301,30 @@ func TestAPIParameterOrderAndDuplicates(t *testing.T) {
 	}
 }
 
+func TestParameterIDsRemainUniqueAfterRetirement(t *testing.T) {
+	for _, count := range []int{2, 9, 65} {
+		lf := lockfile.New()
+		method := &lockfile.APILock{Params: make(map[string]lockfile.Field)}
+		params := make([]schema.Param, count)
+		for i := range params {
+			name := "field" + strconv.Itoa(i)
+			id := i + 1
+			if i == 0 {
+				id = lockfile.MaxParameterID
+			}
+			method.Params[name] = lockfile.Field{ID: id, Type: "Int"}
+			params[i] = schema.Param{Name: name, ID: id, Type: schema.FieldInt}
+		}
+		if !matchesParams(lf, method, params) {
+			t.Fatalf("rejected %d parameters with retired IDs", count)
+		}
+		params[count-1] = params[0]
+		if matchesParams(lf, method, params) {
+			t.Fatalf("missed duplicate sparse ID in %d parameters", count)
+		}
+	}
+}
+
 func TestCompareRejectsStalePublicAPISchema(t *testing.T) {
 	const page = `model Product @noTime { id: Int @id }
 api browse(): [Product] @paginate { return [Product { id: 1 }] }`
@@ -283,6 +354,85 @@ api watch(): Int @stream @native`
 				}
 			}
 		})
+	}
+}
+
+func TestCompareRejectsInvalidPageContract(t *testing.T) {
+	const source = `model Product @noTime { id: Int @id }
+api browse(): [Product] @paginate { return [Product { id: 1 }] }
+api choose(page: Int = 2): Int { return page }`
+	base := compiledProject(t, source)
+	for _, tc := range []struct {
+		name string
+		edit func(*lockfile.APILock, *schema.API)
+	}{
+		{"starts at two", func(m *lockfile.APILock, _ *schema.API) { m.Params["page"].FieldOptions.Missing.Default = "2" }},
+		{"oversized page in both artifacts", func(m *lockfile.APILock, api *schema.API) {
+			m.Params["pageSize"].FieldOptions.Missing.Default = "101"
+			api.DefaultPageSize = 101
+		}},
+		{"nullable page", nullablePageParam("page")},
+		{"nullable size", nullablePageParam("pageSize")},
+		{"single result", func(m *lockfile.APILock, api *schema.API) {
+			m.Result, api.ReturnList = "Product", false
+		}},
+		{"nullable list", func(m *lockfile.APILock, api *schema.API) {
+			m.Result, api.ReturnNullable = "[Product]?", true
+		}},
+		{"scalar list", func(m *lockfile.APILock, api *schema.API) {
+			m.Result, api.ReturnType = "[Int]", "Int"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lf := lockfile.New()
+			target := compiledProjectWithLock(t, source, lf)
+			compareFixtures(t, base, target)
+			editPublicModelSchema(t, target, func(doc *schema.Schema) { tc.edit(lf.APIs["browse"], doc.APIs["browse"]) })
+			checkInvalidAPISnapshots(t, base, target, lf)
+		})
+	}
+}
+
+func TestCompareChecksSortersAgainstLockedModel(t *testing.T) {
+	const source = `model Product @noTime @crud(only: [list]) {
+  id: Int @id price: Int @hidden @sortable rating: Int @sortable
+}`
+	base := compiledProject(t, source)
+	lf := lockfile.New()
+	target := compiledProjectWithLock(t, source, lf)
+	compareFixtures(t, base, target)
+	lf.APIs["listProducts"].Sorters = []string{"price", "ratign"}
+	editPublicModelSchema(t, target, func(doc *schema.Schema) {
+		doc.APIs["listProducts"].Query.Sorters = []string{"price", "ratign"}
+	})
+	checkInvalidAPISnapshots(t, base, target, lf)
+}
+
+func checkInvalidAPISnapshots(t *testing.T, base, target string, lf *lockfile.LockFile) {
+	t.Helper()
+	data, err := lf.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeArtifact(t, target, lockPath, string(data))
+	for _, dirs := range [][2]string{{base, target}, {target, base}, {target, target}} {
+		report, err := Compare(t.Context(), Input{Directory: dirs[0]}, Input{Directory: dirs[1]})
+		if err == nil || !strings.Contains(err.Error(), "public API schema") || report.FormatVersion != 0 {
+			t.Fatalf("invalid API contract yielded report version %d / %v", report.FormatVersion, err)
+		}
+	}
+}
+
+func nullablePageParam(name string) func(*lockfile.APILock, *schema.API) {
+	return func(m *lockfile.APILock, api *schema.API) {
+		field := m.Params[name]
+		field.Type = "Int?"
+		m.Params[name] = field
+		for i := range api.Params {
+			if api.Params[i].Name == name {
+				api.Params[i].Nullable = true
+			}
+		}
 	}
 }
 
@@ -316,13 +466,23 @@ func compiledProject(t testing.TB, source string) string {
 
 func compiledProjectWithLock(t testing.TB, source string, lf *lockfile.LockFile) string {
 	t.Helper()
-	const name = "origin/shop.luxo"
-	tokens, lexical := lexer.New(source, name).Tokenize()
-	file, syntactic := parser.New(tokens).Parse(name)
-	if len(lexical) != 0 || len(syntactic) != 0 {
-		t.Fatalf("invalid fixture %v / %v", lexical, syntactic)
+	return compiledFiles(t, lf, sourceFile{"origin/shop.luxo", source})
+}
+
+type sourceFile struct{ path, source string }
+
+func compiledFiles(t testing.TB, lf *lockfile.LockFile, sources ...sourceFile) string {
+	t.Helper()
+	files := make([]*ast.File, 0, len(sources))
+	for _, src := range sources {
+		tokens, lexical := lexer.New(src.source, src.path).Tokenize()
+		file, syntactic := parser.New(tokens).Parse(src.path)
+		if len(lexical) != 0 || len(syntactic) != 0 {
+			t.Fatalf("invalid fixture %v / %v", lexical, syntactic)
+		}
+		files = append(files, file)
 	}
-	result := semantic.AnalyzeWithOptions([]*ast.File{file}, semantic.Options{ModuleIsolation: true})
+	result := semantic.AnalyzeWithOptions(files, semantic.Options{ModuleIsolation: true})
 	view, err := semantic.CompilationView(result)
 	if err != nil {
 		t.Fatal(err)
@@ -347,7 +507,9 @@ func compiledProjectWithLock(t testing.TB, source string, lf *lockfile.LockFile)
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	writeArtifact(t, dir, name, source)
+	for _, src := range sources {
+		writeArtifact(t, dir, src.path, src.source)
+	}
 	writeArtifact(t, dir, lockPath, string(encoded))
 	writeArtifact(t, dir, schemaPath, string(doc))
 	return dir
@@ -440,6 +602,29 @@ func TestCompareRequiredParameterLocation(t *testing.T) {
 	t.Fatalf("missing required argument: %+v", entry)
 }
 
+func TestSnapshotRejectsLockMembersRefusedByCompiler(t *testing.T) {
+	dir := compiledProject(t, publicModelFixture)
+	raw, err := os.ReadFile(filepath.Join(dir, lockPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, member := range []string{"events", "retired_params"} {
+		t.Run(member, func(t *testing.T) {
+			if bytes.Contains(raw, []byte(`"`+member+`"`)) {
+				t.Fatal("fixture already contains optional member")
+			}
+			body := strings.Replace(string(raw), "{", `{"`+member+`":null,`, 1)
+			writeArtifact(t, dir, lockPath, body)
+			if _, err := lockfile.LoadExisting(filepath.Join(dir, lockPath)); err == nil {
+				t.Fatal("unexpectedly accepted by compiler")
+			}
+			if _, err := readV3Lock([]byte(body)); err == nil || !strings.Contains(err.Error(), "cannot read luxo.lock") {
+				t.Errorf("comparison accepted a malformed lock or lost the read error: %v", err)
+			}
+		})
+	}
+}
+
 func TestSnapshotRejectsInvalidContractInputs(t *testing.T) {
 	if _, err := readV3Lock([]byte("{\"version\":2,\"unknown_member\":true}")); err == nil || !strings.Contains(err.Error(), "unsupported lock version 2") {
 		t.Fatalf("missing recovery diagnostic for an older lock: %v", err)
@@ -526,5 +711,226 @@ func TestSchemaUsageChanges(t *testing.T) {
 	data, err := json.Marshal(report)
 	if err != nil || strings.Contains(string(data), "do-not-export") {
 		t.Fatalf("unexpected raw usage in report: %v", err)
+	}
+}
+
+func TestCompareRequiresExplicitMemberTypes(t *testing.T) {
+	const source = `model Bucket @noTime { id: Int @id }
+type Counter { count: Int }
+sealed ResultValue { Present(payload: Int) }
+type Model { name: String }
+enum Enum { First Last }
+sealed Sealed { Empty }
+api echo(argument: Int, input: Model, state: Enum, action: Sealed): Int @native`
+	base := compiledProject(t, source)
+	next := compiledProject(t, source)
+	if r := compareFixtures(t, base, next); len(r.Changes) != 0 {
+		t.Fatalf("identical snapshots differ: %v", r.Changes)
+	}
+	raw, err := os.ReadFile(filepath.Join(next, schemaPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, member, drop string }{
+		{"primary key", "id", `"type":"Int"`},
+		{"type field", "count", `"type":"Int"`},
+		{"sealed payload", "payload", `"type":"Int"`},
+		{"API parameter", "argument", `"type":"Int"`},
+		{"object name", "input", `"typeName":"Model"`},
+		{"enum name", "state", `"typeName":"Enum"`},
+		{"sealed name", "action", `"typeName":"Sealed"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prefix := `"name":"` + tc.member + `"`
+			if strings.Contains(tc.drop, "typeName") {
+				prefix += "," + strings.Replace(tc.drop, "typeName", "type", 1)
+			}
+			fragment := prefix + "," + tc.drop
+			if strings.Count(string(raw), fragment) != 1 {
+				t.Fatalf("expected a unique generated member %s", fragment)
+			}
+			writeArtifact(t, next, schemaPath, strings.Replace(string(raw), fragment, prefix, 1))
+			for _, pair := range [][2]string{{base, next}, {next, base}} {
+				got, err := Compare(t.Context(), Input{Directory: pair[0]}, Input{Directory: pair[1]})
+				if err == nil || !strings.Contains(err.Error(), "Schema") && !strings.Contains(err.Error(), schemaPath) || got.FormatVersion != 0 {
+					t.Fatalf("missing %s emitted report %d: %v", tc.drop, got.FormatVersion, err)
+				}
+			}
+		})
+	}
+}
+
+func TestCompareAllowsOnlyScalarKindToSupplyParameterTypeName(t *testing.T) {
+	const source = "api echo(argument: [Int]?): Int @native"
+	base, next := compiledProject(t, source), compiledProject(t, source)
+	editPublicModelSchema(t, next, func(doc *schema.Schema) {
+		doc.APIs["echo"].Params[0].TypeName = ""
+	})
+	if report := compareFixtures(t, base, next); len(report.Changes) != 0 {
+		t.Fatalf("optional scalar typeName changed the contract: %v", report.Changes)
+	}
+}
+
+func TestReadContractsKeepsStrictMemberDecoding(t *testing.T) {
+	dir := compiledProject(t, "model Box @noTime { id: Int @id }\napi echo(argument: Int): Int @native")
+	artifacts := make(map[string][]byte)
+	for _, name := range []string{lockPath, schemaPath} {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		artifacts[name] = data
+	}
+	original := string(artifacts[schemaPath])
+	for _, member := range []string{"id", "argument"} {
+		prefix := `"name":"` + member + `",`
+		target := prefix + `"type":"Int"`
+		if strings.Count(original, target) != 1 {
+			t.Fatalf("expected one %s in compiler output", target)
+		}
+		artifacts[schemaPath] = []byte(strings.Replace(original, target, prefix+`"type":"\u0049nt"`, 1))
+		if _, _, err := readContracts(artifacts); err != nil {
+			t.Errorf("rejected an escaped type on %s: %v", member, err)
+		}
+		for _, invalid := range []string{
+			`"type":null`, `"type":"Int","type":"Int"`, `"type":"Int","typ\u0065":"Int"`, `"type":"Int","typo":0`,
+		} {
+			artifacts[schemaPath] = []byte(strings.Replace(original, target, prefix+invalid, 1))
+			if _, _, err := readContracts(artifacts); err == nil {
+				t.Errorf("accepted %s with %s", member, invalid)
+			}
+		}
+	}
+}
+
+func TestCompareRequiresExplicitBusinessVoidReturnType(t *testing.T) {
+	const source = "type Void { id: Int }\napi read(): Void @native"
+	base, next := compiledProject(t, source), compiledProject(t, source)
+	if report := compareFixtures(t, base, next); len(report.Changes) != 0 {
+		t.Fatalf("identical snapshots differ: %v", report.Changes)
+	}
+	data, err := os.ReadFile(filepath.Join(next, schemaPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const target = `,"returnType":"Void"`
+	raw := string(data)
+	if strings.Count(raw, target) != 1 {
+		t.Fatalf("expected one explicit Void return type in compiler output: %s", raw)
+	}
+	for _, tc := range []struct{ name, replacement string }{
+		{"absent", ""},
+		{"null", `,"returnType":null`},
+		{"empty", `,"returnType":""`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeArtifact(t, next, schemaPath, strings.Replace(raw, target, tc.replacement, 1))
+			for _, pair := range [][2]string{{base, next}, {next, base}} {
+				got, err := Compare(t.Context(), Input{Directory: pair[0]}, Input{Directory: pair[1]})
+				if err == nil || !strings.Contains(err.Error(), "Schema") || got.FormatVersion != 0 {
+					t.Fatalf("invalid return type produced report %d: %v", got.FormatVersion, err)
+				}
+			}
+		})
+	}
+}
+
+func TestNonPageMethodRejectsStaleQueryMetadata(t *testing.T) {
+	dir := compiledProject(t, "api probe(): Int { return 1 }")
+	s, err := readSnapshot(t.Context(), Input{Directory: dir}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	method := s.lock.APIs["probe"]
+	api := s.schema.APIs["probe"]
+	for _, field := range []string{"filters", "sorters", "defaultPageSize"} {
+		m, a := *method, *api
+		switch field {
+		case "filters":
+			m.Filters = map[string][]string{"name": {"eq"}}
+		case "sorters":
+			m.Sorters = []string{"name"}
+		case "defaultPageSize":
+			a.DefaultPageSize = 1
+		}
+		if matchesAPI(s.lock, "probe", &m, &a) {
+			t.Errorf("non-page method accepted %s", field)
+		}
+	}
+}
+
+func TestCompareRejectsEmptyQueryOnNonPageAPI(t *testing.T) {
+	for _, tc := range []struct{ name, source string }{
+		{"unary", "api probe(): Int { return 1 }"},
+		{"stream", "event Changed(value: Int)\napi probe(): Int @stream(Changed) { true }"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, target := compiledProject(t, tc.source), compiledProject(t, tc.source)
+			editPublicModelSchema(t, target, func(doc *schema.Schema) {
+				doc.APIs["probe"].Query = &schema.QueryCapabilities{}
+			})
+			report, err := Compare(t.Context(), Input{Directory: base}, Input{Directory: target})
+			if err == nil || !strings.Contains(err.Error(), "public API schema") || report.FormatVersion != 0 {
+				t.Fatalf("non-page query yielded report %+v / %v", report, err)
+			}
+		})
+	}
+}
+
+func TestCompareReportsRemovalOfPublicQueryBuilder(t *testing.T) {
+	const source = "model Product @noTime @crud(only: [list]) { id: Int @id }"
+	const override = "\noverride api listProducts(): [Product] @paginate { return Product.all() }"
+	base, target := compiledProject(t, source), compiledProject(t, source+override)
+
+	readLock := func(root string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(root, lockPath))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	if !bytes.Equal(readLock(base), readLock(target)) {
+		t.Fatal("query builder removal must leave the wire lock unchanged")
+	}
+
+	for _, tc := range []struct{ left, right, from, to string }{
+		{base, target, "有", "无"},
+		{target, base, "无", "有"},
+	} {
+		change := reportChange(t, compareFixtures(t, tc.left, tc.right), "sdk-contract")
+		if len(change.Details) != 1 || change.Details[0].Subject != "API listProducts · 查询构建器" ||
+			change.Details[0].Before != tc.from || change.Details[0].After != tc.to {
+			t.Fatalf("incorrect query builder details: %+v", change.Details)
+		}
+	}
+}
+
+func TestScalarParameterKindsRequireConsistentNames(t *testing.T) {
+	lf := lockfile.New()
+	for kind := schema.FieldInt; kind <= schema.FieldSealed; kind++ {
+		switch kind {
+		case schema.FieldEnum, schema.FieldModel, schema.FieldSealed:
+			continue
+		}
+		name := kind.String()
+		p := schema.Param{Type: kind, IsList: true, Nullable: true}
+		wireName := "[" + name + "]?"
+		if !matchesParamType(lf, wireName, &p) {
+			t.Errorf("implicit %s", name)
+		}
+		p.TypeName = name
+		if !matchesParamType(lf, wireName, &p) {
+			t.Errorf("explicit %s", name)
+		}
+		p.TypeName = "Unknown"
+		if matchesParamType(lf, wireName, &p) {
+			t.Errorf("accepted mismatched name for %s", name)
+		}
+	}
+	for _, kind := range []schema.FieldType{-1, schema.FieldSealed + 1} {
+		if matchesParamType(lf, "Unknown", &schema.Param{Type: kind}) {
+			t.Fatalf("invalid scalar kind %d supplied its own name", kind)
+		}
 	}
 }

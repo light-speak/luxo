@@ -36,7 +36,6 @@ internal object KotlinEnumCodegen {
         }
         for ((key, api) in schema.apis) {
             validateName(key, api.name)
-            require(api.returnType != "Enum") { "API ${api.name} requires a named enum return type" }
             val type = api.returnType
             require(type != null && (LuxoCodegen.isScalar(type) || type in schema.models ||
                 type in schema.types || type in schema.enums || type in schema.sealeds)) {

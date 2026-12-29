@@ -42,14 +42,22 @@ func TestTwo(t *T) {}
 		}
 	}
 	listing, _ := json.Marshal(testPackage{Root: dir, Dir: dir, ImportPath: "a", TestGoFiles: []string{"internal_test.go"}, XTestGoFiles: []string{"external_test.go"}})
-	all, err := Select(listing, "")
+	all, err := Select(listing, nil)
 	want := []string{"a/Example", "a/ExampleTwo", "a/FuzzOne", "a/TestOne", "a/TestTwo", "a/Test二"}
 	if err != nil || !slices.Equal(all.tests, want) || !slices.Equal(all.Packages, []string{"./..."}) {
 		t.Fatalf("all: %+v, %v", all, err)
 	}
-	one, err := Select(listing, "TestTwo")
+	one, err := Select(listing, []string{"TestTwo"})
 	if err != nil || !slices.Equal(one.Packages, []string{"."}) || !slices.Equal(one.tests, []string{"a/TestTwo"}) {
 		t.Fatalf("one: %+v, %v", one, err)
+	}
+	many, err := Select(listing, []string{"TestTwo", "Test二", "TestOne"})
+	if err != nil || !slices.Equal(many.Packages, []string{"."}) || !slices.Equal(many.tests, []string{"a/TestOne", "a/TestTwo", "a/Test二"}) {
+		t.Fatalf("many: %+v, %v", many, err)
+	}
+	if _, err := Select(listing, []string{"TestFirstMissing", "TestTwo", "TestMain", "TestMethod"}); err == nil ||
+		!strings.Contains(err.Error(), "no Go tests named TestFirstMissing, TestMain, TestMethod in this module") {
+		t.Fatalf("missing names or non-tests accepted: %v", err)
 	}
 	if err := all.Verify(Summary{Passed: want[1:4], Failed: want[4:], Skipped: want[:1]}); err != nil {
 		t.Fatal(err)
@@ -59,14 +67,14 @@ func TestTwo(t *T) {}
 func TestSelectDoesNotTrustPartialListings(t *testing.T) {
 	dir := t.TempDir()
 	pkg := testPackage{Dir: dir, ImportPath: "other", Error: &struct{ Err string }{"bad package"}}
-	check := func(name, message string) {
+	check := func(message string, names ...string) {
 		t.Helper()
 		listing, _ := json.Marshal(pkg)
-		if _, err := Select(listing, name); err == nil || !strings.Contains(err.Error(), message) {
-			t.Fatalf("selection %q: want %q, got %v", name, message, err)
+		if _, err := Select(listing, names); err == nil || !strings.Contains(err.Error(), message) {
+			t.Fatalf("selection %q: want %q, got %v", names, message, err)
 		}
 	}
-	check("", "bad package")
+	check("bad package")
 	if err := os.WriteFile(filepath.Join(dir, "other.go"), []byte("package other"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -74,16 +82,17 @@ func TestSelectDoesNotTrustPartialListings(t *testing.T) {
 	if err := os.WriteFile(path, []byte("package other\nfunc TestPrice() {}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	check("TestQuote", "no Go test named")
-	check("TestPrice", "bad package")
+	check("no Go test named", "TestQuote")
+	check("bad package", "TestPrice")
+	check("bad package", "TestQuote", "TestPrice")
 	if err := os.Mkdir(filepath.Join(dir, "unreadable_test.go"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	check("TestQuote", "bad package")
+	check("bad package", "TestQuote")
 	pkg.Dir = filepath.Join(dir, "missing")
-	check("TestQuote", "bad package")
+	check("bad package", "TestQuote")
 	pkg.Dir = ""
-	check("TestQuote", "bad package")
+	check("bad package", "TestQuote")
 }
 
 func TestSelectRejectsInconsistentRuns(t *testing.T) {
@@ -91,7 +100,7 @@ func TestSelectRejectsInconsistentRuns(t *testing.T) {
 	pkg := testPackage{ImportPath: "a", Root: dir, Dir: dir, TestGoFiles: []string{"a_test.go"}}
 	data, _ := json.Marshal(pkg)
 	source := filepath.Join(dir, "a_test.go")
-	if _, err := Select([]byte("{"), ""); err == nil {
+	if _, err := Select([]byte("{"), nil); err == nil {
 		t.Fatal("malformed go list result accepted")
 	}
 	for _, input := range []string{"", "package a\nfunc TestBad(", "package a\nfunc TestMain(m M){}"} {
@@ -100,7 +109,7 @@ func TestSelectRejectsInconsistentRuns(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if _, err := Select(data, "TestBad"); err == nil {
+		if _, err := Select(data, []string{"TestBad"}); err == nil {
 			t.Fatalf("missing test or invalid file accepted: %q", input)
 		}
 	}
@@ -108,7 +117,7 @@ func TestSelectRejectsInconsistentRuns(t *testing.T) {
 		if err := os.WriteFile(source, []byte("package a\nfunc TestMain("+param+") {}"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		main, err := Select(data, "TestMain")
+		main, err := Select(data, []string{"TestMain"})
 		if err != nil || !slices.Equal(main.tests, []string{"a/TestMain"}) {
 			t.Fatalf("ordinary or invalid test must reach the Go tool: %+v %v", main, err)
 		}
@@ -145,10 +154,10 @@ func TestSelectCannotExpandDirectoryPatterns(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, _ := json.Marshal(testPackage{Root: root, Dir: dir, ImportPath: "app/source...go", TestGoFiles: []string{"app_test.go"}})
-	if found, err := Select(data, "TestSave"); err == nil || len(found.Packages) != 0 || !strings.Contains(err.Error(), "app/source...go") {
+	if found, err := Select(data, []string{"TestSave"}); err == nil || len(found.Packages) != 0 || !strings.Contains(err.Error(), "app/source...go") {
 		t.Fatalf("ambiguous focused run: %+v / %v", found, err)
 	}
-	all, err := Select(data, "")
+	all, err := Select(data, nil)
 	if err != nil || !slices.Equal(all.Packages, []string{"./..."}) || !slices.Equal(all.tests, []string{"app/source...go/TestSave"}) {
 		t.Fatalf("full application run: %+v / %v", all, err)
 	}

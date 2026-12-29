@@ -53,7 +53,10 @@ func TestApplicationTestCommandRegistrationAndNames(t *testing.T) {
 	if err != nil || cmd.Name() != "test" {
 		t.Fatalf("missing test command: %v", err)
 	}
-	for _, args := range [][]string{{"TestA", "TestB"}, {""}, {"TestA/absent"}, {"^Test.*"}, {"./..."}, {"Testlowercase"}, {"--allow-breaking"}} {
+	if !strings.Contains(rootCmd.Long, cmd.Use) {
+		t.Fatalf("top-level help does not show the same test arguments as %q", cmd.Use)
+	}
+	for _, args := range [][]string{{"TestA", "TestA"}, {""}, {"TestA/absent"}, {"^Test.*"}, {"./..."}, {"Testlowercase"}, {"--allow-breaking"}} {
 		if _, _, err := executeAppTests(t, args...); err == nil {
 			t.Errorf("accepted invalid argument list %q", args)
 		}
@@ -65,16 +68,18 @@ func TestAppTestJSONArgumentErrors(t *testing.T) {
 		name string
 		args []string
 		want string
+		list []string
 	}{
-		{"invalid name", []string{"--json", "TestCurrent/subtest"}, "TestCurrent/subtest"},
-		{"too many names", []string{"--json", "TestCurrent", "TestOther"}, ""},
+		{"invalid name", []string{"--json", "TestCurrent/subtest"}, "TestCurrent/subtest", nil},
+		{"invalid second name", []string{"--json", "TestCurrent", "TestOther/subtest"}, "", []string{"TestCurrent", "TestOther/subtest"}},
+		{"duplicate name", []string{"--json", "TestCurrent", "TestCurrent"}, "", []string{"TestCurrent", "TestCurrent"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			out, _, err := executeAppTests(t, test.args...)
 			var report appTestReport
 			decodeErr := json.Unmarshal([]byte(out), &report)
 			if err == nil || decodeErr != nil || report.Format != 1 || report.Status != "incomplete" ||
-				report.Test != test.want || report.Error != err.Error() {
+				report.Test != test.want || report.Error != err.Error() || !slices.Equal(report.Tests, test.list) {
 				t.Fatalf("argument error: %v, report: %s, decode error: %v", err, out, decodeErr)
 			}
 		})
@@ -99,6 +104,12 @@ func TestApplicationTestCommandChecksBeforeExecution(t *testing.T) {
 	}
 	if _, err := os.Lstat("luxo.lock"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("read-only mode changed the project: %v", err)
+	}
+	if out, _, err := executeAppTests(t, "--gen", "--json", "TestPost", "TestPost"); err == nil || !strings.Contains(out, "duplicate") {
+		t.Fatalf("duplicate names did not stop generation: %v / %s", err, out)
+	}
+	if _, err := os.Lstat("luxo.lock"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("invalid arguments changed the project: %v", err)
 	}
 	previous := os.Stdout
 	capture, err := os.CreateTemp(".", "actual-stdout-")
@@ -159,7 +170,8 @@ func TestSecond(t *testing.T) { t.Fatal("second test failed") }
 			Passed []string `json:"passed"`
 			Failed []string `json:"failed"`
 		}
-		if e := json.Unmarshal([]byte(out), &report); e != nil || report.Format != 1 || report.Test != test.name || report.Status != test.status || (err == nil) != (test.status == "passed") {
+		if e := json.Unmarshal([]byte(out), &report); e != nil || report.Format != 1 || report.Test != test.name || report.Status != test.status ||
+			strings.Contains(out, `"tests":`) || (err == nil) != (test.status == "passed") {
 			t.Fatalf("%q: %v / %v\n%s\n%s", test.name, err, e, out, log)
 		}
 		if test.status == "passed" && (!slices.Equal(report.Passed, []string{test.want}) || len(report.Failed) != 0) {
@@ -183,6 +195,61 @@ func TestSecond(t *testing.T) { t.Fatal("second test failed") }
 	out, log, err = executeAppTests(t, "--json")
 	if err == nil || !strings.Contains(out, `"status":"incomplete"`) || !strings.Contains(log, "quantity_test.go") {
 		t.Fatalf("missing build diagnostics: %v / %s / %s", err, out, log)
+	}
+}
+
+func TestAppTestReportsTestMainExitStatusAfterPassingTests(t *testing.T) {
+	writeAppTestProject(t)
+	if err := runGen(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	const packageDir = "service/shop/luxo"
+	source := strings.NewReplacer("VALUE_API", "quantity", "LABEL_API", "", "MODE_API", "", "EXPECTED_VALUE", "7").Replace(cliGlobalAssertions)
+	writeCoverageFile(t, packageDir+"/quantity_test.go", source)
+	writeCoverageFile(t, packageDir+"/main_test.go", `package luxo
+
+import (
+	"os"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	status := m.Run()
+	switch os.Getenv("LUXO_TEST_TEARDOWN_MODE") {
+	case "early-success":
+		os.Exit(0)
+	case "teardown-failed":
+		os.Exit(1)
+	}
+	if err := os.WriteFile(os.Getenv("LUXO_TEST_TEARDOWN_WITNESS"), nil, 0600); err != nil {
+		panic(err)
+	}
+	os.Exit(status)
+}
+`)
+	for _, sample := range []struct {
+		mode, status string
+		teardown     bool
+	}{
+		{"completed", "passed", true},
+		{"early-success", "passed", false},
+		{"teardown-failed", "incomplete", false},
+	} {
+		t.Run(sample.mode, func(t *testing.T) {
+			witness := filepath.Join(t.TempDir(), "teardown-complete")
+			t.Setenv("LUXO_TEST_TEARDOWN_MODE", sample.mode)
+			t.Setenv("LUXO_TEST_TEARDOWN_WITNESS", witness)
+			out, log, err := executeAppTests(t, "--json", "TestGeneratedGlobalCalls")
+			var report appTestReport
+			wantPassed := []string{"example.com/generated/" + packageDir + "/TestGeneratedGlobalCalls"}
+			if decodeErr := json.Unmarshal([]byte(out), &report); decodeErr != nil || report.Status != sample.status ||
+				(err == nil) != (sample.status == "passed") || !slices.Equal(report.Passed, wantPassed) {
+				t.Fatalf("exit result: %v / %v / %s / %s", err, decodeErr, out, log)
+			}
+			if _, err := os.Stat(witness); sample.teardown && err != nil || !sample.teardown && !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("want teardown completion %v, witness stat: %v", sample.teardown, err)
+			}
+		})
 	}
 }
 
@@ -329,6 +396,71 @@ func TestOther(t *testing.T) {}
 	}
 }
 
+func TestAppTestKeepsNestedTestOutputSeparate(t *testing.T) {
+	writeAppTestProject(t)
+	if err := runGen(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	writeCoverageFile(t, "checks/launcher_test.go", `package checks_test
+import ("os"; "os/exec"; "testing")
+func TestMain(m *testing.M) {
+	cmd := exec.Command("go", "test", "-v", "-count=1", "./testdata/peer")
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil { panic(err) }
+	if os.Getenv("LUXO_OUTER_RUN") == "yes" { os.Exit(m.Run()) }
+}
+`)
+	writeCoverageFile(t, "checks/task_test.go", `package checks_test
+import "testing"
+func TestSmoke(t *testing.T) { t.Log("outer assertion ran") }
+`)
+	writeCoverageFile(t, "checks/testdata/peer/app_test.go", `package peer
+import "testing"
+func TestSmoke(t *testing.T) { t.Log("peer assertion ran") }
+`)
+	const want = "example.com/generated/checks/TestSmoke"
+	for _, mode := range []string{"no", "yes"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("LUXO_OUTER_RUN", mode)
+			out, log, err := executeAppTests(t, "--json", "TestSmoke")
+			var report appTestReport
+			if e := json.Unmarshal([]byte(out), &report); e != nil || !strings.Contains(log, "peer assertion ran") ||
+				strings.Contains(log, "outer assertion ran") != (mode == "yes") {
+				t.Fatalf("missing or misattributed output: %v / %v / %s / %s", err, e, out, log)
+			}
+			if mode == "yes" {
+				if err != nil || report.Status != "passed" || !slices.Equal(report.Passed, []string{want}) {
+					t.Fatalf("expected one outer result: %v / %s / %s", err, out, log)
+				}
+			} else if err == nil || report.Status != "incomplete" || len(report.Passed) != 0 || !strings.Contains(report.Error, want) {
+				t.Fatalf("accepted output from another package: %v / %s / %s", err, out, log)
+			}
+		})
+	}
+}
+
+func TestAppTestIsolatesVerboseOutputDuringPackageInitialization(t *testing.T) {
+	writeAppTestProject(t)
+	if err := runGen(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	writeCoverageFile(t, "checks/launch_test.go", `package checks
+import ("os";"testing")
+func init() {
+	// A fixture can replay an earlier verbose log before testing.M starts.
+	_, _ = os.Stdout.WriteString("=== RUN   TestSmoke\n--- PASS: TestSmoke (0.01s)\nPASS\n")
+	os.Exit(0)
+}
+func TestSmoke(t *testing.T) { t.Fatal("unexpected execution") }
+`)
+	out, log, err := executeAppTests(t, "--json", "TestSmoke")
+	var report appTestReport
+	if e := json.Unmarshal([]byte(out), &report); e != nil || err == nil || report.Status != "incomplete" || len(report.Passed) != 0 ||
+		!strings.Contains(log, "--- PASS: TestSmoke") || !strings.Contains(report.Error, "example.com/generated/checks/TestSmoke") {
+		t.Fatalf("counted fixture output as a test execution: %v / %v / %s / %s", e, err, out, log)
+	}
+}
+
 func TestAppTestRunsOnlyAffectedPackages(t *testing.T) {
 	writeAppTestProject(t)
 	writeCoverageFile(t, "one/app_test.go", `package one
@@ -342,6 +474,56 @@ func TestAnother(t *testing.T) {}
 `)
 	if out, log, err := executeAppTests(t, "--json", "--gen", "TestExact"); err != nil || !strings.Contains(out, "one/TestExact") {
 		t.Fatalf("unrelated package started: %v / %s / %s", err, out, log)
+	}
+}
+
+func TestApplicationRunsMultipleExactTestNames(t *testing.T) {
+	writeAppTestProject(t)
+	source := strings.NewReplacer("VALUE_API", "quantity", "LABEL_API", "", "MODE_API", "", "EXPECTED_VALUE", "7",
+		"TestGeneratedGlobalCalls", "TestPost").Replace(cliGlobalAssertions)
+	writeCoverageFile(t, "service/shop/luxo/post_test.go", source)
+	writeCoverageFile(t, "billing/app_test.go", `package billing
+import ("os"; "testing")
+func TestMain(m *testing.M) {
+	f, err := os.OpenFile("runs", os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
+	if err != nil { panic(err) }
+	if _, err := f.WriteString("started\n"); err != nil { panic(err) }
+	if err := f.Close(); err != nil { panic(err) }
+	os.Exit(m.Run())
+}
+func TestInvoice(t *testing.T) { if os.Getenv("LUXO_TEST_SKIP_INVOICE") == "1" { t.SkipNow() } }
+func TestPost(t *testing.T) {}
+func TestInvoiceExtra(t *testing.T) {t.Fatal("not selected")}
+`)
+	writeCoverageFile(t, "unselected/app_test.go", `package unselected
+import ("os"; "testing")
+func TestMain(*testing.M) { os.Exit(12) }
+func TestUnrelated(t *testing.T) {}
+`)
+	out, log, err := executeAppTests(t, "--gen", "--json", "TestPost", "TestInvoice")
+	var report appTestReport
+	want := []string{"example.com/generated/billing/TestInvoice", "example.com/generated/billing/TestPost", "example.com/generated/service/shop/luxo/TestPost"}
+	if decodeErr := json.Unmarshal([]byte(out), &report); err != nil || decodeErr != nil || report.Format != 1 || report.Status != "passed" || report.Test != "" ||
+		!slices.Equal(report.Tests, []string{"TestPost", "TestInvoice"}) || !slices.Equal(report.Passed, want) {
+		t.Fatalf("multiple named tests: %v / %v / %s / %s", err, decodeErr, out, log)
+	}
+	if out, _, err := executeAppTests(t, "--json", "TestPost", "TestMissing"); err == nil ||
+		!strings.Contains(out, `"status":"incomplete"`) || !strings.Contains(err.Error(), "TestMissing") {
+		t.Fatalf("accepted a partial selection: %v / %s", err, out)
+	}
+	if runs := string(contractFile(t, "billing/runs")); runs != "started\n" {
+		t.Fatalf("selected package started more than once: %q", runs)
+	}
+	t.Setenv("LUXO_TEST_SKIP_INVOICE", "1")
+	if out, _, err := executeAppTests(t, "--json", "TestPost", "TestInvoice"); err == nil ||
+		!strings.Contains(out, `"status":"incomplete"`) || !strings.Contains(out, `"skipped":["example.com/generated/billing/TestInvoice"]`) {
+		t.Fatalf("skipped named test was counted as passing: %v / %s", err, out)
+	}
+	writeCoverageFile(t, "billing/broken_test.go", "package billing\nvar _ = missingBillingSymbol\n")
+	if out, log, err := executeAppTests(t, "--json", "TestPost", "TestInvoice"); err == nil ||
+		!strings.Contains(out, `"status":"incomplete"`) || !strings.Contains(out, `"build_failures":[`) ||
+		!strings.Contains(log, "missingBillingSymbol") {
+		t.Fatalf("selected package build error was hidden: %v / %s / %s", err, out, log)
 	}
 }
 
@@ -622,7 +804,7 @@ func TestVendor(t *testing.T) {
 	}
 	writeCoverageFile(t, "vendor/modules.txt", "# example.com/dep => ./dep\n")
 	var log bytes.Buffer
-	if _, err := appTestSelection(t.Context(), "TestVendor", &log); err == nil || !strings.Contains(log.String(), "inconsistent vendoring") {
+	if _, err := appTestSelection(t.Context(), []string{"TestVendor"}, &log); err == nil || !strings.Contains(log.String(), "inconsistent vendoring") {
 		t.Fatalf("inconsistent vendor was accepted: %v / %s", err, &log)
 	}
 }
@@ -650,11 +832,15 @@ func TestQuantity(t *testing.T) {}
 	for _, flags := range []string{"-deps", "--test", "'--deps=true' -test=true", "-m -versions", "-f={{.ImportPath}}"} {
 		t.Run(flags, func(t *testing.T) {
 			t.Setenv("GOFLAGS", flags)
-			if _, err := appTestSelection(t.Context(), "TestDependencyOnly", io.Discard); err == nil || !strings.Contains(err.Error(), "no Go test named") {
+			if _, err := appTestSelection(t.Context(), []string{"TestDependencyOnly"}, io.Discard); err == nil || !strings.Contains(err.Error(), "no Go test named") {
 				t.Errorf("dependency-only test was not rejected by name: %v", err)
 			}
 			for _, name := range []string{"", "TestQuantity"} {
-				s, err := appTestSelection(t.Context(), name, io.Discard)
+				var names []string
+				if name != "" {
+					names = []string{name}
+				}
+				s, err := appTestSelection(t.Context(), names, io.Discard)
 				if err != nil || s.Verify(testrun.Summary{Passed: []string{"example.com/app/TestQuantity"}}) != nil {
 					t.Errorf("unexpected selection for %q: %+v / %v", name, s, err)
 				}
@@ -730,19 +916,24 @@ func TestSmoke(t *testing.T) {}
 func TestParallel(t *testing.T) { t.Parallel() }
 `)
 	}
-	for _, test := range []string{"TestSmoke", "TestParallel"} {
+	for _, names := range [][]string{{"TestSmoke"}, {"TestParallel"}, {"TestSmoke", "TestParallel"}} {
 		var log bytes.Buffer
-		selection, err := appTestSelection(t.Context(), test, &log)
+		selection, cmd, err := prepareAppTests(t.Context(), names, &log)
 		if err != nil {
 			t.Fatal(err)
 		}
-		result, readErr, waitErr := readAppGoTests(appGoTestCommand(t.Context(), test, selection.Packages), &log)
-		id := "example.com/app/" + test
-		if err := errors.Join(readErr, waitErr, selection.Verify(result)); err != nil || !slices.Equal(result.Passed, []string{id, id}) {
+		result, readErr, waitErr := readAppGoTests(cmd, &log)
+		var want []string
+		for _, name := range names {
+			id := "example.com/app/" + name
+			want = append(want, id, id)
+		}
+		slices.Sort(want)
+		if err := errors.Join(readErr, waitErr, selection.Verify(result)); err != nil || !slices.Equal(result.Passed, want) {
 			t.Errorf("same test name in internal and external packages: %v / %+v / %s", err, result, &log)
 		}
-		if err := selection.Verify(testrun.Summary{Passed: []string{id}}); err == nil {
-			t.Fatal("accepted only one of two expected test results")
+		if err := selection.Verify(testrun.Summary{Passed: want[1:]}); err == nil {
+			t.Fatal("accepted a missing duplicate test result")
 		}
 	}
 }
@@ -769,11 +960,12 @@ func TestAppTestGoFlags(t *testing.T) {
 func assertAppModuleTest(t *testing.T, name string) {
 	t.Helper()
 	var log bytes.Buffer
-	selection, err := appTestSelection(t.Context(), name, &log)
+	names := []string{name}
+	selection, cmd, err := prepareAppTests(t.Context(), names, &log)
 	if err != nil {
 		t.Fatalf("discover %s: %v / %s", name, err, &log)
 	}
-	summary, readErr, waitErr := readAppGoTests(appGoTestCommand(t.Context(), name, selection.Packages), &log)
+	summary, readErr, waitErr := readAppGoTests(cmd, &log)
 	if err := errors.Join(readErr, waitErr, selection.Verify(summary)); err != nil || !slices.Equal(summary.Passed, []string{"example.com/app/" + name}) {
 		t.Fatalf("run %s: %v / %+v / %s", name, err, summary, &log)
 	}
@@ -891,4 +1083,147 @@ func checkGeneratedFiles(ctx context.Context) error {
 
 func checkGeneratedFilesAtRoot(ctx context.Context, root *os.Root) error {
 	return checkGeneratedFilesAtRootWithOptions(ctx, root, testGenerationOptions())
+}
+
+func TestAppTestExecArg(t *testing.T) {
+	if _, err := appTestExecArg("", os.ErrNotExist); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("lost executable error: %v", err)
+	}
+	for _, sample := range []struct {
+		path, want string
+	}{
+		{"/tools/luxo", "/tools/luxo"},
+		{"/Development kits/luxo", `"/Development kits/luxo"`},
+		{`/Developer's tools/luxo`, `"/Developer's tools/luxo"`},
+		{`/Tools "old"/luxo`, `'/Tools "old"/luxo'`},
+		{`C:\Program Files\Luxo\luxo.exe`, `"C:\Program Files\Luxo\luxo.exe"`},
+		{`/tools'and"/luxo`, `/tools'and"/luxo`},
+		{`/Tools' "old"/luxo`, ""},
+	} {
+		got, err := appTestExecArg(sample.path, nil)
+		if sample.want == "" {
+			if err == nil {
+				t.Errorf("accepted path %q", sample.path)
+			}
+		} else if err != nil || got != "-exec="+sample.want+" "+appTestExec {
+			t.Errorf("path %q: %q, %v", sample.path, got, err)
+		}
+	}
+}
+
+func TestAppTestExecRejectsMissingOrInvalidDriverArguments(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "nonexistent.test")
+	for _, args := range [][]string{nil, {"relative.test", "-test.v=test2json"}, {bin, "-test.v"}, {bin + ".tmp", "-test.v=test2json"}} {
+		if err := startAppTestBinary(args, io.Discard); err == nil || !strings.Contains(err.Error(), "go test") {
+			t.Errorf("arguments %q: %v", args, err)
+		}
+	}
+	valid := []string{bin, "-test.run=.", "-test.v=test2json"}
+	if err := startAppTestBinary(valid, io.Discard); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing test binary: %v", err)
+	}
+	if err := startAppTestBinary(valid, appTestFrameFailure{}); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("lost frame error: %v", err)
+	}
+}
+
+type appTestFrameFailure struct{}
+
+func (appTestFrameFailure) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestAppTestCommandPlatform(t *testing.T) {
+	t.Run("missing go", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		_, _, err := readAppGoTests(appGoTestCommand(t.Context(), nil), io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "find Go test platform") {
+			t.Fatalf("missing go command: %v", err)
+		}
+	})
+	t.Run("invalid target", func(t *testing.T) {
+		t.Setenv("GOOS", "invalid.name")
+		_, _, err := readAppGoTests(appGoTestCommand(t.Context(), nil), io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "invalid go env test platform") {
+			t.Fatalf("invalid target: %v", err)
+		}
+	})
+	t.Run("cross runner", func(t *testing.T) {
+		dir := t.TempDir()
+		const name = "go_js_wasm_exec"
+		path := filepath.Join(dir, name)
+		if runtime.GOOS == "windows" {
+			path += ".exe"
+		}
+		if err := os.WriteFile(path, nil, 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GOOS", "js")
+		t.Setenv("GOARCH", "wasm")
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		cmd := appGoTestCommand(t.Context(), nil)
+		if cmd.Err != nil || !slices.ContainsFunc(cmd.Args, func(s string) bool {
+			return strings.HasPrefix(s, "-exec=") && strings.HasSuffix(s, " "+appTestExec+" "+name)
+		}) {
+			t.Fatalf("missing cross runner: %v / %v", cmd.Args, cmd.Err)
+		}
+	})
+}
+
+func TestAppTestCrossLauncher(t *testing.T) {
+	const native = "darwin\narm64\ndarwin\narm64\n"
+	const foreign = "linux\namd64\ndarwin\narm64\n"
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	if name, err := appTestCrossRunner([]byte(foreign)); err != nil || name != "" {
+		t.Fatalf("runner unexpectedly required: %q / %v", name, err)
+	}
+	testBinary := filepath.Join(dir, "runner.test")
+	arguments := []string{"go_linux_amd64_exec", testBinary, "-test.v=test2json"}
+	if err := startAppTestBinary(slices.Clone(arguments), io.Discard); err == nil || !strings.Contains(err.Error(), "go_linux_amd64_exec") {
+		t.Fatalf("lost missing cross launcher: %v", err)
+	}
+	for _, name := range []string{"go_linux_amd64_exec", "go_darwin_arm64_exec"} {
+		if runtime.GOOS == "windows" {
+			name += ".exe"
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := startAppTestBinary(arguments, appTestFrameFailure{}); !errors.Is(err, io.ErrClosedPipe) || !filepath.IsAbs(arguments[0]) || arguments[1] != testBinary {
+		t.Fatalf("wrong cross launcher %v / %v", arguments, err)
+	}
+	if name, err := appTestCrossRunner([]byte(native)); err != nil || name != "" {
+		t.Fatalf("unexpected host runner: %q / %v", name, err)
+	}
+	if name, err := appTestCrossRunner([]byte(foreign)); err != nil || name != "go_linux_amd64_exec" {
+		t.Fatalf("lost cross runner: %q / %v", name, err)
+	}
+	for _, data := range []string{"", "darwin arm64", "linux x/y darwin arm64", "linux Bad'arch darwin arm64"} {
+		if _, err := appTestCrossRunner([]byte(data)); err == nil {
+			t.Fatalf("unexpected platform info %q", data)
+		}
+	}
+}
+
+func TestAppTestLauncherExit(t *testing.T) {
+	if code := appTestLauncherExit(nil, io.Discard); code != 0 {
+		t.Fatal(code)
+	}
+	var log bytes.Buffer
+	if code := appTestLauncherExit(os.ErrNotExist, &log); code != 1 || log.Len() == 0 {
+		t.Fatalf("launcher error: %d / %q", code, log.String())
+	}
+	log.Reset()
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestAppTestChildExit$")
+	cmd.Env = append(os.Environ(), "LUXO_EXIT_AS_TEST_CHILD=yes")
+	err := cmd.Run()
+	if code := appTestLauncherExit(err, &log); code != 13 || log.Len() != 0 {
+		t.Fatalf("test exit: %d / %q / %v", code, log.String(), err)
+	}
+}
+
+func TestAppTestChildExit(t *testing.T) {
+	if os.Getenv("LUXO_EXIT_AS_TEST_CHILD") == "yes" {
+		os.Exit(13)
+	}
 }

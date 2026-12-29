@@ -1664,7 +1664,8 @@ func (c *compiler) compileModelCallChain(e *ast.CallExpr) (string, bool) {
 		method := e.Func.(*ast.Ident).Name
 		return c.compileModelChain(model.Name, []chainLink{{method: method, args: e.Args[1:], expr: e}}), true
 	}
-	chain := flattenChain(e)
+	var storage chainStorage
+	chain := storage.flatten(e)
 	if len(chain) < 2 {
 		return "", false
 	}
