@@ -39,12 +39,20 @@ def top_level_result:
      receipt: (if $status == "pass" then true
                elif ($root | confirmed_failure) then false else null end)};
 
+# This TestMain exits immediately after its marker. In the failure path
+# only Go's final package summary may follow, even if test2json split it.
+def ordinary_failure($marker):
+  ("FAIL\t" + .[0].Package + "\t") as $prefix
+  | [.[$marker+1:][] | select(.Action == "output") | .Output // ""] | join("")
+  | startswith($prefix) and (ltrimstr($prefix) | test("^[0-9]+[.][0-9]+s\n\\z"));
+
 def teardown_completed:
   [to_entries[] | select(.value |
     .Action == "output" and .Test == null and .Output == "luxo-shadow: teardown completed\n")
     | .key] as $markers
   | ($markers | length) == 1
-    and all(to_entries[] | select(.value.Test != null); .key < $markers[0]);
+    and all(to_entries[] | select(.value.Test != null); .key < $markers[0])
+    and (.[-1].Action != "fail" or ordinary_failure($markers[0]));
 
 # Process and package failures can occur outside any named test.
 def package_status($tests):
@@ -73,16 +81,21 @@ def suite_status($packages; $tests; $decisions):
     else "incomplete"
     end;
 
+# A long test2json output line can span multiple events. Match only the
+# final logical line, even when an application printed a cache-like message.
 def cached_summary:
-  ("ok  \t" + .Package + "\t(cached)") as $prefix
-  | (.Output // "") as $output
+  ("ok  \t" + .[0].Package + "\t(cached)") as $prefix
+  | [.[] | select(.Action == "output" and .Test == null) | .Output // ""] as $parts
+  | (first(range(($parts | length) - 2; -1; -1)
+           | select($parts[.] | endswith("\n"))) // -1) as $previous
+  | ($parts[$previous + 1:] | join("")) as $output
   | $output == ($prefix + "\n")
     or ($output | startswith($prefix + "\tcoverage: "))
     or ($output | startswith($prefix + " ["));
 
 def package_run:
   # Go replays each package's events and marks its final output line.
-  (map(select(.Action == "output" and .Test == null and .Package != null)) | last | cached_summary) as $cached
+  cached_summary as $cached
   | [map(select(.Test != null)) | group_by(root_name)[] | top_level_result] as $tests
   | {name: .[0].Package, status: package_status($tests), cached: $cached, tests: $tests};
 

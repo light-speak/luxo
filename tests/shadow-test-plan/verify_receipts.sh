@@ -72,6 +72,7 @@ check() {
       $extra[],
       event("start"),
       (if $mode == "early-marker" then teardown else empty end),
+      (if $mode == "signal-log" then event("output") + {Output: "signal: not a test termination\n"} else empty end),
       greeting,
       (if $mode != "empty-checks" then test("TestStatus"; $status) else empty end),
       (if $mode == "end-before-marker" then event($package) else empty end),
@@ -82,6 +83,24 @@ check() {
       (if $mode == "duplicate-marker" then teardown else empty end),
       (if $mode == "cached" then
         event("output") + {Output: "ok  \tchecks\t(cached)\n"}
+      elif $mode == "cached-fragments" then
+        event("output") + {Output: "ok  \tchec"},
+        event("output") + {Output: "ks\t(cach"},
+        event("output") + {Output: "ed)\tcoverage: 95.0% of statements\n"}
+      elif $mode == "fresh-fragments" then
+        event("output") + {Output: "ok  \tchecks\t(cached)\n"},
+        event("output") + {Output: "ok  \tchec"},
+        event("output") + {Output: "ks\t0.003s\n"}
+      elif $mode == "terminated" then
+        event("output") + {Output: "signal: killed\n"}
+      elif $mode == "joined" then
+        event("output") + {Output: "diagnostic still flushing...signal: killed\n"}
+      elif $mode == "timeout" then
+        event("output") + {Output: "*** Test killed with quit: ran too long (2s).\n"}
+      elif $mode == "signal-after" then
+        event("output") + {Output: "signal: cleanup observed\n"}
+      elif $mode == "late" then
+        event("output") + {Output: "unexpected termination\n"}
       elif $mode == "cached-coverage" then
         event("output") + {Output: "ok  \tchecks\t(cached)\tcoverage: 100.0% of statements\n"}
       elif $mode == "fresh-coverage" then
@@ -90,6 +109,12 @@ check() {
         event("output") + {Output: "ok  \tchecks\t(cached)\n"},
         event("output") + {Output: "application response\t(cached)\n"},
         event("output") + {Output: "ok  \tchecks\t0.001s\n"}
+      else empty end),
+      (if $mode == "fragmented-failure" then
+        event("output") + {Output: "FAIL\tche"},
+        event("output") + {Output: "cks\t0.008s\n"}
+      elif $package == "fail" and $mode != "no-summary" then
+        event("output") + {Output: "FAIL\tchecks\t0.008s\n"}
       else empty end),
       (if $mode == "duplicate-end" then event($package) else empty end),
       (if $mode != "end-before-marker" then event($package) else empty end)
@@ -115,6 +140,16 @@ check missing-marker 0 pass pass pass incomplete "$passed"
 check skip       0 pass pass skip incomplete '{"checks/TestGreeting":true}'
 check cached     0 pass pass pass passed     '{}'
 check cached-coverage  0 pass pass pass passed '{}'
+check cached-fragments 0 pass pass pass passed '{}'
+check fresh-fragments  0 pass pass pass passed "$passed"
+check terminated 1 fail fail pass incomplete "$failed"
+check joined 1 fail fail pass incomplete "$failed"
+check timeout 1 fail fail pass incomplete "$failed"
+check no-summary 1 fail fail pass incomplete "$failed"
+check late 1 fail fail pass incomplete "$failed"
+check fragmented-failure 1 fail fail pass failed "$failed"
+check signal-after 0 pass pass pass passed "$passed"
+check signal-log 0 pass pass pass passed "$passed"
 check fresh-coverage   0 pass pass pass passed "$passed"
 check fresh-cached-log 0 pass pass pass passed "$passed"
 only_status='{"checks/TestStatus":true}'
@@ -144,6 +179,16 @@ cached_events='[
   {"Package":"cached","Action":"pass"}
 ]'
 check mixed-cache 1 fail fail pass failed "$failed" "$cached_events" "$cached_plan"
+# A long package path pushes the summary past test2json's output buffer.
+long_name=$(jq -nr '[range(8) | "a" * 126] | join("/")')
+long_plan=$(jq -c --arg pkg "$long_name" '.plan.decisions += [{id: ($pkg + "/TestX"), inputKey:"long-key"}]' <<< "$plan")
+long_events=$(jq -nc --arg pkg "$long_name" '
+  ("ok  \t" + $pkg + "\t(cached)\n") as $line
+  | [{Action:"start"}, {Action:"run", Test:"TestX"}, {Action:"pass", Test:"TestX"},
+     {Action:"output", Output:$line[:1024]}, {Action:"output", Output:$line[1024:]}, {Action:"pass"}]
+  | map(.Package = $pkg)')
+check long-cache 0 pass pass pass passed "$passed" "$long_events" "$long_plan"
+
 
 unknown_events=$(jq -c 'map(if .Test then .Test = "TestUnregistered" else . end)' <<< "$cached_events")
 if rejected=$(jq -c '.[]' <<< "$unknown_events" | classify 0 "$cached_plan" 2>&1); then

@@ -16,7 +16,9 @@ work=$(cd "$work" && pwd -P)
 [[ "$work" == "$work_root"/shadow-test-plan.* ]]
 trap 'rm -rf -- "$work"' EXIT
 
-export GOWORK=off LC_ALL=C TZ=UTC APP_ENV=development
+# The reference run must exercise the whole fixture. A caller's -skip,
+# -run or -failfast can silently suppress a subtest before it emits any event.
+export GOWORK=off GOFLAGS=-mod=readonly LC_ALL=C TZ=UTC APP_ENV=development
 unset DATABASE_DRIVER LUXO_EVENT_BACKEND LUXO_QUEUE_BACKEND LUXO_CACHE_BACKEND LUXO_RATE_LIMIT_BACKEND
 
 hash_files=(sha256sum)
@@ -41,7 +43,7 @@ dependency_digest() {
     digest < go.mod || return
     digest < go.sum || return
     # Match the compiled and embedded inputs of the full Go test run.
-    go list -mod=readonly -deps -test \
+    go list -deps -test \
       -json=Dir,ImportPath,Name,Module,GoFiles,CgoFiles,CFiles,CXXFiles,MFiles,HFiles,FFiles,SFiles,SysoFiles,SwigFiles,SwigCXXFiles,EmbedFiles ./... |
       jq -sj --arg root "$PWD" -f "$demo/dependency_files.jq" |
       xargs -0 "${hash_files[@]}"
@@ -92,7 +94,7 @@ run_suite() {
   local frozen_plan=$2
   local run=$3
   suite_status=0
-  (cd "$snapshot" && go test -mod=readonly -json -count=1 ./...) > "$work/events.jsonl" || suite_status=$?
+  (cd "$snapshot" && go test -json -count=1 ./...) > "$work/events.jsonl" || suite_status=$?
   jq -s --arg run "${work##*/}-$run" --argjson code "$suite_status" \
     --arg teardown_package example.com/luxo-shadow/checks \
     --slurpfile plan "$frozen_plan" -f "$demo/receipts.jq" \

@@ -782,6 +782,8 @@ bash tests/shadow-test-plan/verify.sh .tmp/luxo
 
 示例为 `go list -deps -test` 选出的 Go 构建文件和嵌入数据计算摘要，包含应用内导入与本地替换模块。行为计划追踪这个示例中已核实的 Luxo 生成物。若执行器无法核对其他输入，例如运行时读取的文件或包目录外的 C 头文件，运行全套测试并省略对应摘要。运行 `bash tests/shadow-test-plan/verify_dependencies.sh` 可核对 Go 输入选择，无需编译服务。
 
+示例为内置工程固定 `GOFLAGS=-mod=readonly`，避免本机过滤选项静默跳过子测试。运行 `GOFLAGS=-skip=TestGreeting/request bash tests/shadow-test-plan/verify.sh .tmp/luxo fail`，应以非零状态退出，并在 `comparison.failed` 中列出 `TestGreeting`。
+
 示例按 Go 包导入路径和顶层测试名登记用例，将各级子测试计入父项结果。子测试跳过或未结束时，父项不会得到通过回执。顶层结果缺失或同名顶层测试重复执行时，整轮结果为不完整。只有已观察到的顶层失败会得到失败回执。
 
 运行 `bash tests/shadow-test-plan/verify_receipts.sh` 可核对子测试、结果缺失、缓存和收尾失败，无需编译服务。即使启用了覆盖率，重放 Go 缓存的包也不会获得新回执。

@@ -7,6 +7,8 @@ import (
 )
 
 func TestGreeting(t *testing.T) {
-	const name = "Ada"
-	check(t, `{"$api":"greeting","name":"`+name+`"}`, expectations.Greeting(name))
+	t.Run("request", func(t *testing.T) {
+		const name = "Ada"
+		check(t, `{"$api":"greeting","name":"`+name+`"}`, expectations.Greeting(name))
+	})
 }
