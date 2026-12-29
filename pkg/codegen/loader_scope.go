@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/light-speak/luxo/internal/inferred"
@@ -40,6 +41,16 @@ func callsScopedFunction(expr ast.Expr, functions map[string]bool) bool {
 
 // Scope arguments are evaluated by the query handler, outside the API body AST.
 func queryScopesCallScopedFunction(api *ast.ApiDecl, models map[string]*ast.ModelDecl, inferredModel string, functions map[string]bool) bool {
+	return visitQueryScopes(api, models, inferredModel, func(scope *ast.ScopeDecl) bool {
+		return visitScopeValues(scope, func(value ast.Expr) bool {
+			found := false
+			ast.WalkExpr(value, func(expr ast.Expr) { found = found || callsScopedFunction(expr, functions) })
+			return found
+		})
+	})
+}
+
+func visitQueryScopes(api *ast.ApiDecl, models map[string]*ast.ModelDecl, inferredModel string, visit func(*ast.ScopeDecl) bool) bool {
 	for _, directive := range api.Directives {
 		if directive.Name != "scope" {
 			continue
@@ -53,7 +64,7 @@ func queryScopesCallScopedFunction(api *ast.ApiDecl, models map[string]*ast.Mode
 			if model == "" {
 				model = argument.Value.GetTypeTag()
 			}
-			if queryScopeMatchesModel(argument, model) && selectedScopeCallsScopedFunction(name, model, models, functions) {
+			if queryScopeMatchesModel(argument, model) && visitSelectedScope(name, model, models, visit) {
 				return true
 			}
 		}
@@ -61,48 +72,123 @@ func queryScopesCallScopedFunction(api *ast.ApiDecl, models map[string]*ast.Mode
 	return false
 }
 
-func selectedScopeCallsScopedFunction(name, model string, models map[string]*ast.ModelDecl, functions map[string]bool) bool {
+func visitSelectedScope(name, model string, models map[string]*ast.ModelDecl, visit func(*ast.ScopeDecl) bool) bool {
 	if model != "" {
-		return modelScopeCallsScopedFunction(models[model], name, functions)
+		return visitModelScope(models[model], name, visit)
 	}
 	// A scope reference without analysis metadata can match any queried model.
 	for _, candidate := range models {
-		if modelScopeCallsScopedFunction(candidate, name, functions) {
+		if visitModelScope(candidate, name, visit) {
 			return true
 		}
 	}
 	return false
 }
 
-func modelScopeCallsScopedFunction(model *ast.ModelDecl, name string, functions map[string]bool) bool {
+func visitModelScope(model *ast.ModelDecl, name string, visit func(*ast.ScopeDecl) bool) bool {
 	if model == nil {
 		return false
 	}
 	for _, scope := range model.Scopes {
-		if scope.Name == name && scopeArgumentsCallScopedFunction(scope.Expr, functions) {
+		if scope.Name == name && visit(scope) {
 			return true
 		}
 	}
 	return false
 }
 
-func scopeArgumentsCallScopedFunction(expr ast.Expr, functions map[string]bool) bool {
-	found := false
-	visit := func(value ast.Expr) { found = found || callsScopedFunction(value, functions) }
+// Only modifier values are executable expressions. The modifier names
+// themselves can coincide with user functions.
+func visitScopeValues(scope *ast.ScopeDecl, visit func(ast.Expr) bool) bool {
+	expr := scope.Expr
 	for expr != nil {
 		_, args, receiver, _ := inferred.ScopeQueryModifier(expr)
 		for _, argument := range args {
 			if argument == nil {
 				continue
 			}
-			ast.WalkExpr(argument.Value, visit)
-			if found {
+			if visit(argument.Value) {
 				return true
 			}
 		}
 		expr = receiver
 	}
 	return false
+}
+
+type scopeReadPlan struct {
+	queries   queryDemands
+	relations map[ast.Expr]loadProjection
+	loads     map[*ast.NamedArg]loadProjection
+}
+
+// Scope arguments run outside any handler body. Share this read plan with
+// callers inspecting the generated queries, without inheriting handler locals.
+func scopeQueryDemands(scope *ast.ScopeDecl, models map[string]*ast.ModelDecl, functions map[string]*ast.FnDecl, writes *loadWritebacks) queryDemands {
+	var result queryDemands
+	shared := false
+	visitScopeValues(scope, func(value ast.Expr) bool {
+		var queries queryDemands
+		if writes != nil {
+			queries = writes.scopes[value]
+		}
+		if queries == nil {
+			found := false
+			ast.WalkExpr(value, func(expr ast.Expr) {
+				if call, ok := expr.(*ast.CallExpr); ok && !found {
+					found = selectedQuerySource(call, models, functions) != ""
+				}
+			})
+			if !found {
+				return false
+			}
+			body := &ast.Block{Stmts: []ast.Stmt{&ast.ExprStmt{Expr: value}}}
+			queries = analyzeQueryDemand(body, nil, models, functions)
+		}
+		if len(result) == 0 {
+			result = queries
+			shared = true
+		} else {
+			if shared {
+				result = maps.Clone(result)
+				shared = false
+			}
+			maps.Copy(result, queries)
+		}
+		return false
+	})
+	return result
+}
+
+// Each bound scope owns its query expressions even when several handlers apply it.
+func (c *compiler) scopeReads(scope *ast.ScopeDecl) scopeReadPlan {
+	state := c.generator.scopeExpansion
+	if plan, ok := state.reads[scope]; ok {
+		return plan
+	}
+	queries := scopeQueryDemands(scope, c.models, c.functions, c.generator.queryWritebacks)
+	if len(queries) == 0 {
+		return scopeReadPlan{}
+	}
+	plan := scopeReadPlan{queries: queries}
+	plan.relations = plan.queries.relations(c.models)
+	for expr, demand := range plan.queries {
+		if _, load := directLoadModel(expr); !load {
+			continue
+		}
+		call := expr.(*ast.CallExpr)
+		if len(call.Args) != 0 {
+			if plan.loads == nil {
+				plan.loads = make(map[*ast.NamedArg]loadProjection)
+			}
+			plan.loads[call.Args[0]] = projectionForDemand(demand, pruneSelectionPrefixes(demand.paths))
+		}
+	}
+	if state.reads == nil {
+		state.reads = make(map[*ast.ScopeDecl]scopeReadPlan)
+	}
+	state.reads[scope] = plan
+	return plan
 }
 
 // A block isolates temporary bindings from every user parameter and local.

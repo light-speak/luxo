@@ -291,6 +291,32 @@ func (a *loadDemandAnalysis) objectField(object *loadObject, member *ast.MemberE
 	return origins
 }
 
+// Storage holds a set of possible origins. Reassigning a slot to itself
+// must not multiply aliases on each conditional path or task replay.
+func mergeLoadOrigins(previous, next []loadOrigin) []loadOrigin {
+	if len(previous) == 0 && len(next) <= 1 {
+		return slices.Clip(next)
+	}
+	result := previous
+	for _, value := range next {
+		if hasLoadOrigin(result, value) {
+			continue
+		}
+		if len(result) == len(previous) {
+			result = make([]loadOrigin, len(previous), len(previous)+len(next))
+			copy(result, previous)
+		}
+		result = append(result, value)
+	}
+	return result
+}
+
+func hasLoadOrigin(origins []loadOrigin, value loadOrigin) bool {
+	return slices.ContainsFunc(origins, func(existing loadOrigin) bool {
+		return existing.demand == value.demand && slices.Equal(existing.path, value.path)
+	})
+}
+
 func (a *loadDemandAnalysis) assignObject(base []loadOrigin, member *ast.MemberExpr, value []loadOrigin, statement *ast.AssignStmt) bool {
 	if len(base) == 0 || slices.ContainsFunc(base, func(origin loadOrigin) bool { return origin.demand.object == nil }) {
 		return false
@@ -313,7 +339,7 @@ func (a *loadDemandAnalysis) assignObject(base []loadOrigin, member *ast.MemberE
 			}
 		}
 		if a.controlDepth != 0 || statement.Op != "=" {
-			bound = append(slices.Clone(a.objectField(origin.demand.object, member)), bound...)
+			bound = mergeLoadOrigins(a.objectField(object, member), bound)
 		}
 		origin.demand.object.set(member.Field, bound)
 	}
@@ -330,7 +356,7 @@ func (a *loadDemandAnalysis) assignObjectBinding(scope map[string][]loadOrigin, 
 		a.recordRepeatedWrite(nil, statement, depth, bound)
 	}
 	if a.controlDepth != 0 {
-		bound = append(slices.Clone(previous), bound...)
+		bound = mergeLoadOrigins(previous, bound)
 	}
 	scope[target.Name] = bound
 	return true

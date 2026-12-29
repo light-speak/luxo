@@ -443,7 +443,9 @@ func (a *loadDemandAnalysis) statement(statement ast.Stmt, publicReturn bool) []
 		return origins
 	case *ast.ExprStmt:
 		if await, ok := value.Expr.(*ast.AwaitExpr); ok {
-			return a.conditionalBlock(await.Body, nil, false, publicReturn)
+			return a.awaitFlow(await.Body, nil, func(_ map[string][]loadOrigin) []loadOrigin {
+				return a.conditionalBlock(await.Body, nil, false, publicReturn)
+			})
 		}
 		// Evaluate effects and field reads; a discarded object is not a consumer
 		// of its full contents (notably for standalone null guards).
@@ -514,13 +516,30 @@ func (a *loadDemandAnalysis) awaitResults(body *ast.Block, results []loadAwaitRe
 	if body == nil {
 		return results, nil
 	}
+	returned := a.awaitFlow(body, &results, func(_ map[string][]loadOrigin) []loadOrigin {
+		var flow []loadOrigin
+		results, flow = a.awaitPass(body, results, publicReturn)
+		return flow
+	})
+	return results, returned
+}
+
+func (a *loadDemandAnalysis) awaitPass(body *ast.Block, results []loadAwaitResult, publicReturn bool) ([]loadAwaitResult, []loadOrigin) {
+	slot := 0
 	var returned []loadOrigin
 	a.controlDepth++
 	parentDepth := len(a.scopes)
 	for _, statement := range body.Stmts {
 		if value, ok := statement.(*ast.ExprStmt); ok {
 			if value.Expr != nil {
-				results = append(results, loadAwaitResult{value.Expr, a.expression(value.Expr)})
+				origins := a.expression(value.Expr)
+				if slot == len(results) {
+					results = append(results, loadAwaitResult{value.Expr, origins})
+				} else if len(origins) > 0 {
+					// Preserve tuple positions, including a task with no initial origin.
+					results[slot].origins = mergeLoadOrigins(results[slot].origins, origins)
+				}
+				slot++
 			}
 			continue
 		}

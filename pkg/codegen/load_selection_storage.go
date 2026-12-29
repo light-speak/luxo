@@ -2,7 +2,6 @@ package codegen
 
 import (
 	"maps"
-	"slices"
 
 	"github.com/light-speak/luxo/pkg/ast"
 )
@@ -10,25 +9,31 @@ import (
 type loadRepetition struct {
 	parent    *loadRepetition
 	bindings  map[string][]loadOrigin
-	writes    map[*ast.AssignStmt][]loadStoredSource
+	writes    map[loadWriteSite][]loadStoredSource
 	depth     int
 	changed   bool
 	replaying bool
-}
-
-type loadStoredSource struct {
-	owner  *loadObject
-	fields []string
-	source loadOrigin
+	await     *loadAwaitGroup
 }
 
 func (a *loadDemandAnalysis) repeatedBlock(bindings map[string][]loadOrigin, visit func(map[string][]loadOrigin) []loadOrigin) []loadOrigin {
-	parent := a.repeated
-	if !a.objectStorage || !a.storageWrites || parent != nil && parent.replaying ||
-		a.writebacks != nil && a.writebacks.replaying() {
+	return a.storageFlow(bindings, false, visit)
+}
+
+func (a *loadDemandAnalysis) storageFlow(bindings map[string][]loadOrigin, concurrent bool, visit func(map[string][]loadOrigin) []loadOrigin) []loadOrigin {
+	if !a.objectStorage || !a.storageWrites {
 		return visit(bindings)
 	}
-	repeated := loadRepetition{parent: parent, depth: len(a.scopes), bindings: bindings}
+	parent := a.repeated
+	inherited := parent != nil && parent.replaying || a.writebacks != nil && a.writebacks.replaying()
+	if inherited && !concurrent {
+		return visit(bindings)
+	}
+	// A loop-carried input may first reach a task-local object on replay.
+	repeated := loadRepetition{parent: parent, depth: len(a.scopes), bindings: bindings, replaying: inherited}
+	if concurrent {
+		repeated.await = &loadAwaitGroup{root: &repeated}
+	}
 	a.repeated = &repeated
 	result := visit(maps.Clone(bindings))
 	repeated.replaying = true
@@ -42,9 +47,10 @@ func (a *loadDemandAnalysis) repeatedBlock(bindings map[string][]loadOrigin, vis
 	if repeated.changed {
 		// Cyclic or growing paths can still carry aliases. Keep the complete
 		// model contract of each affected stored source.
+		seen := make(map[*loadSourceTree]bool)
 		for _, sources := range repeated.writes {
 			for _, source := range sources {
-				a.consume([]loadOrigin{source.source})
+				a.consumeSourceTree(source.tree, seen)
 			}
 		}
 	}
@@ -53,68 +59,38 @@ func (a *loadDemandAnalysis) repeatedBlock(bindings map[string][]loadOrigin, vis
 }
 
 func (a *loadDemandAnalysis) recordRepeatedWrite(object *loadObject, statement *ast.AssignStmt, depth int, value []loadOrigin) {
-	a.repeated.recordWrite(a.scopes, object, statement, depth, value)
+	site := loadWriteSite{statement: statement}
+	if a.writebacks != nil {
+		site.frame = a.writebacks.calls.current
+	}
+	a.repeated.recordWrite(a.scopes, object, site, depth, value)
 }
 
-func (repeated *loadRepetition) recordWrite(scopes []map[string][]loadOrigin, object *loadObject, statement *ast.AssignStmt, depth int, value []loadOrigin) {
+func (repeated *loadRepetition) recordWrite(scopes []map[string][]loadOrigin, object *loadObject, statement loadWriteSite, depth int, value []loadOrigin) {
 	if len(value) == 0 {
 		return
 	}
 	// Nested loops use the outermost loop that can carry the destination.
-	// An independently carried inner slot needs its own replay. Replaying
-	// the outer body never initiates another round of inner replays.
+	// An independently carried slot in a task group needs its own replay,
+	// even if its value came from a previous loop iteration.
 	var owner *loadRepetition
 	for repeat := repeated; repeat != nil; repeat = repeat.parent {
 		if depth < repeat.depth && (object == nil || repeat.containsObject(scopes[:repeat.depth], object)) {
 			owner = repeat
 		}
 	}
-	if owner != nil {
-		var local [8]*loadObject
-		owner.recordSources(statement, object, value, nil, local[:0])
+	if owner == nil {
+		return
 	}
-}
-
-func (repeated *loadRepetition) recordSources(statement *ast.AssignStmt, owner *loadObject, origins []loadOrigin, fields []string, parents []*loadObject) {
-	for _, origin := range origins {
-		object := origin.demand.object
-		if object == nil {
-			repeated.recordSource(statement, loadStoredSource{owner, fields, origin})
-			continue
+	if owner.await != nil && owner.await.root != owner {
+		// The call site, not a fresh wrapper, identifies a nested write.
+		// Retain a snapshot only when it will carry a new source forward.
+		if owner.await.root.recordSources(statement, nil, value) {
+			owner.changed = true
 		}
-		if slices.Contains(parents, object) {
-			continue
-		}
-		ancestors := append(parents, object)
-		repeated.recordSources(statement, owner, object.base, fields, ancestors)
-		if len(object.base) == 0 {
-			object.eachNamedField(func(name string, values []loadOrigin) {
-				repeated.recordSources(statement, owner, values, append(fields, name), ancestors)
-			})
-		} else {
-			// Lazily projected members of a query already belong to its
-			// base. Only explicit overrides can introduce another source.
-			for _, name := range object.keys {
-				repeated.recordSources(statement, owner, object.fields[name], append(fields, name), ancestors)
-			}
-		}
+		return
 	}
-}
-
-func (repeated *loadRepetition) recordSource(statement *ast.AssignStmt, source loadStoredSource) {
-	previous := repeated.writes[statement]
-	for _, stored := range previous {
-		if stored.owner == source.owner && stored.source.demand == source.source.demand &&
-			slices.Equal(stored.fields, source.fields) && slices.Equal(stored.source.path, source.source.path) {
-			return
-		}
-	}
-	if repeated.writes == nil {
-		repeated.writes = make(map[*ast.AssignStmt][]loadStoredSource)
-	}
-	source.fields = slices.Clone(source.fields)
-	repeated.writes[statement] = append(previous, source)
-	repeated.changed = true
+	owner.recordSources(statement, object, value)
 }
 
 func (repeated *loadRepetition) containsObject(scopes []map[string][]loadOrigin, target *loadObject) bool {

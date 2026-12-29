@@ -1,6 +1,10 @@
 package codegen
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
 
 const writebackClientModels = `
 model Publisher @noTime { id: Int @id name: String }
@@ -186,8 +190,304 @@ func TestProjectionWritebackKeepsDirectQueryReturnSelection(t *testing.T) {
 	}
 }
 
+const writebackScopeQueries = `
+model Gate @noTime {
+  id: Int @id
+  scope chosen = where(id: selectedAuthorId())
+  scope byFind = where(id: getArticleAuthor(Article.find(id: 1)))
+  scope direct = where(id: Article.find(id: 1).author?.id ?: 0)
+  scope byLoad = where(id: getArticleAuthor(Article.load(1)))
+  scope combined = where(id: getArticleAuthor(Article.load(1))).where(id: Article.find(id: 1).author?.id ?: 0)
+}
+fn getArticleAuthor(item: Article?): Int {
+  val holder = Holder { id: 1, article: null }
+  attach(holder, item)
+  val article = holder.article ?: throw error.NotFound
+  val author = article.author ?: throw error.NotFound
+  return author.id
+}
+api scopeFind(): Int @scope(byFind) { return Gate.count() }
+api existsGate(): Boolean @scope(byFind)
+api scopeFindDirect(): Int @scope(direct) { return Gate.count() }
+api scopeCombined(): Int @scope(combined) { return Gate.count() }
+api scopeLoad(): Int @scope(byLoad) { return Gate.count() }
+fn selectedAuthorId(): Int {
+  val holder = Holder { id: 1, article: null }
+  populate(holder)
+  val article = holder.article ?: throw error.NotFound
+  return article.authorId
+}
+api chosenGates(): Int @scope(chosen) { return Gate.count() }
+api countGates(): Int @scope(chosen)
+`
+
+const writebackSignalQueries = `
+fn populateThenSignal(signal: Channel<Int>, holder: Holder): Int {
+  populate(holder)
+  signal <- 1
+  return 1
+}
+fn observeAfterSignal(signal: Channel<Int>, holder: Holder): Article {
+  val _ = <-signal
+  return holder.article ?: throw error.NotFound
+}
+fn readAfterSignal(signal: Channel<Int>, holder: Holder): Int {
+  val article = observeAfterSignal(signal, holder)
+  return article.authorId
+}
+fn readOptionalAfterSignal(signal: Channel<Int>, holder: Holder): Int {
+  val _ = <-signal
+  val article = holder.article
+  if article != null { return article.authorId }
+  return 0
+}
+fn transferThenSignal(signal: Channel<Int>, holder: Holder, prior: Article?): Int {
+  holder.article = prior
+  signal <- 1
+  return 1
+}
+fn publisherAfterSignal(signal: Channel<Int>, holder: Holder): String {
+  val item = observeAfterSignal(signal, holder)
+  val author = item.author ?: throw error.NotFound
+  val publisher = author.publisher ?: throw error.NotFound
+  return publisher.name
+}
+fn forwardAfterSignal(ready: Channel<Int>, origin: Holder): String {
+  val _ = <-ready
+  val holder = Holder { id: 1, article: null }
+  val signal: Channel<Int> = Channel(0)
+  val (name, sent) = await { publisherAfterSignal(signal, holder) transferThenSignal(signal, holder, origin.article) }
+  if sent == 1 { return name }
+  return ""
+}
+fn copyOnSignal(ready: Channel<Int>, done: Channel<Int>, fromHolder: Holder, toHolder: Holder): Int {
+  val _ = <-ready
+  toHolder.article = fromHolder.article
+  done <- 1
+  return 1
+}
+api chainedHandoff(): String {
+  val a = Holder { id: 1, article: null }
+  val b = Holder { id: 2, article: null }
+  val c = Holder { id: 3, article: null }
+  val first: Channel<Int> = Channel(0)
+  val second: Channel<Int> = Channel(0)
+  val third: Channel<Int> = Channel(0)
+  val (name, last, middle, sent) = await {
+    publisherAfterSignal(third, c)
+    copyOnSignal(second, third, b, c)
+    copyOnSignal(first, second, a, b)
+    populateThenSignal(first, a)
+  }
+  if last + middle + sent == 3 { return name }
+  return ""
+}
+fn takeNested(holder: Holder): Article {
+  val gate: Channel<Int> = Channel(0)
+  val (seen, sent) = await { observeAfterSignal(gate, holder) populateThenSignal(gate, holder) }
+  if sent == 1 { return seen }
+  throw error.NotFound
+}
+fn stagedHandoff(): String {
+  return stagedFor(Holder { id: 1, article: null })
+}
+fn stagedFor(before: Holder): String {
+  val gate: Channel<Int> = Channel(0)
+  val (name, sent) = await { publisherAfterSignal(gate, before) populateThenSignal(gate, before) }
+  val later = Holder { id: 2, article: null }
+  populate(later)
+  val item = later.article ?: throw error.NotFound
+  before.article = item
+  if sent == 1 && item.id == 2 { return name }
+  return ""
+}
+api stages(): String {
+  val (name, number) = await { stagedHandoff() 1 }
+  if number == 1 { return name }
+  return ""
+}
+api outerStages(): String {
+  val before = Holder { id: 1, article: null }
+  val unrelated = Holder { id: 2, article: null }
+  val (name, number) = await { stagedFor(before) unrelated.id }
+  if number == 2 { return name }
+  return ""
+}
+api separateHandoffs(): String {
+  val a = Holder { id: 1, article: null }
+  val b = Holder { id: 2, article: null }
+  val (first, second) = await { takeNested(a) takeNested(b) }
+  if first.id != 1 { throw error.NotFound }
+  val author = second.author ?: throw error.NotFound
+  val publisher = author.publisher ?: throw error.NotFound
+  return publisher.name
+}
+api nestedHandoff(): String {
+  val holder = Holder { id: 1, article: null }
+  val ready: Channel<Int> = Channel(0)
+  val (name, sent) = await { forwardAfterSignal(ready, holder) populateThenSignal(ready, holder) }
+  if sent == 1 { return name }
+  return ""
+}
+api repeatedHandoff(): Int {
+  val outside = Holder { id: 1, article: null }
+  var total = 0
+  for n in [1, 2] {
+    val prior = outside.article
+    val holder = Holder { id: n, article: null }
+    val signal: Channel<Int> = Channel(0)
+    val (seen, sent) = await { readOptionalAfterSignal(signal, holder) transferThenSignal(signal, holder, prior) }
+    total += seen + sent - 1
+    populate(outside)
+  }
+  return total
+}
+fn relayAfterSignal(signal: Channel<Int>, out: Channel<Int>, holder: Holder): Int {
+  val value = readAfterSignal(signal, holder)
+  out <- value
+  return value
+}
+api handoffStatement(): Int {
+  val holder = Holder { id: 1, article: null }
+  val signal: Channel<Int> = Channel(0)
+  val out: Channel<Int> = Channel(1)
+  await {
+    val _ = relayAfterSignal(signal, out, holder)
+    val _ = populateThenSignal(signal, holder)
+  }
+  val article = holder.article ?: throw error.NotFound
+  val seen = <-out
+  return seen + article.id - 1
+}
+api handoff(): Int {
+  val holder = Holder { id: 1, article: null }
+  val signal: Channel<Int> = Channel(0)
+  val (seen, sent) = await { readAfterSignal(signal, holder) populateThenSignal(signal, holder) }
+  val article = holder.article ?: throw error.NotFound
+  return seen + sent - article.id
+}
+api handoffArticle(): Article? {
+  val holder = Holder { id: 2, article: null }
+  val alias = holder
+  val signal: Channel<Int> = Channel(1)
+  val (seen, sent) = await { observeAfterSignal(signal, alias) populateThenSignal(signal, holder) }
+  if sent == 1 { return seen }
+  return null
+}
+`
+
+const writebackStageObservers = `
+fn forwardTwice(ready: Channel<Int>, origin: Holder): String {
+  val _ = <-ready
+  val inner = Holder { id: 2, article: null }
+  val sink = Holder { id: 3, article: null }
+  val first: Channel<Int> = Channel(0)
+  val second: Channel<Int> = Channel(0)
+  val (name, middle, sent) = await {
+    publisherAfterSignal(second, sink)
+    copyOnSignal(first, second, inner, sink)
+    transferThenSignal(first, inner, origin.article)
+  }
+  if middle + sent == 2 { return name }
+  return ""
+}
+api nestedPair(): String {
+  val source = Holder { id: 1, article: null }
+  val ready: Channel<Int> = Channel(0)
+  val (name, sent) = await { forwardTwice(ready, source) populateThenSignal(ready, source) }
+  if sent == 1 { return name }
+  return ""
+}
+api observeOuterId(): String {
+  val before = Holder { id: 1, article: null }
+  val (name, number) = await { stagedFor(before) before.id }
+  if number == 1 { return name }
+  return ""
+}
+fn holderNumber(value: Holder): Int {
+  return value.id
+}
+api observeOuterAlias(): String {
+  val before = Holder { id: 1, article: null }
+  val alias = before
+  val (number, name) = await { holderNumber(alias) stagedFor(before) }
+  if number == 1 { return name }
+  return ""
+}
+`
+
+func sharedWriteGraph(depth int) string {
+	var source strings.Builder
+	source.WriteString(writebackClientModels)
+	source.WriteString(`
+model Branch @noTime {
+  id: Int @id
+  leftId: Int?
+  left: Branch? @by(leftId -> id)
+  rightId: Int?
+  right: Branch? @by(rightId -> id)
+  article: Article? @by(id -> id)
+}
+fn storeBranch(target: Branch, incoming: Branch): Int {
+  target.left = incoming
+  return 1
+}
+api sharedBranch(): Int {
+  val destination = Branch { id: 1, leftId: null, left: null, rightId: null, right: null, article: null }
+  val node0 = Branch { id: 1, leftId: null, left: null, rightId: null, right: null, article: Article.find(1) }
+`)
+	for i := range depth {
+		fmt.Fprintf(&source, "  val node%d = Branch { id: 1, leftId: null, left: node%d, rightId: null, right: node%d, article: null }\n", i+1, i, i)
+	}
+	fmt.Fprintf(&source, "  val second = Branch { id: 2, leftId: null, left: null, rightId: null, right: null, article: null }\n  val (first, other) = await { storeBranch(destination, node%[1]d) storeBranch(second, node%[1]d) }\n  return first + other\n}\n", depth)
+	return source.String()
+}
+
+func BenchmarkAwaitSharedGraphProjection(b *testing.B) {
+	for _, depth := range []int{4, 11} {
+		b.Run(fmt.Sprint(depth), func(b *testing.B) {
+			benchmarkWritebackProjection(b, sharedWriteGraph(depth))
+		})
+	}
+}
+
+func BenchmarkAwaitReadOnlyProjection(b *testing.B) {
+	benchmarkWritebackProjection(b, writebackClientModels+`
+fn readArticleId(holder: Holder): Int {
+ val item = holder.article ?: throw error.NotFound
+ return item.id
+}
+fn readAuthorId(holder: Holder): Int {
+ val item = holder.article ?: throw error.NotFound
+ return item.authorId
+}
+api readOnly(): Int {
+ val holder = Holder { id: 1, article: null }
+ populate(holder)
+ val (a, b) = await { readArticleId(holder) readAuthorId(holder) }
+ return a + b
+}
+`)
+}
+
+func BenchmarkAwaitWritebackProjection(b *testing.B) {
+	benchmarkWritebackProjection(b, writebackClientModels+writebackSignalQueries)
+}
+
+func BenchmarkScopedWritebackProjection(b *testing.B) {
+	benchmarkWritebackProjection(b, writebackClientModels+writebackScopeQueries)
+}
+
+func BenchmarkSimpleScopeWithWritebacks(b *testing.B) {
+	benchmarkWritebackProjection(b, writebackClientModels+`
+model Gate @noTime { id: Int @id scope chosen = where(id: 1) }
+api chosenGates(): Int @scope(chosen) { return Gate.count() }
+`)
+}
+
 func TestGeneratedQueryWritebackClientFields(t *testing.T) {
-	runGeneratedFixture(t, writebackClientModels+writebackSharedQueries+writebackCheckedQueries, writebackClientAssertions, StableIDs{ModelFields: map[string]map[string]int{
+	runGeneratedFixture(t, writebackClientModels+writebackSharedQueries+writebackCheckedQueries+writebackScopeQueries+writebackSignalQueries+writebackStageObservers, writebackClientAssertions, StableIDs{ModelFields: map[string]map[string]int{
+		"Gate":      {"id": 1},
 		"Publisher": {"id": 1, "name": 2},
 		"Author":    {"id": 1, "publisherId": 2, "publisher": 3},
 		"Article":   {"id": 1, "authorId": 2, "author": 3},
@@ -196,6 +496,27 @@ func TestGeneratedQueryWritebackClientFields(t *testing.T) {
 		"Draft":     {"id": 1, "title": 2, "approved": 3, "revision": 4, "authorId": 5, "author": 6},
 		"DraftBox":  {"id": 1, "draft": 2},
 	}})
+	t.Run("withoutFunctions", testScopeReadPlanWithoutFunctions)
+}
+
+func testScopeReadPlanWithoutFunctions(t *testing.T) {
+	output := generateCompilationFixture(t, `
+model Author @noTime { id: Int @id }
+model Article @noTime { id: Int @id authorId: Int author: Author? @by(authorId -> id) }
+model Gate @noTime {
+  id: Int @id
+  scope byFind = where(id: Article.find(id: 1).author?.id ?: 0)
+  scope byLoad = where(id: Article.load(1)?.author?.id ?: 0)
+}
+api countGates(): Int @scope(byFind)
+api scopeLoad(): Int @scope(byLoad) { return Gate.count() }
+`, StableIDs{ModelFields: map[string]map[string]int{
+		"Author": {"id": 1}, "Article": {"id": 1, "authorId": 2, "author": 3}, "Gate": {"id": 1},
+	}})
+	handler := string(output.Files["handler.gen.go"])
+	if calls := strings.Count(handler, "resolveArticleRelations(ctx, app, result,"); calls != 2 {
+		t.Fatalf("expected both scoped reads to hydrate their article, got %d", calls)
+	}
 }
 
 const writebackClientAssertions = `package generated
@@ -207,6 +528,7 @@ import (
  "fmt"
  "net/http/httptest"
  "strings"
+ "sync"
  "testing"
 
  "github.com/light-speak/luxo/pkg/lux"
@@ -216,12 +538,22 @@ import (
 )
 
 ` + queryTraceAssertions + `
+type writebackTrace struct {
+ genericFunctionTrace
+ mu sync.Mutex
+}
+func(s *writebackTrace)StartDatabaseQuery(ctx context.Context, meta lux.DatabaseTraceMeta)context.Context {
+ s.mu.Lock()
+ defer s.mu.Unlock()
+ return s.genericFunctionTrace.StartDatabaseQuery(ctx,meta)
+}
 func TestCallerSelection(t *testing.T) {
  ctx := t.Context()
  db,err := pg.NewDB(ctx,fixturePostgresConnection(t))
  if err != nil { t.Fatal(err) }
  t.Cleanup(db.Close)
  for _,statement := range []string{
+  "CREATE TABLE gates(id bigint PRIMARY KEY); INSERT INTO gates VALUES (4),(7)",
   "CREATE TABLE articles(id bigint PRIMARY KEY, author_id bigint); INSERT INTO articles VALUES (1,4),(2,7)",
   "CREATE TABLE drafts(id bigint PRIMARY KEY, title text, approved boolean, revision bigint, author_id bigint); INSERT INTO drafts VALUES (1,'Article',true,7,4)",
   "CREATE TABLE authors(id bigint PRIMARY KEY, publisher_id bigint); INSERT INTO authors VALUES (4,9),(7,10)",
@@ -240,6 +572,26 @@ func TestCallerSelection(t *testing.T) {
   {"single", "id", ` + "`" + `{"id":1}` + "`" + `, 1},
   {"viaForward", "author{publisher{name}}", ` + "`" + `{"author":{"publisher":{"name":"North"}}}` + "`" + `, 3},
   {"unselected", "", "2", 1},
+  {"handoffStatement", "", "4", 1},
+  {"chainedHandoff", "", "\"North\"", 3},
+  {"nestedHandoff", "", "\"North\"", 3},
+  {"nestedPair", "", "\"North\"", 3},
+  {"separateHandoffs", "", "\"South\"", 4},
+  {"stages", "", "\"North\"", 4},
+  {"outerStages", "", "\"North\"", 4},
+  {"observeOuterId", "", "\"North\"", 4},
+  {"observeOuterAlias", "", "\"North\"", 4},
+  {"repeatedHandoff", "", "4", 2},
+  {"handoff", "", "4", 1},
+  {"handoffArticle", "id", "{\"id\":2}", 1},
+  {"handoffArticle", "author{publisher{name}}", "{\"author\":{\"publisher\":{\"name\":\"South\"}}}", 3},
+  {"chosenGates", "", "1", 2},
+  {"countGates", "", "1", 2},
+  {"scopeFind", "", "1", 3},
+  {"existsGate", "", "true", 3},
+  {"scopeFindDirect", "", "1", 3},
+  {"scopeLoad", "", "1", 3},
+  {"scopeCombined", "", "1", 5},
   {"canPublish", "", "true", 1},
   {"storedChecked", "id", ` + "`" + `{"id":1}` + "`" + `, 1},
   {"directChecked", "", ` + "`" + `"Article"` + "`" + `, 1},
@@ -265,7 +617,7 @@ func TestCallerSelection(t *testing.T) {
   {"changed", "author{publisher{name}}", ` + "`" + `{"author":null}` + "`" + `, 0},
  } {
   t.Run(test.name+"/"+test.fields,func(t *testing.T){
-   sink := &genericFunctionTrace{}
+   sink := &writebackTrace{}
    body,err:=json.Marshal(map[string]string{"$api":test.name,"$select":test.fields})
    if err != nil { t.Fatal(err) }
    req:=httptest.NewRequest("POST","/luvia",bytes.NewReader(body)).WithContext(lux.WithDatabaseTraceSink(ctx,sink))
@@ -281,6 +633,27 @@ func TestCallerSelection(t *testing.T) {
    case "draftPreview","assignedDraft","draftById","draftTitle":
     if strings.Contains(sink.statements[0],"approved") || strings.Contains(sink.statements[0],"revision") {
      t.Fatalf("unrelated caller read private fields: %v",sink.statements)
+    }
+   case "outerStages","observeOuterId","observeOuterAlias","stages","separateHandoffs":
+    articles, authors := 0,0
+    for _,sql:=range sink.statements{
+     if strings.Contains(sql, "FROM \"articles\""){
+      articles++
+      if strings.Contains(sql,"author_id"){authors++}
+     }
+    }
+    if articles!=2 || authors!=1{t.Fatalf("mixed fields across independent calls: %v",sink.statements)}
+   case "handoff":
+    if !strings.Contains(sink.statements[0],"author_id"){t.Fatalf("missing field observed by the receiving task: %v",sink.statements)}
+   case "handoffArticle":
+    if test.fields=="id"&&strings.Contains(sink.statements[0],"author_id"){t.Fatalf("unrelated selection from another caller: %v",sink.statements)}
+   case "chosenGates", "countGates":
+    if !strings.Contains(sink.statements[0], "author_id") || !strings.Contains(sink.statements[1],"COUNT(") {
+     t.Fatalf("scope lost the stored article's author key: %v",sink.statements)
+    }
+   case "scopeFind", "existsGate", "scopeFindDirect", "scopeLoad":
+    if !strings.Contains(sink.statements[0], "author_id") || !strings.Contains(sink.statements[1], "FROM \"authors\"") || !strings.Contains(sink.statements[2], "FROM \"gates\"") {
+     t.Fatalf("scope did not hydrate the article before querying its gate: %v",sink.statements)
     }
    case "appendTitle":
     saved,err:=pg.QueryRow(ctx,db,scanDraft,"SELECT title,approved,revision,author_id FROM drafts WHERE id=1")

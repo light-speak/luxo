@@ -1879,6 +1879,9 @@ func (c *compiler) compileScopeExpr(b *strings.Builder, modelName string, scope 
 	// A scope is analyzed at its declaration. Applying it must not capture
 	// the handler's parameters or local variables with the same names.
 	vars, bindings, totals := c.vars, c.bindings, c.paginationTotals
+	queries, relations, loads := c.querySelections, c.queryRelations, c.loadSelections
+	reads := c.scopeReads(scope)
+	c.querySelections, c.queryRelations, c.loadSelections = reads.queries, reads.relations, reads.loads
 	if len(vars) != 0 {
 		c.vars = make(map[string]valType)
 	}
@@ -1888,6 +1891,7 @@ func (c *compiler) compileScopeExpr(b *strings.Builder, modelName string, scope 
 	c.bindings = c.scopeBindings(scope.Expr)
 	defer func() {
 		c.vars, c.bindings, c.paginationTotals = vars, bindings, totals
+		c.querySelections, c.queryRelations, c.loadSelections = queries, relations, loads
 	}()
 	var storage chainStorage
 	links := storage[:0]
@@ -1915,6 +1919,7 @@ type queryScopeFrame struct {
 type queryScopeExpansion struct {
 	active []queryScopeFrame
 	local  [2]queryScopeFrame
+	reads  map[*ast.ScopeDecl]scopeReadPlan
 	err    error
 }
 
