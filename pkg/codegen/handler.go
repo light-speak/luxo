@@ -132,7 +132,9 @@ func (g *GeneratorContext) generateHandlers(result *semantic.Result, packageName
 	g = g.withRequestDeclarations(declarations)
 	g.querySQLSelectors = nil
 	g.scopeFunctions = collectScopeAwareFunctions(compiledFunctions)
-	g.queryWritebacks = analyzeQueryWritebacks(result, modelMap, functionDeclarations)
+	g.awaitHandler = pendingAwaitHandlerPlan
+	types := generationTypes{generator: g, models: modelMap, enums: callableEnums}
+	g.queryWritebacks = types.analyzeQueryWritebacks(result, functionDeclarations)
 	if owner := g.emissionOwner; owner != nil {
 		owner.queryWritebacks = g.queryWritebacks
 	}
@@ -158,7 +160,6 @@ func (g *GeneratorContext) generateHandlers(result *semantic.Result, packageName
 		}
 	}
 
-	g.awaitHandler = pendingAwaitHandlerPlan
 	g.generateCompiledFunctions(&b, result, compiledFunctions, functionDeclarations, selectionFunctions, modelMap, callableEnums)
 	nativeFunctions := collectNativeFunctionNames(result)
 	compiledNames := g.generateCompiledHandlers(&b, result, modelMap, callableEnums, functionDeclarations, selectionFunctions, nativeFunctions)

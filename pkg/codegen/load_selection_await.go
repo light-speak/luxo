@@ -51,7 +51,11 @@ func (a *loadDemandAnalysis) awaitSequence(body *ast.Block, results []loadAwaitR
 	var returned []loadOrigin
 	for i := 0; i < len(body.Stmts); {
 		if !awaitProjectionTask(body.Stmts[i], collect) {
-			returned = append(returned, a.statement(body.Stmts[i], public)...)
+			statement := body.Stmts[i]
+			returned = append(returned, a.statement(statement, public)...)
+			if projectionEndsBlock(statement) {
+				break
+			}
 			i++
 			continue
 		}
@@ -118,18 +122,19 @@ func (a *loadDemandAnalysis) awaitBatch(body *ast.Block, results []loadAwaitResu
 	return append(results, part...), returned
 }
 
-// A sole writer has no inputs from other tasks. Analyze it first so readers
-// see all its possible writes without feeding the writer its own final state.
-// Bindings and assignments still need the normal block traversal.
-func (a *loadDemandAnalysis) awaitOrder(body *ast.Block) (first int, replay bool) {
+// Keep source order when the emitter makes the final writer wait for all
+// earlier reads. Otherwise start with the sole writer so a handoff can reach
+// an earlier task without feeding the writer its own final state.
+func (a *loadDemandAnalysis) awaitOrder(body *ast.Block) (writerIndex int, replay bool) {
 	if body == nil || len(body.Stmts) < 2 || !a.objectStorage || !a.storageWrites {
 		return -1, false
 	}
 	if a.writebacks == nil || a.writebacks.effects == nil {
 		return -1, true
 	}
-	first = -1
+	writerIndex = -1
 	expressions := true
+	writers := 0
 	for i, task := range body.Stmts {
 		expr, ok := task.(*ast.ExprStmt)
 		expressions = expressions && ok && expr.Expr != nil
@@ -141,16 +146,17 @@ func (a *loadDemandAnalysis) awaitOrder(body *ast.Block) (first int, replay bool
 			return -1, true
 		}
 		if writer {
-			if first >= 0 {
-				expressions = false
-			}
-			first = i
+			writers++
+			writerIndex = i
 		}
 	}
-	if expressions {
-		return first, false
+	if writers == 1 && writerIndex == len(body.Stmts)-1 && a.awaitReadersPrecedeWriter(body.Stmts) {
+		return -1, false
 	}
-	return -1, first >= 0 && a.sharedAwaitInputs(body)
+	if expressions && writers < 2 {
+		return writerIndex, false
+	}
+	return -1, writers != 0 && a.sharedAwaitInputs(body)
 }
 
 // Only the analysis order changes. Tuple bindings and the generated task

@@ -154,3 +154,76 @@ func (a *loadDemandAnalysis) awaitTasks(body *ast.Block, results []loadAwaitResu
 	}
 	return results, returned
 }
+
+// A direct call with one model argument maps that model's accesses to
+// the same binding or an unknown pointer. Neither can take the emitter's
+// distinct-pointer branch. A whole reader therefore completes before the
+// final writer starts if both access this region and the writer mutates it.
+func (a *loadDemandAnalysis) awaitReadersPrecedeWriter(statements []ast.Stmt) bool {
+	writer, local := a.awaitModelCall(statements[len(statements)-1])
+	if writer == nil {
+		return false
+	}
+	var effects *awaitFunctionEffects
+	model := local.GetTypeTag()
+	for _, statement := range statements[:len(statements)-1] {
+		reader, binding := a.awaitModelCall(statement)
+		if reader == nil || binding.Name != local.Name {
+			return false
+		}
+		if effects == nil {
+			types := a.awaitTypes
+			c := compiler{generator: types.generator, models: a.models, functions: a.functions, enums: types.enums}
+			effects = c.awaitEffectSummaries()
+		}
+		read := effects.summary(reader)
+		if read.writes || read.advancesPeer || !awaitPublishesPhase(awaitPhaseCut{}, read.synchronizes, read.diagnostic) {
+			return false
+		}
+		if _, accesses := read.regions[model]; !accesses {
+			return false
+		}
+	}
+	return effects.summary(writer).regions[model].write
+}
+
+func (a *loadDemandAnalysis) awaitModelCall(statement ast.Stmt) (*ast.FnDecl, *ast.Ident) {
+	var value ast.Expr
+	switch stmt := statement.(type) {
+	case *ast.ExprStmt:
+		value = stmt.Expr
+	case *ast.ValStmt:
+		value = stmt.Value
+	}
+	call, ok := value.(*ast.CallExpr)
+	if !ok {
+		return nil, nil
+	}
+	fn := awaitLocalFunction(call, a.functions)
+	if fn == nil || len(call.Args) != len(fn.Params) {
+		return nil, nil
+	}
+	var target *ast.Ident
+	position := 0
+	for _, argument := range call.Args {
+		param := awaitParameter(fn.Params, argument.Name, &position)
+		if param == nil || param.Type == nil || param.Spread || param.Type.Name == "Channel" {
+			return nil, nil
+		}
+		ident, identifier := argument.Value.(*ast.Ident)
+		if _, literal := argument.Value.(*ast.Literal); !identifier && !literal {
+			return nil, nil
+		}
+		if a.models[param.Type.Name] == nil {
+			continue
+		}
+		if target != nil || !identifier || param.Type.IsList || ident.GetTypeTag() != param.Type.Name {
+			return nil, nil
+		}
+		target = ident
+	}
+	if target == nil {
+		return nil, nil
+	}
+	return fn, target
+}

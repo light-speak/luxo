@@ -110,6 +110,7 @@ type loadDemandAnalysis struct {
 	external       map[*loadObject]bool
 	repeated       *loadRepetition
 	writebacks     *loadWritebacks
+	awaitTypes     generationTypes
 }
 
 // Key the analysis by the read expression. Reusing a builder does not
@@ -413,11 +414,37 @@ func (a *loadDemandAnalysis) block(body *ast.Block, bindings map[string][]loadOr
 			continue
 		}
 		result = append(result, a.statement(statement, publicReturn)...)
+		if projectionEndsBlock(statement) {
+			break
+		}
 	}
 	a.scopes = a.scopes[:len(a.scopes)-1]
 	result = append(result, a.valueReturns.origins...)
 	a.valueReturns = parent
 	return result
+}
+
+// A synchronous return or throw in an await body exits the caller after
+// joining the tasks ahead of it. Other operations can still fall through.
+func projectionEndsBlock(statement ast.Stmt) bool {
+	if isHandlerTerminating(statement) {
+		return true
+	}
+	var value ast.Expr
+	switch stmt := statement.(type) {
+	case *ast.ExprStmt:
+		value = stmt.Expr
+	case *ast.ValStmt:
+		value = stmt.Value
+	}
+	if await, ok := value.(*ast.AwaitExpr); ok && await.Body != nil {
+		for _, inner := range await.Body.Stmts {
+			if isHandlerTerminating(inner) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (a *loadDemandAnalysis) lookup(name string) ([]loadOrigin, bool) {
