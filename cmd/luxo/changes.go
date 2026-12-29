@@ -43,9 +43,12 @@ func newChangesCommand() *cobra.Command {
 		Use:   "tests",
 		Short: "Explain a test plan using a JSON inventory on stdin / 从标准输入读取测试清单并解释测试范围",
 		Long: "Compare local snapshots and propose a test plan. No test is executed or skipped. " +
+			"Reuse candidates require baseline.results and baseline.suite from one fully passing run, including setup and teardown. " +
 			"For a full comparison, supply target.results and target.suite from a fresh run of every test. " +
 			"Check comparison.passed for the test outcome. A successful command only means a report was produced.\n\n" +
-			"比较本地快照，生成计划供核对。命令不会执行或跳过测试。要核对漏测，请用同一轮新全测的 target.results 和 target.suite。" +
+			"比较本地快照，生成计划供核对。命令不会执行或跳过测试。" +
+			"仅当 baseline.results 和 baseline.suite 来自同一次完整通过的基线测试（含准备和清理）时，才会列出可复用候选。" +
+			"要核对漏测，请用同一轮新全测的 target.results 和 target.suite。" +
 			"命令成功只说明报告已生成，测试结果看 comparison.passed。",
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,

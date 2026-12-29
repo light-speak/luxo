@@ -68,9 +68,42 @@ func passes(t testing.TB, snapshot Snapshot) map[string]Receipt {
 		if err != nil {
 			t.Fatal(err)
 		}
-		results[id] = Receipt{Revision: snapshot.Revision, TestID: id, Key: key, Passed: true, RunID: "test-run-" + id}
+		results[id] = Receipt{Revision: snapshot.Revision, TestID: id, Key: key, Passed: true, RunID: "test-run"}
 	}
 	return results
+}
+
+func Build(base, next Snapshot, receipts map[string]Receipt) Plan {
+	plan, _ := BuildWithChanges(base, next, receipts, &Suite{RunID: "test-run", Status: "passed"})
+	return plan
+}
+
+func TestWholeBaselineAffectsIndependentCases(t *testing.T) {
+	base := sample(t, "base", sampleSource)
+	next := sample(t, "next", sampleSource)
+	for _, tc := range []struct {
+		name  string
+		suite *Suite
+		pass  bool
+		issue string
+	}{
+		{"no setup or teardown result", nil, true, "missing"},
+		{"unfinished cleanup", &Suite{RunID: "test-run", Status: "incomplete"}, true, "incomplete"},
+		{"failed case", &Suite{RunID: "test-run", Status: "failed"}, false, "failed"},
+		{"failed case hidden by suite", &Suite{RunID: "test-run", Status: "passed"}, false, "inconsistent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prior := passes(t, base)
+			item := prior["one"]
+			item.Passed = tc.pass
+			prior["one"] = item
+			plan, _ := BuildWithChanges(base, next, prior, tc.suite)
+			d := decision(t, plan, "public", "run", "baseline-suite-"+tc.issue)
+			if d.InputKey != prior["public"].Key {
+				t.Fatal("baseline failure changed the target key")
+			}
+		})
+	}
 }
 
 func decision(t testing.TB, plan Plan, id, action, cause string) Decision {

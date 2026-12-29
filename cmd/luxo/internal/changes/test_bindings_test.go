@@ -33,7 +33,7 @@ func TestImpactChecksContractContentWithoutOpeningFiles(t *testing.T) {
 	}
 	a := inventory(first)
 	warm := makePlan(t, dir, dir, a, a)
-	a["results"] = testResults(warm, "old-run", "")
+	addPassingBaseline(a, warm, "old-run")
 	same := makePlan(t, dir, dir, a, inventory(first))
 	if same.Plan.Decisions[0].Action != "reuse-candidate" {
 		t.Fatal(same.Plan)

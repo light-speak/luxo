@@ -60,16 +60,11 @@ type impact struct {
 	baseline, target map[string]bool
 }
 
-// Build only marks a reuse candidate after both analyses, the old result and
-// all independent runner inputs agree. Unknown code can hide an incoming
-// edge even when it does not appear in the selected behavior slice.
-func Build(base, next Snapshot, receipts map[string]Receipt) Plan {
-	plan, _ := BuildWithChanges(base, next, receipts)
-	return plan
-}
-
 // BuildWithChanges returns the plan and the exact behavior diff used to derive it.
-func BuildWithChanges(base, next Snapshot, receipts map[string]Receipt) (Plan, []behavior.Change) {
+// Only mark a reuse candidate after both analyses, the complete baseline
+// run and all independent runner inputs agree. Unknown code can hide an
+// incoming edge even when it does not appear in the selected behavior slice.
+func BuildWithChanges(base, next Snapshot, receipts map[string]Receipt, suite *Suite) (Plan, []behavior.Change) {
 	base, next = base.bound(), next.bound()
 	ids := make([]string, 0, len(next.Cases))
 	for id := range next.Cases {
@@ -84,6 +79,16 @@ func BuildWithChanges(base, next Snapshot, receipts map[string]Receipt) (Plan, [
 	plan := Plan{Baseline: base.Revision, Target: next.Revision, Shadow: true,
 		Decisions: make([]Decision, 0, len(ids)), Uncovered: []string{}}
 	plan.baselineRuns = receiptRuns(receipts)
+	suiteIssue := baselineSuiteIssue(base, receipts, plan.baselineRuns, suite)
+	if suiteIssue != "" {
+		suiteIssue = "baseline-suite-" + suiteIssue
+	}
+	if suite != nil && strings.TrimSpace(suite.RunID) != "" {
+		if plan.baselineRuns == nil {
+			plan.baselineRuns = make(map[string]struct{}, 1)
+		}
+		plan.baselineRuns[strings.TrimSpace(suite.RunID)] = struct{}{}
+	}
 	idx, changes := index(base, next)
 	bound := map[string]bool{}
 	for _, id := range ids {
@@ -96,11 +101,8 @@ func BuildWithChanges(base, next Snapshot, receipts map[string]Receipt) (Plan, [
 			bound[entry] = true
 		}
 		receipt := receipts[id]
-		d := idx.decide(base, next.Revision, id, test, receipt)
+		d := idx.decide(base, next.Revision, id, test, receipt, suiteIssue)
 		d.BaselineRun = receipt.RunID
-		if key, err := test.Inputs.Key(id); err == nil {
-			d.InputKey = key
-		}
 		plan.Decisions = append(plan.Decisions, d)
 	}
 	for id := range idx.target {
@@ -160,13 +162,27 @@ func unavailableInputs(base, next Snapshot) []Reason {
 	return reasons
 }
 
-func (i *impact) decide(base Snapshot, targetRevision, id string, test Case, receipt Receipt) Decision {
+func (i *impact) decide(base Snapshot, targetRevision, id string, test Case, receipt Receipt, suiteIssue string) Decision {
 	var reasons []Reason
 	old, exists := base.Cases[id]
-	if !exists {
-		reasons = append(reasons, Reason{Code: "test-added"})
-	} else if why := EvidenceReason(base.Revision, id, old.Inputs, test.Inputs, receipt); why != "" {
-		reasons = append(reasons, Reason{Code: why})
+	var key string
+	if exists && suiteIssue == "" && old.Inputs == test.Inputs {
+		// The full suite check already recomputed this exact bound key.
+		key = receipt.Key
+	} else {
+		if !exists {
+			reasons = append(reasons, Reason{Code: "test-added"})
+		} else {
+			if why := EvidenceReason(base.Revision, id, old.Inputs, test.Inputs, receipt); why != "" {
+				reasons = append(reasons, Reason{Code: why})
+			}
+			if suiteIssue != "" {
+				reasons = append(reasons, Reason{Code: suiteIssue})
+			}
+		}
+		if current, err := test.Inputs.Key(id); err == nil {
+			key = current
+		}
 	}
 	if strings.TrimSpace(targetRevision) == "" {
 		reasons = append(reasons, Reason{Code: "target-revision-missing"})
@@ -178,9 +194,9 @@ func (i *impact) decide(base Snapshot, targetRevision, id string, test Case, rec
 		reasons = append(reasons, i.tests[id]...)
 	}
 	if len(reasons) == 0 {
-		return Decision{ID: id, Action: "reuse-candidate", Reasons: []Reason{{Code: "inputs-match"}}}
+		return Decision{ID: id, InputKey: key, Action: "reuse-candidate", Reasons: []Reason{{Code: "inputs-match"}}}
 	}
-	return Decision{ID: id, Action: "run", Reasons: sortReasons(reasons)}
+	return Decision{ID: id, InputKey: key, Action: "run", Reasons: sortReasons(reasons)}
 }
 
 func sortReasons(reasons []Reason) []Reason {

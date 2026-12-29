@@ -84,7 +84,7 @@ plan() {
   shift 2
   jq -n --slurpfile baseline "$work/baseline.json" --slurpfile target "$target_inventory" "$@" \
     '{format: 1, baseline: $baseline[0], target: $target[0]}
-     | if $ARGS.named.prior then .baseline.results = $ARGS.named.prior[0].results else . end
+     | if $ARGS.named.prior then .baseline += $ARGS.named.prior[0] else . end
      | if $ARGS.named.actual then .target += $ARGS.named.actual[0] else . end' |
     "$cli" changes tests --base-dir "$work/baseline" --target-dir "$target_directory"
 }
@@ -152,6 +152,9 @@ run_suite "$work/target" "$work/target.plan.json" target
 plan "$work/target.json" "$work/target" --slurpfile prior "$work/baseline.results.json" \
   --slurpfile actual "$work/target.results.json" > "$work/comparison.json"
 cat "$work/comparison.json"
+if [[ "$mode" == pass ]]; then
+  jq -e '.comparison.wouldReuse == 2' "$work/comparison.json" >/dev/null
+fi
 if [[ "$mode" == test-change ]]; then
   jq -e '.plan.decisions | length == 2 and all(.[];
     .action == "run" and any(.reasons[]; .code == "test-changed"))' "$work/comparison.json" >/dev/null

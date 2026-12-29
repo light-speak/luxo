@@ -173,7 +173,8 @@ func receiptRuns(receipts map[string]Receipt) map[string]struct{} {
 	if len(receipts) == 0 {
 		return nil
 	}
-	runs := make(map[string]struct{}, len(receipts))
+	// A complete suite normally has a single run ID, regardless of test count.
+	runs := make(map[string]struct{})
 	for _, receipt := range receipts {
 		if id := strings.TrimSpace(receipt.RunID); id != "" {
 			runs[id] = struct{}{}
