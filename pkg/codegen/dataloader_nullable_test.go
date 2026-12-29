@@ -6,22 +6,26 @@ import (
 )
 
 func TestExplicitByCustomKeyGeneratedCompilation(t *testing.T) {
+	batch := newGeneratedCompilationBatch(t)
 	for _, sample := range []struct{ name, source string }{
 		{"nullable_string", `model Target @noTime { key: String @id } model Source @noTime { id: Int @id ownerId: String? target: Target? @by(ownerId -> key) }`},
 		{"uuid_list", `model Target @noTime { id: Int @id sourceId: UUID? } model Source @noTime { key: UUID @id targets: [Target] @by(key -> sourceId) }`},
 		{"inherited_string", `model Base @noTime { key: String @id } model Source : Base { targets: [Target] @by(key -> sourceKey) } model Target @noTime { id: Int @id sourceKey: String }`},
 	} {
 		t.Run(sample.name, func(t *testing.T) {
-			runGeneratedFixture(t, sample.source, "package generated\n", StableIDs{ModelFields: map[string]map[string]int{
+			ids := StableIDs{ModelFields: map[string]map[string]int{
 				"Base":   {"key": 1},
 				"Source": {"id": 1, "ownerId": 2, "target": 3, "key": 4, "targets": 5, "createdAt": 6, "updatedAt": 7},
 				"Target": {"id": 1, "key": 2, "sourceId": 3, "sourceKey": 4},
-			}})
+			}}
+			batch.add(t, generateCompilationFixture(t, sample.source, ids), "package generated\n")
 		})
 	}
+	batch.run(t)
 }
 
 func TestGeneratedNullableRemoteRelationKeys(t *testing.T) {
+	batch := newGeneratedCompilationBatch(t)
 	for _, keyType := range []string{"Int", "String", "UUID"} {
 		for _, explicit := range []bool{false, true} {
 			name := keyType + "/implicit"
@@ -32,21 +36,25 @@ func TestGeneratedNullableRemoteRelationKeys(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				source := "model Source @noTime { id: " + keyType + " @id targets: [Target]" + directive + " target: Target?" + directive + " }\n" +
 					"model Target @noTime { id: Int @id sourceId: " + keyType + "? }"
-				runGeneratedFixture(t, source, "package generated\n", StableIDs{ModelFields: map[string]map[string]int{
+				ids := StableIDs{ModelFields: map[string]map[string]int{
 					"Source": {"id": 1, "targets": 2, "target": 3}, "Target": {"id": 1, "sourceId": 2},
-				}})
+				}}
+				batch.add(t, generateCompilationFixture(t, source, ids), "package generated\n")
 			})
 		}
 	}
+	batch.run(t)
 }
 
 func TestGeneratedNullableLocalListRecursion(t *testing.T) {
+	batch := newGeneratedCompilationBatch(t)
 	for _, sample := range []struct{ luxoType, goType string }{{"Int", "int64"}, {"String", "string"}, {"UUID", "uuid.UUID"}} {
 		t.Run(sample.luxoType, func(t *testing.T) {
 			source, ids := nullableLocalListFixture(sample.luxoType)
-			runGeneratedFixture(t, source, strings.ReplaceAll(nullableLocalListRecursionAssertions, "KEY_TYPE", sample.goType), ids)
+			batch.add(t, generateCompilationFixture(t, source, ids), strings.ReplaceAll(nullableLocalListRecursionAssertions, "KEY_TYPE", sample.goType))
 		})
 	}
+	batch.run(t)
 }
 
 func nullableLocalListFixture(keyType string) (string, StableIDs) {

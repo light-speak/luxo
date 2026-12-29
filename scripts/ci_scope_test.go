@@ -14,6 +14,8 @@ func TestCIScopeRequiresOrdinaryFilesWithKnownConsumers(t *testing.T) {
 		return ":" + mode + object + object + " " + status + "\x00" + path + "\x00"
 	}
 	modified := func(path string) string { return record("100644 100644", "M", path) }
+	const applicationGuide = ".agents/skills/luxo/references/application.md"
+	const quickStart = ".agents/skills/luxo/references/quick-start.md"
 	const dartFixture = "packages/dart/test/fixtures/go_consumer.dart.txt"
 	const viteFixture = "packages/vite-plugin/src/fixtures/go-consumer.ts.txt"
 	dartSource := modified("packages/dart/test/transport_test.dart")
@@ -66,6 +68,18 @@ func TestCIScopeRequiresOrdinaryFilesWithKnownConsumers(t *testing.T) {
 		{"comparison SQL runner", modified("benchmark/compare/postgres/contract/check/run.py"), "comparison-only"},
 		{"comparison generated staging output", modified("benchmark/compare/internal/generated/echo.gen.go"), "full"},
 		{"comparison schema changed to a symlink", record("100644 120000", "T", "benchmark/compare/postgres/gqlgen-pg/schema.graphqls"), "full"},
+		{"application guide", modified(applicationGuide), "docs-only"},
+		{"quick start and guide", modified(quickStart) + modified(applicationGuide), "docs-only"},
+		{"guide and compiler", modified(applicationGuide) + modified("pkg/codegen/query.go"), "go-interop"},
+		{"guide and wire generator", modified(applicationGuide) + modified("pkg/codegen/write.go"), "full"},
+		{"CLI and quick start", modified("cmd/luxo/gen.go") + modified(quickStart), "go-interop"},
+		{"guide and SDK", modified(applicationGuide) + modified("packages/client/src/client.ts"), "full"},
+		{"unknown guide", modified(".agents/skills/luxo/references/other.md"), "full"},
+		{"guide with fixture", modified(applicationGuide) + modified(".agents/skills/luxo/assets/supportdesk/support.luxo"), "full"},
+		{"added guide", record("000000 100644", "A", applicationGuide), "full"},
+		{"removed guide", record("100644 000000", "D", applicationGuide), "full"},
+		{"executable guide", record("100644 100755", "M", applicationGuide), "full"},
+		{"symlink guide", record("100644 120000", "T", applicationGuide), "full"},
 		{"README and reference edits", modified("README.md") + modified("docs/reference.zh.md"), "docs-only"},
 		{"React hook and test", modified("packages/react/src/use-mutation.ts") + modified("packages/react/src/use-mutation.test.ts"), "react-only"},
 		{"new React source", record("000000 100644", "A", "packages/react/src/feature/view.tsx"), "react-only"},
@@ -384,10 +398,19 @@ case "$1" in
   show)
     [ "${MISSING_HELPER:-}" != 1 ] || exit 128
     [ "$2" = "$ACTUAL_BASE_SHA:scripts/classify-ci-scope.sh" ] || exit 2
-    if [ -n "${CLASSIFIER_OUTPUT:-}" ]; then printf '%s\n' 'printf "%s\n" "$CLASSIFIER_OUTPUT"'; exit 0; fi
+    if [ -n "${CLASSIFIER_OUTPUT:-}" ]; then
+      # Drain the diff before exiting so pipefail sees the actual git status.
+      printf '%s\n' '/bin/cat >/dev/null' 'printf "%s\n" "$CLASSIFIER_OUTPUT"'
+      exit 0
+    fi
     /bin/cat trusted-classifier.sh ;;
   diff)
-    printf ':100644 100644 %s %s M\000%s\000' "$ACTUAL_BASE_SHA" "$ACTUAL_HEAD_SHA" "$DIFF_PATH"
+    # Exercise the pipe when the diff exceeds its buffer.
+    count=${DIFF_RECORDS:-1}
+    while [ "$count" -gt 0 ]; do
+      printf ':100644 100644 %s %s M\000%s\000' "$ACTUAL_BASE_SHA" "$ACTUAL_HEAD_SHA" "$DIFF_PATH"
+      count=$((count - 1))
+    done
     [ "${DIFF_FAILED:-}" != 1 ] ;;
   *) exit 2 ;;
 esac`, false)
@@ -410,7 +433,7 @@ func TestCIRaceScopeWorkflowFallsBackWithoutTrustedEvidence(t *testing.T) {
 	step := readQualityWorkflow(t).Jobs["pr-test-scope"].Steps[1]
 	const push = "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=cmd/luxo/gen.go\n"
 	for _, test := range []struct{ name, adjustment, want string }{
-		{"old classifier", "export CLASSIFIER_OUTPUT=go-only\n", "kind=go-only\nts=skip\ndart=skip\nkotlin=skip\n"},
+		{"old classifier", "export CLASSIFIER_OUTPUT=go-only DIFF_RECORDS=4096\n", "kind=go-only\nts=skip\ndart=skip\nkotlin=skip\n"},
 		{"unrecognized plan", "export CLASSIFIER_OUTPUT='go-interop none'\n", "kind=full\n"},
 		{"extra output", "export CLASSIFIER_OUTPUT='go-only none extra'\n", "kind=full\n"},
 		{"incomplete CLI diff", "export DIFF_PATH=cmd/luxo/gen.go DIFF_FAILED=1\n", "kind=full\n"},

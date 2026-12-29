@@ -74,6 +74,11 @@ while IFS= read -r -d '' header; do
     benchmarks=true
     [[ "$changed_path" == scripts/benchrun/* ]] || interop_allowed=false
     continue
+  elif [[ "$status" == M && ( "$changed_path" == .agents/skills/luxo/references/application.md ||
+                              "$changed_path" == .agents/skills/luxo/references/quick-start.md ) ]]; then
+    # These guides have no executable consumers outside the documentation checks.
+    docs=true
+    continue
   elif [[ "$status" == M && "$changed_path" =~ $doc_source ]]; then
     docs=true
     case "$changed_path" in
