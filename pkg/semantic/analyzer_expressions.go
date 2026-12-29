@@ -30,7 +30,7 @@ func (a *Analyzer) checkExpr(expr ast.Expr, scope *Scope) *ResolvedType {
 		if resolved != nil {
 			e.EnumConstant = isEnumDeclarationMember(e, resolved, scope)
 			e.ValueNullable = resolved.Nullable
-			if e.SafeCall && a.callTarget != e && resolved.Kind != TypeQueryBuilder {
+			if e.SafeCall && a.callTarget() != e && resolved.Kind != TypeQueryBuilder {
 				resolved = resolved.AsNullable()
 			}
 		} else if a.inScopeWhere {
@@ -88,7 +88,7 @@ func (a *Analyzer) recordCheckedExpression(expr ast.Expr, resolved *ResolvedType
 				a.checkIntegerConstant(expr)
 			}
 		}
-		if resolved.Kind == TypeGeneric && resolved.Name == "Result" && expr != a.callTarget && expr != a.resultOperand {
+		if resolved.Kind == TypeGeneric && resolved.Name == "Result" && expr != a.callTarget() && expr != a.resultOperand {
 			a.addError(expr.GetPos(), "Result<T> must be consumed directly with '?' / Result<T> 必须直接使用 '?' 解包")
 		}
 	} else if a.inScopeWhere || expr.IsQueryBuilderType() {
@@ -563,7 +563,7 @@ func (a *Analyzer) checkLiteralExpr(e *ast.Literal) *ResolvedType {
 
 func (a *Analyzer) checkIdentExpr(e *ast.Ident, scope *Scope, use identifierUse) *ResolvedType {
 	e.NarrowedTag = false
-	sym := scope.Lookup(e.Name)
+	sym, narrowed := scope.lookupBinding(e.Name)
 	if use == valueUse {
 		sym = a.valueBinding(sym)
 	}
@@ -585,7 +585,7 @@ func (a *Analyzer) checkIdentExpr(e *ast.Ident, scope *Scope, use identifierUse)
 				return sym.Type
 			}
 		case SymFn:
-			if a.callTarget != e {
+			if a.callTarget() != e {
 				a.addError(e.Pos, "'%s' must be called directly; callable values are not supported / '%s' 必须直接调用，不能作为函数值使用", e.Name, e.Name)
 				return nil
 			}
@@ -597,9 +597,9 @@ func (a *Analyzer) checkIdentExpr(e *ast.Ident, scope *Scope, use identifierUse)
 	}
 	// Preserve lexical shadowing and null narrowing without treating a function's
 	// return type as the type of an uncalled function value.
-	if resolved := scope.LookupNarrowed(e.Name); resolved != nil {
-		e.NarrowedTag = sym != nil && sym.Type != nil && sym.Type.Nullable && !resolved.Nullable
-		return a.checkQueryBuilderCapture(e, scope, resolved)
+	if narrowed != nil {
+		e.NarrowedTag = sym != nil && sym.Type != nil && sym.Type.Nullable && !narrowed.Nullable
+		return a.checkQueryBuilderCapture(e, scope, narrowed)
 	}
 	if sym != nil {
 		if sym.queryBounds == offsetWindow {
@@ -620,7 +620,7 @@ func (a *Analyzer) checkIdentExpr(e *ast.Ident, scope *Scope, use identifierUse)
 	}
 	// Built-ins are call targets or namespace receivers, never implicit values.
 	if use := classifyBuiltin(e.Name); use != unknownBuiltin {
-		if a.callTarget != e {
+		if a.callTarget() != e {
 			a.addError(e.Pos, "built-in '%s' cannot be used as a value; call a function or select a member / 内建 '%s' 不能作为值使用；请调用函数或访问成员", e.Name, e.Name)
 		} else if use != builtinFunction {
 			a.addError(e.Pos, "'%[1]s' is not a built-in function / '%[1]s' 不能作为内建函数调用", e.Name)
@@ -691,7 +691,7 @@ func (a *Analyzer) checkMemberExpr(e *ast.MemberExpr, scope *Scope) *ResolvedTyp
 	}
 
 	if e.SafeCall {
-		constructsBuilder := objType.Kind == TypeModel && a.callTarget == e && isQueryBuilderMethod(e.Field) && modelDeclaration(e.Object, scope) != nil
+		constructsBuilder := objType.Kind == TypeModel && a.callTarget() == e && isQueryBuilderMethod(e.Field) && modelDeclaration(e.Object, scope) != nil
 		if objType.Kind == TypeQueryBuilder || constructsBuilder {
 			// Keep the query signature so SQL arguments are still checked in the right scope.
 			a.rejectSafeQueryBuilderAccess(e)
@@ -711,7 +711,7 @@ func (a *Analyzer) checkMemberExpr(e *ast.MemberExpr, scope *Scope) *ResolvedTyp
 				a.addError(e.Pos, "member '%[1]s' requires an Int value / 成员 '%[1]s' 需要 Int 值", e.Field)
 				return nil
 			}
-			if a.callTarget == e {
+			if a.callTarget() == e {
 				a.reportNonCallableMember(e)
 				return nil
 			}
@@ -747,7 +747,7 @@ func (a *Analyzer) checkBuiltinNamespaceMember(expression *ast.MemberExpr, scope
 		a.addError(name.Pos, "'%[1]s' is not a built-in namespace / '%[1]s' 不能作为内建命名空间使用", name.Name)
 		return nil, true
 	}
-	if name.Name == "crypto" && a.callTarget != expression {
+	if name.Name == "crypto" && a.callTarget() != expression {
 		a.addError(expression.Pos, "crypto.%[1]s must be called / crypto.%[1]s 必须通过函数调用使用", expression.Field)
 	}
 	if name.Name == "time" {
@@ -802,7 +802,7 @@ func (a *Analyzer) warnStringContains(e *ast.MemberExpr, objType *ResolvedType) 
 // resolveMemberMethod checks lexically proven sealed fields and built-in members.
 // Returns (result, true) if resolved, (nil, false) if it should fall through to field access.
 func (a *Analyzer) resolveMemberMethod(e *ast.MemberExpr, objType, binding *ResolvedType, scope *Scope) (*ResolvedType, bool) {
-	if e.Field == "let" && a.callTarget == e {
+	if e.Field == "let" && a.callTarget() == e {
 		return nil, true
 	}
 	if hasSealedPayloadView(binding) && binding.Fields[e.Field] != nil {
@@ -813,7 +813,7 @@ func (a *Analyzer) resolveMemberMethod(e *ast.MemberExpr, objType, binding *Reso
 		if !objType.IsList && objType.LookupField(e.Field) != nil {
 			return a.resolveFieldAccess(e, objType), true
 		}
-		if a.callTarget == e {
+		if a.callTarget() == e {
 			a.addError(e.Pos, "debug chain is a property; remove parentheses / 日志链是属性，请移除调用括号")
 		}
 		if e.SafeCall {
@@ -834,7 +834,7 @@ func (a *Analyzer) resolveMemberMethod(e *ast.MemberExpr, objType, binding *Reso
 	}
 	// Grouped projections are resolved before ordinary calls. Preserve a real
 	// field named select, and recover the builder type after an obsolete call.
-	if e.Field == "select" && a.callTarget == e &&
+	if e.Field == "select" && a.callTarget() == e &&
 		(objType.Kind == TypeQueryBuilder || objType.Kind == TypeModel && modelDeclaration(e.Object, scope) != nil) {
 		a.errors = append(a.errors, Error{metadata: removedSelectError, Pos: e.Pos,
 			Message: "query fields are inferred automatically; remove the obsolete select call or use .where() when a query builder is needed / 查询字段已自动推导，请移除旧 select 调用，需要查询构建器时可用 .where()"})
@@ -850,7 +850,7 @@ func (a *Analyzer) resolveMemberMethod(e *ast.MemberExpr, objType, binding *Reso
 func (a *Analyzer) resolveModelQueryMember(member *ast.MemberExpr, receiver *ResolvedType, scope *Scope) *ResolvedType {
 	// createMany calls are checked before member resolution. save also checks
 	// its receiver when read without parentheses.
-	if member.Field != "createMany" && (a.callTarget == member || member.Field == "save") {
+	if member.Field != "createMany" && (a.callTarget() == member || member.Field == "save") {
 		return a.resolveQueryMethod(member.Field, receiver, member, scope)
 	}
 	if receiver.Kind == TypeModel && receiver.LookupField(member.Field) != nil && modelDeclaration(member.Object, scope) == nil {
@@ -865,7 +865,7 @@ func (a *Analyzer) resolveEnumMember(e *ast.MemberExpr, typ *ResolvedType) *Reso
 		a.addFieldError(e.Pos, typ, e.Field)
 		return nil
 	}
-	if a.callTarget == e {
+	if a.callTarget() == e {
 		a.reportNonCallableMember(e)
 		return nil
 	}
@@ -903,14 +903,14 @@ func (a *Analyzer) resolveFieldAccess(e *ast.MemberExpr, objType *ResolvedType) 
 	}
 
 	// String length properties also have an existing explicit-call spelling.
-	if a.callTarget == e && !field.IsMethod &&
+	if a.callTarget() == e && !field.IsMethod &&
 		!(objType.Kind == TypeString && (e.Field == "length" || e.Field == "size" || e.Field == "isEmpty")) {
 		a.reportNonCallableMember(e)
 		return nil
 	}
 
 	// method fields require () to call
-	if field.IsMethod && a.callTarget != e {
+	if field.IsMethod && a.callTarget() != e {
 		a.addError(e.Pos, "'%s' is a method, use %s() / '%s' 是方法，请使用 %s()", e.Field, e.Field, e.Field, e.Field)
 		return field.Type
 	}
@@ -945,6 +945,14 @@ func (a *Analyzer) checkExtendFieldVisibility(e *ast.MemberExpr, objType *Resolv
 	}
 }
 
+// callTarget returns the exact callee, excluding its nested receivers.
+func (a *Analyzer) callTarget() ast.Expr {
+	if a.activeCall == nil {
+		return nil
+	}
+	return a.activeCall.Func
+}
+
 func (a *Analyzer) checkCallExpr(e *ast.CallExpr, scope *Scope) *ResolvedType {
 	e.ConstructorType = nil
 	if member, ok := e.Func.(*ast.MemberExpr); ok {
@@ -975,10 +983,10 @@ func (a *Analyzer) checkCallExpr(e *ast.CallExpr, scope *Scope) *ResolvedType {
 	if result, handled := a.checkCreateManyCall(e, scope); handled {
 		return result
 	}
-	prev := a.callTarget
-	a.callTarget = e.Func
+	prev := a.activeCall
+	a.activeCall = e
 	callType := a.checkExpr(e.Func, scope)
-	a.callTarget = prev
+	a.activeCall = prev
 	if callType != nil && callType.Kind == TypeQueryBuilder {
 		a.trackQueryBuilderUse(e, scope)
 	}

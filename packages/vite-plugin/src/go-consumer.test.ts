@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest'
+import { afterAll, expect, it } from 'vitest'
 import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, readdirSync, copyFileSync } from 'node:fs'
@@ -14,6 +14,40 @@ import { analyzeVerifiedCalls } from './analyzer'
 
 const runFile = promisify(execFile)
 type GoConsumerScenario = 'complete' | 'enum-upgrade' | 'renewal' | 'decimals' | 'json-fields' | 'input-types'
+type GoFixtureRevision = 'current' | 'future'
+
+const goFixtureScratch = join(resolve(import.meta.dirname, '../../..'), '.tmp')
+const goFixtureBuilds = { current: 0, future: 0 }
+const goFixtureBinaries = new Map<GoFixtureRevision, Promise<string>>()
+let goFixtureDirectory: string | undefined
+
+afterAll(async () => {
+  await Promise.allSettled(goFixtureBinaries.values())
+  try {
+    expect(goFixtureBuilds.current, 'current Go fixture builds').toBeLessThanOrEqual(1)
+    expect(goFixtureBuilds.future, 'future Go fixture builds').toBeLessThanOrEqual(1)
+  } finally {
+    goFixtureBuilds.current = 0
+    goFixtureBuilds.future = 0
+    goFixtureBinaries.clear()
+    if (goFixtureDirectory) {
+      if (!goFixtureDirectory.startsWith(`${goFixtureScratch}${sep}ts-go-fixtures-`)) throw new Error('Unsafe fixture cleanup')
+      rmSync(goFixtureDirectory, { recursive: true, force: true })
+      goFixtureDirectory = undefined
+    }
+  }
+}, 120000)
+
+async function compileConsumer(root: string, output: string): Promise<void> {
+  try {
+    await runFile(join(root, 'packages/vite-plugin/node_modules/.bin/tsc'), ['-p', output], { timeout: 60000 })
+  } catch (error) {
+    if (!(error instanceof Error)) throw error
+    const stdout = 'stdout' in error ? error.stdout : ''
+    const stderr = 'stderr' in error ? error.stderr : ''
+    throw new Error([error.message, stdout, stderr].filter(Boolean).join('\n'), { cause: error })
+  }
+}
 
 it.each(['canonical', 'model'] as const)('generated closed sealed %s client compiles and executes with verified automatic case selection', async scenario => {
   const root = resolve(import.meta.dirname, '../../..')
@@ -60,10 +94,7 @@ globalThis.fetch=async (_url, init) => { const index=sent++%${scenario === 'mode
     }
     await owner.close(); owner = undefined
     writeFileSync(file, transformed ?? source)
-    await runFile(join(root, 'packages/vite-plugin/node_modules/.bin/tsc'), ['-p', output], { timeout: 60000 }).catch((error: unknown) => {
-      const output = error as { stdout?: unknown; stderr?: unknown }
-      throw new Error(`${String(error)}\n${String(output.stdout)}\n${String(output.stderr)}`)
-    })
+    await compileConsumer(root, output)
     const preload = join(output, 'go-http.mjs')
     if (driver) writeFileSync(preload, `import {writeFileSync,appendFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
@@ -127,10 +158,7 @@ globalThis.fetch=async (_url,init)=>{
   :request.$api==='readCursor'?{items:[{value:{value:43}}],nextCursor:'next',hasMore:true}:request.value;
  return new Response(JSON.stringify({data}));
 };`)
-    await runFile(join(root, 'packages/vite-plugin/node_modules/.bin/tsc'), ['-p', output], { timeout: 60000 }).catch((error: unknown) => {
-      const output = error as { stdout?: unknown; stderr?: unknown }
-      throw new Error(`${String(error)}\n${String(output.stdout)}\n${String(output.stderr)}`)
-    })
+    await compileConsumer(root, output)
     const result = await runFile(process.execPath, ['--import', preload, join(output, 'out/consumer.js')], { timeout: 30000, env: generatedCoverageEnvironment() })
     expect(result.stdout).toContain('closed generics json passed')
     if (driver) expect(result.stdout).toContain('closed generics binary passed')
@@ -148,7 +176,7 @@ it.each(['commonjs', 'module'])('generated %s rejects invalid dynamic Binary inp
   mkdirSync(scratch, { recursive: true })
   const directory = mkdtempSync(join(scratch, 'ts-input-types-'))
   try {
-    const binary = await buildGoFixture(root, directory)
+    const binary = await goFixtureBinary(root)
     for (const gateway of [false, true]) {
       await withGoDeployment(binary, gateway, async endpoint => {
         const schema = await readGoSchema(endpoint)
@@ -171,7 +199,7 @@ it.each(['commonjs', 'module'])('generated %s requests preserve structured JSON 
   mkdirSync(scratch, { recursive: true })
   const directory = mkdtempSync(join(scratch, 'ts-json-field-'))
   try {
-    const binary = await buildGoFixture(root, directory)
+    const binary = await goFixtureBinary(root)
     for (const gateway of [false, true]) {
       await withGoDeployment(binary, gateway, async endpoint => {
         const schema = await readGoSchema(endpoint)
@@ -218,8 +246,8 @@ it.each(['commonjs', 'module'])('old %s SDK preserves new server enum members in
   mkdirSync(scratch, { recursive: true })
   const directory = mkdtempSync(join(scratch, 'ts-enum-upgrade-'))
   try {
-    const oldBinary = await buildGoFixture(root, join(directory, 'old'))
-    const nextBinary = await buildGoFixture(root, join(directory, 'next'), true)
+    const oldBinary = await goFixtureBinary(root)
+    const nextBinary = await goFixtureBinary(root, 'future')
     for (const gateway of [false, true]) {
       const output = join(directory, gateway ? 'gateway-consumer' : 'direct-consumer')
       let oldSchema: LuxoSchema | undefined
@@ -251,9 +279,22 @@ it.each(['commonjs', 'module'])('old %s SDK preserves new server enum members in
   }
 }, 180000)
 
-async function buildGoFixture(root: string, directory: string, futureEnum = false): Promise<string> {
+function goFixtureBinary(root: string, revision: GoFixtureRevision = 'current'): Promise<string> {
+  const cached = goFixtureBinaries.get(revision)
+  if (cached) return cached
+  if (!goFixtureDirectory) {
+    mkdirSync(goFixtureScratch, { recursive: true })
+    goFixtureDirectory = mkdtempSync(join(goFixtureScratch, 'ts-go-fixtures-'))
+  }
+  const binary = buildGoFixture(root, join(goFixtureDirectory, revision), revision)
+  goFixtureBinaries.set(revision, binary)
+  return binary
+}
+
+async function buildGoFixture(root: string, directory: string, revision: GoFixtureRevision): Promise<string> {
+  goFixtureBuilds[revision]++
   mkdirSync(directory, { recursive: true })
-  await runFile('go', ['run', './tests/sdk-interop', '-out', directory, ...(futureEnum ? ['-future-enum'] : [])], { cwd: root, timeout: 120000 })
+  await runFile('go', ['run', './tests/sdk-interop', '-out', directory, ...(revision === 'future' ? ['-future-enum'] : [])], { cwd: root, timeout: 120000 })
   const binary = join(directory, 'server')
   await runFile('go', ['build', '-o', binary, directory], { cwd: root, timeout: 120000 })
   return binary
@@ -273,7 +314,7 @@ async function verifyGoConsumer(moduleType: string, gateway: boolean, staticRequ
   mkdirSync(scratch, { recursive: true })
   const directory = mkdtempSync(join(scratch, 'ts-go-interop-'))
   try {
-    const binary = await buildGoFixture(root, directory)
+    const binary = await goFixtureBinary(root)
     await withGoDeployment(binary, gateway, async endpoint => {
       const output = join(directory, 'consumer')
       const schema = await readGoSchema(endpoint)
@@ -290,7 +331,7 @@ async function verifyGoConsumer(moduleType: string, gateway: boolean, staticRequ
 async function runGoConsumer(root: string, output: string, endpoint: string, moduleType: string, scenario: GoConsumerScenario = 'complete'): Promise<void> {
   if (scenario === 'renewal' || scenario === 'decimals' || scenario === 'json-fields' || scenario === 'input-types') {
     prepareConsumer(root, output, endpoint, moduleType, endpoint, scenario)
-    await runFile(join(root, 'packages/vite-plugin/node_modules/.bin/tsc'), ['-p', output], { timeout: 60000 })
+    await compileConsumer(root, output)
     const result = await runFile(process.execPath, [join(output, 'out/consumer.js')], { timeout: 30000 })
     if (scenario === 'renewal') {
       for (const mode of ['json', 'binary']) expect(result.stdout).toContain(`generated ws renewal ${mode} passed`)
@@ -303,7 +344,7 @@ async function runGoConsumer(root: string, output: string, endpoint: string, mod
   }
   await withDisconnectProxy(endpoint, async (proxy, disconnect) => {
     prepareConsumer(root, output, endpoint, moduleType, proxy, scenario)
-    await runFile(join(root, 'packages/vite-plugin/node_modules/.bin/tsc'), ['-p', output], { timeout: 60000 })
+    await compileConsumer(root, output)
     const pending = runFile(process.execPath, [join(output, 'out/consumer.js')], { timeout: 30000 })
     const lines = createInterface({ input: pending.child.stdout! })
     let disconnected = 0

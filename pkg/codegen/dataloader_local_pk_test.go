@@ -1,6 +1,7 @@
 package codegen
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -347,3 +348,72 @@ func testLocalPrimaryHTTP(t *testing.T,app *App,fields []*selection.Field){
  }}
 }
 `
+
+func TestPositionalLoadCollectionDoesNotIndexModelFields(t *testing.T) {
+	call := &ast.CallExpr{
+		Func: &ast.MemberExpr{Object: &ast.Ident{Name: "Product"}, Field: "load"},
+		Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "key"}}},
+	}
+	file := ast.File{
+		Name: "origin/product/model.luxo",
+		Functions: []*ast.FnDecl{{Body: &ast.Block{
+			Stmts: []ast.Stmt{&ast.ReturnStmt{Value: call}},
+		}}},
+	}
+	withFields := file
+	withFields.Models = []*ast.ModelDecl{{Name: "Product", Fields: []*ast.FieldDecl{
+		{Name: "id", Type: &ast.TypeRef{Name: "Int"}},
+	}}}
+	allocations := func(input *semantic.Result) float64 {
+		return testing.AllocsPerRun(100, func() {
+			calls := collectLoadCalls(input)
+			if len(calls) != 1 || calls[0].modelName != "Product" || calls[0].sourceModule != "product" || len(calls[0].argNames) != 0 {
+				t.Fatalf("positional load metadata = %+v", calls)
+			}
+		})
+	}
+	withoutModel := allocations(&semantic.Result{Files: []*ast.File{&file}})
+	withModel := allocations(&semantic.Result{Files: []*ast.File{&withFields}})
+	if withModel != withoutModel {
+		t.Fatalf("positional load depends on model field allocations: got %.0f, baseline %.0f", withModel, withoutModel)
+	}
+}
+
+func TestNamedLoadCollectionResolvesModelAndExtendFields(t *testing.T) {
+	call := func(args ...*ast.NamedArg) ast.Stmt {
+		return &ast.ExprStmt{Expr: &ast.CallExpr{
+			Func: &ast.MemberExpr{Object: &ast.Ident{Name: "Product"}, Field: "load"},
+			Args: args,
+		}}
+	}
+	input := &semantic.Result{Files: []*ast.File{
+		{
+			Name: "origin/shop/lookups.luxo",
+			Functions: []*ast.FnDecl{{Body: &ast.Block{Stmts: []ast.Stmt{
+				call(&ast.NamedArg{Value: &ast.Ident{Name: "id"}}),
+				call(
+					&ast.NamedArg{Name: "sku", Value: &ast.Ident{Name: "sku"}},
+					&ast.NamedArg{Name: "region", Value: &ast.Ident{Name: "region"}},
+				),
+			}}}},
+		},
+		{
+			Name:   "origin/inventory/model.luxo",
+			Models: []*ast.ModelDecl{{Name: "Product", Fields: []*ast.FieldDecl{testField("sku", "String")}}},
+		},
+		{
+			Name:    "origin/shop/extend.luxo",
+			Extends: []*ast.ExtendDecl{{Name: "Product", Fields: []*ast.FieldDecl{testField("region", "UUID")}}},
+		},
+	}}
+	calls := collectLoadCalls(input)
+	if len(calls) != 2 || calls[0].modelName != "Product" || len(calls[0].argNames) != 0 {
+		t.Fatalf("positional and named load metadata = %+v", calls)
+	}
+	named := calls[1]
+	if named.sourceModule != "shop" || !slices.Equal(named.argNames, []string{"sku", "region"}) ||
+		!slices.Equal(named.argTypes, []string{"string", "uuid.UUID"}) ||
+		!slices.Equal(named.argTypeNames, []string{"String", "UUID"}) {
+		t.Fatalf("named load metadata = %+v", named)
+	}
+}

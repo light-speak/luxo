@@ -54,3 +54,44 @@ func BenchmarkBehaviorWritePaths(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkBehaviorInstanceColumns(b *testing.B) {
+	for _, n := range []int{1, 16, 128} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			var src strings.Builder
+			src.WriteString("model Entry @noTime { id: Int @id\n")
+			for i := range n {
+				fmt.Fprintf(&src, "c%d: Int\n", i)
+			}
+			src.WriteString("}\napi revise(row: Entry): Int {\n")
+			for i := range n {
+				fmt.Fprintf(&src, "row.c%d = %d\n", i, i)
+			}
+			src.WriteString("row.save()\nreturn 1\n}\n")
+			result, catalog := checkedFixture(b, "catalog", src.String())
+			b.ReportAllocs()
+			for b.Loop() {
+				Build(result, catalog)
+			}
+		})
+	}
+}
+
+func BenchmarkBehaviorRelationDiff(b *testing.B) {
+	before, after := hiddenJoinGraphs(b)
+	for _, sample := range []struct {
+		name string
+		next *Graph
+		want int
+	}{{"same", before, 0}, {"changed", after, 2}} {
+		b.Run(sample.name, func(b *testing.B) {
+			if got := before.Diff(sample.next); len(got) != sample.want {
+				b.Fatalf("unexpected relation changes: %+v", got)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				before.Diff(sample.next)
+			}
+		})
+	}
+}

@@ -40,7 +40,7 @@ func validatePublicTypes(lf *lockfile.LockFile, doc *schema.Schema) error {
 }
 
 func validatePublicType(lf *lockfile.LockFile, name string, object *lockfile.ModelLock, typ *schema.TypeDecl) error {
-	if typ == nil || typ.Module != object.Service {
+	if typ == nil || typ.Fields == nil || typ.Module != object.Service {
 		return publicTypeMismatch("type", name)
 	}
 	if len(typ.Fields) != len(object.Fields) {
@@ -69,12 +69,11 @@ func matchesPublicTypeField(lf *lockfile.LockFile, locked lockfile.Field, field 
 	options := locked.Options()
 	return matchesPublicField(lf, locked, field, options.Access) &&
 		field.Relation == (field.Type == schema.FieldModel) && field.HasDefault == options.Missing.Optional() &&
-		!field.Computed && !field.PrimaryKey && field.Module == "" && field.RelationKind == "" &&
-		field.LocalKey == "" && field.RemoteKey == "" && field.TargetModule == "" && field.ForeignKey == ""
+		!field.Computed && !field.PrimaryKey && field.Module == "" && noJoinMetadata(field)
 }
 
 func validatePublicSealed(lf *lockfile.LockFile, name string, object *lockfile.ModelLock, decl *schema.Sealed) error {
-	if decl == nil || decl.Module != object.Service || len(decl.Variants) != len(object.Fields) {
+	if decl == nil || decl.Variants == nil || decl.Module != object.Service || len(decl.Variants) != len(object.Fields) {
 		return publicTypeMismatch("sealed", name)
 	}
 	for i := range decl.Variants {
@@ -93,7 +92,7 @@ func validatePublicSealed(lf *lockfile.LockFile, name string, object *lockfile.M
 }
 
 func validatePublicVariant(lf *lockfile.LockFile, path string, payload *lockfile.ModelLock, fields []schema.Param) error {
-	if len(fields) != len(payload.Fields) {
+	if fields == nil || len(fields) != len(payload.Fields) {
 		return publicTypeMismatch("sealed", path)
 	}
 	for _, field := range fields {

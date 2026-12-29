@@ -5,6 +5,7 @@ package lockfile
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -30,6 +31,9 @@ type Field = wire.Field
 type FieldOptions = wire.FieldOptions
 type Missing = wire.Missing
 type Contract = wire.Catalog
+
+// ErrInvalidContract marks a well-formed lock that violates the ID or wire rules.
+var ErrInvalidContract = errors.New("invalid luxo.lock")
 
 func New() *LockFile {
 	return &LockFile{Version: currentVersion, NextAPIID: 1, Catalog: wire.Catalog{
@@ -65,14 +69,24 @@ func readExisting(path string) (*LockFile, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	lf, err := readLock(data)
+	lf, err := Decode(data)
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := lf.Validate(); err != nil {
-		return nil, nil, err
-	}
 	return lf, data, nil
+}
+
+// Decode parses and validates an existing snapshot without accessing the filesystem.
+// It uses the same format checks as LoadExisting and never initializes a missing lock.
+func Decode(data []byte) (*LockFile, error) {
+	lf, err := readLock(data)
+	if err != nil {
+		return nil, err
+	}
+	if err := lf.Validate(); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidContract, err)
+	}
+	return lf, nil
 }
 
 func versionError(version int) error {
@@ -93,11 +107,8 @@ func (lf *LockFile) checkPrevious(input io.Reader) error {
 	if err != nil {
 		return err
 	}
-	base, err := readLock(data)
+	base, err := Decode(data)
 	if err != nil {
-		return err
-	}
-	if err := base.Validate(); err != nil {
 		return err
 	}
 	return lf.checkLineage(base)

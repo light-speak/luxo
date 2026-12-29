@@ -166,7 +166,7 @@ object LuxoCodegen {
         val base = when (type) {
             "Int", "Duration" -> "Long"
             "Float" -> "Double"
-            "String", "DateTime", "UUID", "Decimal", "Enum" -> "String"
+            "String", "DateTime", "UUID", "Decimal" -> "String"
             "Boolean" -> "Boolean"
             "Bytes" -> "ByteArray"
             "JSON" -> "JsonElement"
@@ -286,7 +286,7 @@ object LuxoCodegen {
 
     internal fun isScalar(type: String): Boolean = when (type) {
         "Int", "Float", "String", "Boolean", "DateTime", "Duration",
-        "UUID", "Bytes", "Decimal", "JSON", "Enum" -> true
+        "UUID", "Bytes", "Decimal", "JSON" -> true
         else -> false
     }
 
@@ -317,7 +317,7 @@ object LuxoCodegen {
         }
         if (f.isList && n) return "if (dec.readBool()) ${binaryRead(f.copy(nullable = false))} else null"
         // Scalar arrays: [count][items...] — decode element-by-element.
-        if (f.isList && isScalar(f.type)) {
+        if (f.isList && (isScalar(f.type) || f.type == "Enum")) {
             return scalarArrayRead(f.type, enumName = f.typeName.takeIf { f.type == "Enum" })
         }
         return when (f.type) {

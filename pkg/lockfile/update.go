@@ -115,15 +115,21 @@ func assignFields(old, current map[string]Field, next *int64, fieldNames *[]stri
 	var options wire.FieldOptionsBuffer
 	assigned := make(map[string]Field, len(current))
 	fresh := slices.Grow((*fieldNames)[:0], max(0, len(current)-len(old)))
-	for name, f := range current {
-		if previous, exists := old[name]; exists {
-			f.ID = previous.ID
-			if f.FieldOptions != nil {
-				f.FieldOptions = options.Copy(*f.FieldOptions, len(current)-len(assigned))
-			}
-			assigned[name] = f
-		} else {
+	if len(old) == 0 {
+		for name := range current {
 			fresh = append(fresh, name)
+		}
+	} else {
+		for name, f := range current {
+			if previous, exists := old[name]; exists {
+				f.ID = previous.ID
+				if f.FieldOptions != nil {
+					f.FieldOptions = options.Copy(*f.FieldOptions, len(current)-len(assigned))
+				}
+				assigned[name] = f
+			} else {
+				fresh = append(fresh, name)
+			}
 		}
 	}
 	slices.Sort(fresh)

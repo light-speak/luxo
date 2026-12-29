@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/token"
 )
@@ -12,16 +13,17 @@ import (
 // different from a transaction followed by that emit.
 type walker struct {
 	*builder
-	node         *Node
-	module       string
-	within       int
-	locals       []localBinding
-	queries      map[ast.Expr]*queryPlan
-	api          *ast.ApiDecl
-	bodyAuth     *ast.Directive
-	pagedQueries []ast.Expr
-	scopeModel   string
-	row          string
+	node       *Node
+	module     string
+	within     int
+	locals     []localBinding
+	queries    map[ast.Expr]*queryPlan
+	api        *ast.ApiDecl
+	bodyAuth   *ast.Directive
+	pagination *inferred.PaginationPlan
+	scopeModel *ast.ModelDecl
+	row        string
+	instances  []instanceBinding
 }
 
 func (w *walker) step(kind, target, value string, p token.Position) int {
@@ -105,7 +107,7 @@ func (w *walker) block(body *ast.Block) {
 	for _, s := range body.Stmts {
 		w.statement(s)
 	}
-	w.locals = w.locals[:mark]
+	w.leaveScope(mark)
 }
 
 func (w *walker) children(index int, body *ast.Block) {
@@ -149,7 +151,11 @@ func (w *walker) statement(stmt ast.Stmt) {
 		t.expr(s.Value)
 		w.finish(i, &t)
 		if s.Name != "" {
+			alias := w.saveReceiver(s.Value)
 			w.locals = append(w.locals, localBinding{name: s.Name, plan: w.queryFor(s.Value)})
+			if alias != nil {
+				w.bindInstance(len(w.locals)-1, alias)
+			}
 		}
 		w.bind(s.Names...)
 	case *ast.IfStmt:
@@ -195,6 +201,7 @@ func (w *walker) assign(s *ast.AssignStmt) {
 	text.WriteString(" " + s.Op + " ")
 	text.expr(s.Value)
 	w.finish(i, &text)
+	w.trackInstanceAssignment(s)
 	if name, ok := s.Target.(*ast.Ident); ok && s.Target.IsQueryBuilderType() {
 		if index := w.local(name.Name); index >= 0 {
 			// A reassignment can occur on only one branch. Retain the
@@ -217,7 +224,7 @@ func (w *walker) loop(s *ast.ForStmt) {
 		w.bind(s.VarName)
 	}
 	w.children(i, s.Body)
-	w.locals = w.locals[:mark]
+	w.leaveScope(mark)
 }
 
 func (w *walker) when(s *ast.WhenExpr) {

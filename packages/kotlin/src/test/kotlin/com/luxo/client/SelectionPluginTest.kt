@@ -6,7 +6,9 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertContains
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 
 class SelectionPluginTest {
     private fun sealedTypes(): String = LuxoCodegen.genTypes(
@@ -124,11 +126,11 @@ class SelectionPluginTest {
             @LuxoSelection fun getUser(select: String? = null) = User(1, "Ada")
             fun consume(value: Any) { println(value) }
         """.trimIndent()
-        for (usage in listOf("val rows = listOf(user); consume(rows)",
+        verifyRejected(listOf("val rows = listOf(user); consume(rows)",
             "val row = mapOf(\"user\" to user); consume(row)",
-            "consume(Pair(user, 1))", "consume({ user })")) {
-            verify(declarations + "\nfun main() { val user = getUser(); println(user.id); $usage }", null)
-        }
+            "consume(Pair(user, 1))", "consume({ user })").map { usage ->
+            declarations + "\nfun main() { val user = getUser(); println(user.id); $usage }"
+        })
     }
 
     @Test
@@ -309,13 +311,11 @@ class SelectionPluginTest {
 
     @Test
     fun `null probes without child projection and opaque equality still require explicit selection`() {
-        for (usage in listOf(
+        verifyRejected(listOf(
             "println(user.address.value() == null)",
             "println(user.address.value()?.city?.value()); println(user.address.value() == Address(Selected.value(\"Other\")))",
             "println(user.address.value()?.city?.value()); println(user.address.value()?.equals(null))",
-        )) {
-            verify(nullableDeclarations + "\nfun main() { val user = getUser(true); $usage }", null)
-        }
+        ).map { usage -> nullableDeclarations + "\nfun main() { val user = getUser(true); $usage }" })
     }
 
     @Test
@@ -351,7 +351,7 @@ class SelectionPluginTest {
 
     @Test
     fun `nullable wrappers casts and branch results cannot hide opaque model reads`() {
-        for (usage in listOf(
+        verifyRejected(listOf(
             "val user=getUser(); println(user.address.value()?.city?.value()); consumeSelected(user.address.value()?.child)",
             "val user=getUser(); println(user.address.value()?.city?.value()); val selected=user.address.value()?.child; consumeSelected(selected)",
             "val user=getUser(); consumeSelected(user.address.value()?.child)",
@@ -360,9 +360,7 @@ class SelectionPluginTest {
             "val user=getUser(); println(user.address.value()?.city?.value()); consumeAny(user.address.value() as Any?)",
             "val one=getUser(); val two=getUser(); println(one.address.value()?.city?.value()); println(two.address.value()?.city?.value()); consumeAddress(if (args.isNotEmpty()) one.address.value() else two.address.value())",
             "val user=getUser(); println(user.address.value()?.city?.value()); consumeAddress(user.address.value() ?: error(\"missing\"))",
-        )) {
-            verify(guardedModelProgram(usage), null)
-        }
+        ).map(::guardedModelProgram))
     }
 
     @Test
@@ -542,14 +540,12 @@ class SelectionPluginTest {
 
     @Test
     fun `mutable aliases assignments interpolation and spreads cannot hide model escape`() {
-        for (usage in listOf(
+        verifyRejected(listOf(
             "var alias = row; println(alias.name.value())",
             "var destination: CoverageRow? = null; destination = row; println(destination?.name?.value())",
             "println(\"row=${'$'}row\")",
             "consume(row)",
-        )) {
-            verify(coverageModelDeclarations + "\nfun main() { val row = getRow(); println(row.id.value()); $usage }", null)
-        }
+        ).map { usage -> coverageModelDeclarations + "\nfun main() { val row = getRow(); println(row.id.value()); $usage }" })
         verify(coverageModelDeclarations + """
             @LuxoSelection fun rows(select: String? = null): Array<CoverageRow> {
                 println(select)
@@ -573,11 +569,11 @@ class SelectionPluginTest {
         """.trimIndent()
         verify(subscription + "\nfun main() { val callback: (CoverageRow) -> Unit = { println(it.id.value()) }; subscribe(onData = callback) }", null)
         verify(subscription + "\nfun main() { val callback: (CoverageRow) -> Unit = { println(it.id.value()) }; subscribe(select = \"id\", onData = callback) }", listOf("id", "42"))
-        for (parameters in listOf("()", "(CoverageRow, CoverageRow)")) {
+        verifyRejected(listOf("()", "(CoverageRow, CoverageRow)").map { parameters ->
             val invoke = if (parameters == "()") "onData()" else "onData(coverageRow(), coverageRow())"
             val callback = if (parameters == "()") "{ println(42) }" else "{ left, right -> println(left.id.value() + right.id.value()) }"
-            verify(coverageModelDeclarations + "\n@LuxoSelection fun subscribe(select: String? = null, onData: $parameters -> Unit) { $invoke }\nfun main() { subscribe(onData = $callback) }", null)
-        }
+            coverageModelDeclarations + "\n@LuxoSelection fun subscribe(select: String? = null, onData: $parameters -> Unit) { $invoke }\nfun main() { subscribe(onData = $callback) }"
+        })
     }
 
     @Test
@@ -632,14 +628,14 @@ class SelectionPluginTest {
 
     @Test
     fun `unknown generic and star projected field shapes require explicit selection`() {
-        for (declaration in listOf(
+        verifyRejected(listOf(
             "class Box<T>(@get:LuxoSelectionField(\"value\") val value: T)",
             "class Box(@get:LuxoSelectionField(\"value\") val value: Any)",
             "class Box(@get:LuxoSelectionField(\"value\") val value: List<*>)",
-        )) {
+        ).map { declaration ->
             val value = if (declaration.contains("List<*>")) "listOf(coverageRow())" else "coverageRow()"
-            verify(coverageModelDeclarations + "\n$declaration\n@LuxoSelection fun box(select: String? = null) = Box($value)\nfun main() { val result = box(); println(result.value) }", null)
-        }
+            coverageModelDeclarations + "\n$declaration\n@LuxoSelection fun box(select: String? = null) = Box($value)\nfun main() { val result = box(); println(result.value) }"
+        })
     }
 
     @Test
@@ -774,8 +770,7 @@ class SelectionPluginTest {
     }
 
     private fun changedArityDependencies(directory: File): List<File> {
-        val classpath = System.getProperty("luxo.testRuntimeClasspath")
-            .split(File.pathSeparator).filter { File(it).exists() }.joinToString(File.pathSeparator)
+        val classpath = compilerClasspath()
         val carrier = File(directory, "ChangedArityCarrier.kt")
         carrier.writeText("interface ChangedArityCarrier<T>")
         val original = compile(directory, classpath, listOf(carrier), "carrier-original", plugin = false)
@@ -810,14 +805,75 @@ class SelectionPluginTest {
 
     """.trimIndent() + "\n"
 
+    @Test
+    fun `batch rejection requires diagnostics for distinct source files`() {
+        val sources = setOf("Case0.kt", "Case1.kt")
+        val first = "Case0.kt:6:5: error: cannot infer Luxo selection safely; supply select explicitly"
+        val second = "Case1.kt:7:5: error: cannot infer Luxo selection safely; supply select explicitly"
+        assertRejectedFiles(1 to "$first\n$second", sources)
+        assertFailsWith<AssertionError> { assertRejectedFiles(1 to "$first\n$first", sources) }
+    }
+
+    @Test
+    fun `batch rejection does not hide other compilation errors`() {
+        val sources = setOf("Case0.kt")
+        val rejection = "Case0.kt:6:5: error: cannot infer Luxo selection safely; supply select explicitly"
+        val unresolved = "Case0.kt:8:5: error: unresolved reference 'missing'."
+        assertFailsWith<AssertionError> { assertRejectedFiles(1 to "$rejection\n$unresolved", sources) }
+        assertFailsWith<AssertionError> { assertRejectedFiles(2 to rejection, sources) }
+    }
+
+    @Test
+    fun `batch rejection fails when an isolated source accepts selection`() {
+        val rejected = guardedModelProgram("val user=getUser(); consumeSelected(user.address.value()?.child)")
+        val accepted = guardedModelProgram("val user=getUser(select = \"address{city}\"); println(user.address.value()?.city?.value())")
+        val error = assertFailsWith<AssertionError> { verifyRejected(listOf(rejected, accepted)) }
+        assertContains(error.message.orEmpty(), "Selection rejection files differ")
+        assertContains(error.message.orEmpty(), "Case1.kt")
+    }
+
+    private fun verifyRejected(probes: List<String>) {
+        require(probes.isNotEmpty())
+        val directory = Files.createTempDirectory(File(".tmp").apply { mkdirs() }.toPath(), "selection-plugin-").toFile()
+        try {
+            // Each probe declares its own model and entry point.
+            val sources = probes.mapIndexed { index, probe ->
+                File(directory, "Case$index.kt").apply { writeText("package selection.case_$index\n$probe") }
+            }
+            val compiled = compile(directory, compilerClasspath(), sources, "classes", plugin = true)
+            assertRejectedFiles(compiled, sources.mapTo(mutableSetOf()) { it.name })
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    private val selectionRejection = Regex(
+        """(?:.*[/\\])?(Case\d+\.kt):\d+:\d+: error: cannot infer Luxo selection safely; supply select explicitly""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun assertRejectedFiles(compiled: Pair<Int, String>, sources: Set<String>) {
+        val (status, output) = compiled
+        assertEquals(1, status, output)
+        val rejected = output.lineSequence()
+            .filter { it.startsWith("error:") || it.startsWith("e: ") || ": error:" in it }
+            .map { diagnostic ->
+                assertNotNull(selectionRejection.matchEntire(diagnostic), "Unexpected compiler diagnostic\n$output")
+                    .groupValues[1]
+            }.toSet()
+        assertEquals(sources, rejected, "Selection rejection files differ\n$output")
+    }
+
+    private fun compilerClasspath(): String = System.getProperty("luxo.testRuntimeClasspath")
+        .split(File.pathSeparator).filter { File(it).exists() }.joinToString(File.pathSeparator)
+
     private fun verify(sourceText: String, expected: List<String>?, extras: Map<String, String> = emptyMap(),
         dependencies: List<File> = emptyList()) {
         val directory = Files.createTempDirectory(File(".tmp").apply { mkdirs() }.toPath(), "selection-plugin-").toFile()
         try {
             val source = File(directory, "Probe.kt").apply { writeText(sourceText) }
             val extraFiles = extras.map { (name, content) -> File(directory, name).apply { writeText(content) } }
-            var classpath = System.getProperty("luxo.testRuntimeClasspath")
-                .split(File.pathSeparator).filter { File(it).exists() }.joinToString(File.pathSeparator)
+            var classpath = compilerClasspath()
             if (dependencies.isNotEmpty()) {
                 classpath = dependencies.joinToString(File.pathSeparator) { it.path } + File.pathSeparator + classpath
             }

@@ -884,3 +884,41 @@ api deleteFromRow(row: Entry): Int { return row.delete() }`)
 		t.Fatalf("incomplete model invented an instance key: %+v", report.Entries)
 	}
 }
+
+func TestCompoundHavingPreservesSQLAndRuntimeReads(t *testing.T) {
+	g := fixture(t, "analytics", `model Sales @noTime {
+ id: Int @id
+ region: Int
+ revenue: Int
+ review: Int?
+}
+model Rule @noTime { id: Int @id minimum: Int }
+type Rollup { region: Int total: Int }
+fn threshold(rule: Rule): Int { return rule.minimum }
+api summarize(rule: Rule): [Rollup] {
+ return Sales.groupBy { it.region }.select {
+  Rollup { region: it.key, total: it.sum { it.revenue } }
+ }.having { it.max { it.review } != null || it.sum { it.revenue } > threshold(rule) }
+  .having { it.key > 0 }
+}`)
+	const entry = "api:analytics/summarize"
+	forward := query(t, g, entry)
+	if forward.Incomplete {
+		t.Fatalf("known grouping gained unknown effects: %+v", forward)
+	}
+	for _, sample := range []struct{ field, use string }{
+		{"Sales.region", "column"}, {"Sales.region", "filter"}, {"Sales.revenue", "column"},
+		{"Sales.revenue", "filter"}, {"Sales.review", "filter"}, {"Rule.minimum", "read"},
+	} {
+		reverse := query(t, g, sample.field)
+		if len(reverse.Entries) != 1 || slices.Contains(reverse.Entries[0].Uses, "write") {
+			t.Fatalf("wrong field use for %s: %+v", sample.field, reverse.Entries)
+		}
+		requireUse(t, reverse, entry, sample.use)
+		if !slices.ContainsFunc(forward.Nodes, func(node *Node) bool {
+			return node.ID == "field:analytics/"+sample.field
+		}) {
+			t.Fatalf("missing forward dependency %s", sample.field)
+		}
+	}
+}

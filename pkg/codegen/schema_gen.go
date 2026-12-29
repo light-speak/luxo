@@ -39,16 +39,32 @@ func generateSchemaFile(result *semantic.Result, packageName string, enums map[s
 }
 
 func (g *GeneratorContext) generateSchemaFile(result *semantic.Result, packageName string, enums map[string]bool) []byte {
-	source, _ := g.withWireDeclarations(result).emitSchemaFile(result, packageName, enums, nil)
+	g = g.withWireDeclarations(result)
+	plan := g.planSchemaRegistration(result, enums, g.schemaModels(result.Files))
+	source := g.emitSchemaFile(result, packageName, enums, plan, nil)
 	if source == "" {
 		return nil
 	}
 	return joinGeneratedSource(source)
 }
 
-func (g *GeneratorContext) emitSchemaFile(result *semantic.Result, packageName string, enums map[string]bool, out *GenerateResult) (string, []schemaAPIInfo) {
+// One compilation validates and emits the same routes, including inferred
+// parameters, overridden CRUD handlers and cross-module resolvers.
+type schemaRegistration struct {
+	apis   []schemaAPIInfo
+	owners map[string]string
+	fields map[string]map[string]bool
+}
+
+func (g *GeneratorContext) planSchemaRegistration(result *semantic.Result, enums map[string]bool, models map[string]*ast.ModelDecl) schemaRegistration {
+	owners, fields := g.schemaModelOwnership(result)
+	apis := g.schemaRoutes(result, enums, owners, fields, models)
+	return schemaRegistration{apis: apis, owners: owners, fields: fields}
+}
+
+func (g *GeneratorContext) emitSchemaFile(result *semantic.Result, packageName string, enums map[string]bool, plan schemaRegistration, out *GenerateResult) string {
 	var models []*ast.ModelDecl
-	modelOwner, modelFields := g.schemaModelOwnership(result)
+	modelOwner, modelFields, apis := plan.owners, plan.fields, plan.apis
 	for _, file := range result.Files {
 		models = append(models, file.Models...)
 	}
@@ -81,14 +97,12 @@ func (g *GeneratorContext) emitSchemaFile(result *semantic.Result, packageName s
 		}
 	}
 
-	apis := g.collectSchemaAPIsWithOwnership(result, enums, modelOwner, modelFields)
-
 	declarationCount := 0
 	for _, file := range result.Files {
 		declarationCount += len(file.Types) + len(file.Enums) + len(file.Sealeds)
 	}
 	if len(models) == 0 && len(stubs) == 0 && len(apis) == 0 && declarationCount == 0 {
-		return "", nil
+		return ""
 	}
 
 	var b strings.Builder
@@ -147,7 +161,7 @@ func (g *GeneratorContext) emitSchemaFile(result *semantic.Result, packageName s
 
 	b.WriteString("\treturn nil\n}\n")
 
-	return b.String(), apis
+	return b.String()
 }
 
 func appendSchemaStub(stubs []*ast.ModelDecl, byName map[string]*ast.ModelDecl, names map[string]bool, ext *ast.ExtendDecl) []*ast.ModelDecl {
@@ -165,10 +179,15 @@ func appendSchemaStub(stubs []*ast.ModelDecl, byName map[string]*ast.ModelDecl, 
 	return stubs
 }
 
-// buildCrudAPIInfo constructs schemaAPIInfo for a single CRUD operation.
 // collectSchemaAPIs collects all API metadata (CRUD + compiled + service + batchLoad + resolve).
 func (g *GeneratorContext) collectSchemaAPIs(result *semantic.Result, enums map[string]bool) []schemaAPIInfo {
-	return g.collectSchemaAPIsWithIndex(result, enums, g.schemaModels(result.Files))
+	var owners map[string]string
+	var fields map[string]map[string]bool
+	// Only federation resolvers consult ownership when collecting routes.
+	if g.wirePlan == nil && hasExtensions(result) {
+		owners, fields = g.schemaModelOwnership(result)
+	}
+	return g.schemaRoutes(result, enums, owners, fields, g.schemaModels(result.Files))
 }
 
 func (g *GeneratorContext) schemaModels(files []*ast.File) map[string]*ast.ModelDecl {
@@ -178,23 +197,11 @@ func (g *GeneratorContext) schemaModels(files []*ast.File) map[string]*ast.Model
 	return inferred.ModelsForAPIs(files)
 }
 
-func (g *GeneratorContext) collectSchemaAPIsWithIndex(result *semantic.Result, enums map[string]bool, models map[string]*ast.ModelDecl) []schemaAPIInfo {
+func (g *GeneratorContext) schemaRoutes(result *semantic.Result, enums map[string]bool, owners map[string]string, fields map[string]map[string]bool, models map[string]*ast.ModelDecl) []schemaAPIInfo {
 	if g.wirePlan != nil {
 		return g.wirePlan.routes(result.Files)
 	}
-	// Only federation resolvers consult ownership when collecting routes.
-	if !hasExtensions(result) {
-		return g.collectSchemaAPIsWithModels(result, enums, nil, nil, models)
-	}
-	owners, fields := g.schemaModelOwnership(result)
 	return g.collectSchemaAPIsWithModels(result, enums, owners, fields, models)
-}
-
-func (g *GeneratorContext) collectSchemaAPIsWithOwnership(result *semantic.Result, enums map[string]bool, modelOwner map[string]string, modelFields map[string]map[string]bool) []schemaAPIInfo {
-	if g.wirePlan != nil {
-		return g.wirePlan.routes(result.Files)
-	}
-	return g.collectSchemaAPIsWithModels(result, enums, modelOwner, modelFields, inferred.ModelsForAPIs(result.Files))
 }
 
 type schemaCRUDGroup struct {
@@ -335,19 +342,15 @@ func appendDeclaredSchemaAPIs(apis []schemaAPIInfo, file *ast.File, module strin
 	return apis
 }
 
+// buildCrudAPIInfo constructs schemaAPIInfo for a single CRUD operation.
 func buildCrudAPIInfo(model *ast.ModelDecl, op, modName string, enums map[string]bool) schemaAPIInfo {
 	modelName := model.Name
 	apiName := ast.CRUDAPIName(modelName, op)
 	ai := schemaAPIInfo{name: apiName, moduleName: modName, description: crudAPIDescription(modelName, op), crud: op}
-	idType := &ast.TypeRef{Name: "Int"}
-	if field := primaryKeyField(model); field != nil {
-		idType = &ast.TypeRef{Name: field.Type.Name}
-	}
-	idParam := []*ast.ParamDecl{{Name: "id", Type: idType, Doc: fmt.Sprintf("Primary key of the %s record.", modelName)}}
 	switch op {
 	case "get":
 		ai.returnType = &ast.TypeRef{Name: modelName}
-		ai.params = idParam
+		ai.params = []*ast.ParamDecl{crudKeyParam(model)}
 	case "list":
 		ai.query = modelQueryCapabilities(model, enums)
 		ai.returnType = &ast.TypeRef{Name: modelName, IsList: true}
@@ -364,43 +367,62 @@ func buildCrudAPIInfo(model *ast.ModelDecl, op, modName string, enums map[string
 	case "update":
 		ai.returnType = &ast.TypeRef{Name: modelName}
 		ai.params, ai.optionalParams = crudParamDecls(model, enums, true)
-		ai.params = append(idParam, ai.params...)
 	case "delete":
 		ai.returnType = &ast.TypeRef{Name: "Int"}
-		ai.params = idParam
+		ai.params = []*ast.ParamDecl{crudKeyParam(model)}
 	case "deleteMany":
 		ai.returnType = &ast.TypeRef{Name: "Int"}
-		ai.params = []*ast.ParamDecl{{Name: "ids", Type: &ast.TypeRef{Name: idType.Name, IsList: true}, Doc: fmt.Sprintf("Primary keys of the %s records to delete.", modelName)}}
+		ai.params = []*ast.ParamDecl{{
+			Name: "ids", Type: &ast.TypeRef{Name: modelIDTypeName(model), IsList: true},
+			Doc: "Primary keys of the " + modelName + " records to delete.",
+		}}
 	}
 	return ai
+}
+
+func crudKeyParam(model *ast.ModelDecl) *ast.ParamDecl {
+	return &ast.ParamDecl{
+		Name: "id", Type: &ast.TypeRef{Name: modelIDTypeName(model)},
+		Doc: "Primary key of the " + model.Name + " record.",
+	}
 }
 
 func crudAPIDescription(modelName, operation string) string {
 	switch operation {
 	case "get":
-		return fmt.Sprintf("Fetch one %s record by primary key.", modelName)
+		return "Fetch one " + modelName + " record by primary key."
 	case "list":
-		return fmt.Sprintf("List %s records with pagination.", modelName)
+		return "List " + modelName + " records with pagination."
 	case "create":
-		return fmt.Sprintf("Create one %s record.", modelName)
+		return "Create one " + modelName + " record."
 	case "update":
-		return fmt.Sprintf("Update one %s record by primary key.", modelName)
+		return "Update one " + modelName + " record by primary key."
 	case "delete":
-		return fmt.Sprintf("Delete one %s record by primary key.", modelName)
+		return "Delete one " + modelName + " record by primary key."
 	default:
-		return fmt.Sprintf("Delete multiple %s records by primary key.", modelName)
+		return "Delete multiple " + modelName + " records by primary key."
 	}
 }
 
 func crudParamDecls(model *ast.ModelDecl, enums map[string]bool, update bool) ([]*ast.ParamDecl, map[string]bool) {
-	optional := make(map[string]bool)
-	params := make([]*ast.ParamDecl, 0, len(model.Fields))
+	var optional map[string]bool
+	capacity := len(model.Fields)
+	if update {
+		capacity++
+	}
+	params := make([]*ast.ParamDecl, 0, capacity)
+	if update {
+		params = append(params, crudKeyParam(model))
+	}
 	for _, field := range model.Fields {
 		if !isCRUDInputField(field, model, enums, update) {
 			continue
 		}
 		p := &ast.ParamDecl{Name: field.Name, Type: field.Type, Doc: field.Doc}
 		if inferred.OptionalCRUDInput(field, update) {
+			if optional == nil {
+				optional = make(map[string]bool)
+			}
 			optional[field.Name] = true
 			// Only prepared defaults are materialized by the service. Other
 			// omitted values stay unset on insert and untouched on update.
@@ -842,7 +864,8 @@ func (g *GeneratorContext) BuildSchema(result *semantic.Result, enums map[string
 	if err := g.prepareInstanceSaves(expandedResult, enums); err != nil {
 		return nil, err
 	}
-	if err := g.validateRegisteredParameters(expandedResult, enums); err != nil {
+	apis := g.collectSchemaAPIs(expandedResult, enums)
+	if err := g.validateAPIIDs(apis); err != nil {
 		return nil, err
 	}
 	if err := g.validateFieldIdentifiers(expandedResult, enums); err != nil {
@@ -852,7 +875,7 @@ func (g *GeneratorContext) BuildSchema(result *semantic.Result, enums map[string
 	if err := g.buildSchemaModels(s, expandedResult, enums); err != nil {
 		return nil, err
 	}
-	if err := g.buildSchemaAPIs(s, expandedResult, enums); err != nil {
+	if err := g.buildSchemaAPIs(s, apis, enums); err != nil {
 		return nil, err
 	}
 	buildSchemaEnums(s, expandedResult)
@@ -1029,8 +1052,8 @@ func (g *GeneratorContext) relationForeignKeyName(model *ast.ModelDecl) string {
 	return inferred.ForeignKeyName(model.Name, keyName)
 }
 
-func (g *GeneratorContext) buildSchemaAPIs(s *schema.Schema, result *semantic.Result, enums map[string]bool) error {
-	for _, info := range g.collectSchemaAPIs(result, enums) {
+func (g *GeneratorContext) buildSchemaAPIs(s *schema.Schema, apis []schemaAPIInfo, enums map[string]bool) error {
+	for _, info := range apis {
 		if info.internal {
 			continue
 		}

@@ -78,7 +78,7 @@ func (a *Analyzer) checkAsyncExpr(expr *ast.AsyncExpr, scope *Scope) *ResolvedTy
 	proofBoundary := a.sealedProofBoundary
 	captureScope, captureInTransaction := a.queryCaptureScope, a.queryCaptureInTransaction
 	writes := a.sealedWriteVersion
-	child := scope.Child()
+	child := a.takeQueryScope(scope)
 	a.expectedReturn = result
 	a.sealedProofBoundary = child
 	a.queryCaptureScope, a.queryCaptureInTransaction = child, false
@@ -87,6 +87,7 @@ func (a *Analyzer) checkAsyncExpr(expr *ast.AsyncExpr, scope *Scope) *ResolvedTy
 	a.sealedProofBoundary = proofBoundary
 	a.sealedWriteVersion = writes
 	a.expectedReturn = previous
+	a.releaseQueryScope(child)
 	return result
 }
 

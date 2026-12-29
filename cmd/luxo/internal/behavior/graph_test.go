@@ -510,3 +510,75 @@ func TestAmbiguousSelectorListsQualifiedFunctions(t *testing.T) {
 		}
 	}
 }
+
+func TestAsyncPublisherKeepsKnownAndOpaqueListenerEffectsSeparate(t *testing.T) {
+	g := fixture(t, "queue", `event Finished(value: Int)
+fn dispatch(value: Int) { emit Finished(value: value) }
+api enqueue(value: Int): Int { async { dispatch(value) } return value }
+`, "audit", `model Audit @noTime { id: Int @id @auto value: Int }
+fn inspect(value: Int): Result<Int> @native
+fn record(value: Int) {
+ Audit.create(value: value)
+ val result = inspect(value)?
+}
+on Finished { e -> record(e.value) }
+api watch: Int @stream(Finished)
+`)
+	const publisher = "api:queue/enqueue"
+	forward := query(t, g, publisher)
+	if !forward.Incomplete || !slices.Equal(forward.UnresolvedEntries, []string{publisher}) {
+		t.Fatalf("async publisher omitted the opaque listener call: %+v", forward)
+	}
+	steps := g.nodes[publisher].Steps
+	if !slices.ContainsFunc(steps, func(step Step) bool {
+		return step.Kind == "call" && step.Target == "fn:queue/dispatch" &&
+			step.Within > 0 && steps[step.Within-1].Kind == "async"
+	}) {
+		t.Fatalf("publisher lost its nested async dispatch: %+v", steps)
+	}
+	reverse := query(t, g, "Audit.value")
+	if len(reverse.Entries) != 1 || !reverse.Incomplete || !slices.Equal(reverse.UnresolvedEntries, []string{publisher}) {
+		t.Fatalf("reverse lookup conflates known writes and opaque callers: %+v", reverse)
+	}
+	requireUse(t, reverse, publisher, "create")
+	if watch := query(t, g, "watch"); watch.Incomplete || len(watch.Nodes) != 2 {
+		t.Fatalf("event subscription inherited listener effects: %+v", watch)
+	}
+}
+
+func hiddenJoinGraphs(t testing.TB) (*Graph, *Graph) {
+	t.Helper()
+	source := strings.Replace(computedSumSource, "purchaseRef: String", "purchaseRef: String\n alternateRef: String", 1) +
+		"\napi lineCount(id: Int): Int { return Purchase.find(id).lines.size() }"
+	target := strings.Replace(source, "ref -> purchaseRef", "ref -> alternateRef", 1)
+	return fixture(t, "orders", source), fixture(t, "orders", target)
+}
+
+func TestHiddenAggregateKeyChangeKeepsDirectReaders(t *testing.T) {
+	before, after := hiddenJoinGraphs(t)
+	for _, changes := range [][]Change{before.Diff(after), after.Diff(before)} {
+		if len(changes) != 2 || changes[0].ID != "field:orders/Purchase.lines" ||
+			!slices.Contains(changes[0].Entries, "api:orders/lineCount") ||
+			changes[1].ID != "field:orders/Purchase.total" ||
+			!slices.Equal(changes[1].Entries, []string{"api:orders/getPurchase"}) {
+			t.Fatalf("expected the direct reader and the computed field's reader: %+v", changes)
+		}
+	}
+}
+
+func TestAncestorBranchesPreserveDistinctUsesThroughCycles(t *testing.T) {
+	for _, order := range [][]string{{"read", "write"}, {"write", "read"}} {
+		g := &Graph{nodes: map[string]*Node{
+			"target":    {ID: "target"},
+			"left":      {ID: "left", Steps: []Step{{Kind: order[0], Target: "target"}, {Kind: "call", Target: "shared"}}},
+			"right":     {ID: "right", Steps: []Step{{Kind: order[1], Target: "target"}}},
+			"shared":    {ID: "shared", Steps: []Step{{Kind: "call", Target: "left"}, {Kind: "call", Target: "right"}}},
+			"entry":     {ID: "entry", Entry: true, Steps: []Step{{Kind: "call", Target: "shared"}}},
+			"unrelated": {ID: "unrelated", Entry: true, Steps: []Step{{Kind: "subscribe", Target: "shared"}}},
+		}}
+		entries := g.entryPoints(g.upstream("target"))
+		if len(entries) != 1 || entries[0].ID != "entry" || !slices.Equal(entries[0].Uses, []string{"read", "write"}) {
+			t.Fatalf("branch order %v changed uses: %+v", order, entries)
+		}
+	}
+}

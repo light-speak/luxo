@@ -428,17 +428,21 @@ func allocateSelectedFields(mask []byte, count int, model *schema.Model, relatio
 	// Each request owns one contiguous node block and its pointer view. Neither
 	// the registered schema nor another decoded tree shares mutable nodes.
 	nodes := make([]selection.Field, count)
-	fields := make([]*selection.Field, 0, count)
-	for i := range model.Fields {
-		field := &model.Fields[i]
+	fields := make([]*selection.Field, count)
+	matched := 0
+	modelFields := model.Fields
+	for i := range modelFields {
+		field := &modelFields[i]
 		if !codec.FieldMaskHas(mask, field.ID) {
 			continue
 		}
-		if len(fields) == count {
+		if matched == count {
 			return nil, fmt.Errorf("field mask for %s matches duplicate schema field IDs", model.Name)
 		}
-		selected := &nodes[len(fields)]
+		selected := &nodes[matched]
 		selected.Name = field.Name
+		fields[matched] = selected
+		matched++
 		if field.Relation || field.Type == schema.FieldSealed {
 			if binaryImplicitChild(model, field, schemas) {
 				selected.Children = []*selection.Field{}
@@ -447,9 +451,8 @@ func allocateSelectedFields(mask []byte, count int, model *schema.Model, relatio
 				relations[field.ID] = selected
 			}
 		}
-		fields = append(fields, selected)
 	}
-	if len(fields) != count {
+	if matched != count {
 		return nil, fmt.Errorf("field mask for %s contains an unknown field ID", model.Name)
 	}
 	return fields, nil

@@ -290,6 +290,7 @@ func TestRelationScopeHelpers(t *testing.T) {
 }
 
 func TestGeneratedQueryRelationOrigins(t *testing.T) {
+	preserveDedicatedPostgresFixture(t)
 	runGeneratedFixture(t, `
 model Node @noTime { id: Int @id parentId: Int? parent: Node? @by(parentId -> id) }
 fn queried(id: Int): Node { return Node.find(id: id) }
@@ -354,17 +355,26 @@ api nativeValue(id: Int): Node { return nativeNode(id)? }
 api scalar(id: Int): Int { return queried(id).id }
 `, queryRelationAssertions, StableIDs{ModelFields: map[string]map[string]int{
 		"Node": {"id": 1, "parentId": 2, "parent": 3},
-	}})
+	}}, queryFixturePostgresIsolationAssertions)
 }
 
+const queryFixturePostgresIsolationAssertions = `package generated
+import("os";"strings";"testing";"github.com/light-speak/luxo/pkg/lux/pg")
+func assertQueryFixturePostgresIsolation(t *testing.T,db *pg.DB){
+ t.Helper()
+ if os.Getenv("LUXO_TEST_DATABASE_URL")==""{return}
+ name,err:=pg.QueryScalar[string](t.Context(),db,"SELECT current_schema()")
+ if err!=nil||!strings.HasPrefix(name,"luxo_fixture_"){t.Fatal("query fixture did not use its isolated schema",name,err)}
+}
+`
+
 const queryRelationAssertions = `package generated
-import("bytes";"context";"encoding/json";"net";"net/http/httptest";"testing";"sync/atomic";"errors";"github.com/light-speak/luxo/internal/testutil";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/codec";"github.com/light-speak/luxo/pkg/lux/dataloader";luxerrors "github.com/light-speak/luxo/pkg/lux/errors";"github.com/light-speak/luxo/pkg/lux/pg";"github.com/light-speak/luxo/pkg/lux/rpc";"github.com/light-speak/luxo/pkg/lux/schema";"github.com/light-speak/luxo/pkg/lux/selection";"github.com/testcontainers/testcontainers-go";"github.com/testcontainers/testcontainers-go/modules/postgres")
+import("bytes";"context";"encoding/json";"net";"net/http/httptest";"testing";"sync/atomic";"errors";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/codec";"github.com/light-speak/luxo/pkg/lux/dataloader";luxerrors "github.com/light-speak/luxo/pkg/lux/errors";"github.com/light-speak/luxo/pkg/lux/pg";"github.com/light-speak/luxo/pkg/lux/rpc";"github.com/light-speak/luxo/pkg/lux/schema";"github.com/light-speak/luxo/pkg/lux/selection")
 type queryRelationNative struct{calls atomic.Int32}
 func(r *queryRelationNative)NativeNode(_ context.Context,id int64)(Node,error){r.calls.Add(1);parent:=int64(1);return Node{Id:id,ParentId:&parent,Parent:&Node{Id:99}},nil}
 func TestQueryRelationOrigins(t *testing.T){
- container,err:=postgres.Run(t.Context(),testutil.PostgresImage(),postgres.WithDatabase("luxo_test"),postgres.WithUsername("test"),postgres.WithPassword("test"),postgres.BasicWaitStrategies());testcontainers.CleanupContainer(t,container);if err!=nil{t.Fatal(err)}
- connection,err:=container.ConnectionString(t.Context(),"sslmode=disable");if err!=nil{t.Fatal(err)}
- db,err:=pg.NewDB(t.Context(),connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
+ db,err:=pg.NewDB(t.Context(),fixturePostgresConnection(t));if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
+ assertQueryFixturePostgresIsolation(t,db)
  if _,err:=pg.Exec(t.Context(),db,"CREATE TABLE nodes(id bigint PRIMARY KEY,parent_id bigint);INSERT INTO nodes VALUES(1,NULL),(2,1),(3,1)");err!=nil{t.Fatal(err)}
  app:=NewFromDB(db);resolver:=&queryRelationNative{};app.Resolver=resolver
  var loads atomic.Int32;var fail atomic.Bool;cfg:=dataloader.DefaultConfig();loaders:=NewDefaultLoaders(app,cfg);original:=loaders.NodeParent
@@ -545,27 +555,54 @@ api builderInput(): [Node] @paginate { val rows = Node.all() val query = Node.wh
 api manualField(): [Node] @paginate { val rows = [Node { id: 8 }, Node { id: 9 }] val snapshot = Snapshot { ids: [] } snapshot.ids = rows.map { it.id } if snapshot.ids.size() > 2 { throw error.Conflict } return rows }
 api independentField(): [Node] @paginate { val rows = Node.all() val snapshot = Snapshot { ids: [] } snapshot.ids = rows.map { it.id } if snapshot.ids.size() != 3 { throw error.Conflict } return Node.where(id > 1).orderBy(id.asc).all() }
 api scalarField(): [Node] @paginate { val counter = Counter { count: 0 } counter.count = 1 return Node.orderBy(id.asc).all() }
-`, paginatedLoopAssertions, StableIDs{ModelFields: map[string]map[string]int{"Node": {"id": 1}, "Snapshot": {"ids": 1}, "Counter": {"count": 1}, "PageSource": {"FromDatabase": 1, "FromMemory": 2}}, EventFields: map[string]map[string]int{"Counted": {"count": 1}}})
+`, paginatedLoopAssertions, StableIDs{ModelFields: map[string]map[string]int{"Node": {"id": 1}, "Snapshot": {"ids": 1}, "Counter": {"count": 1}, "PageSource": {"FromDatabase": 1, "FromMemory": 2}}, EventFields: map[string]map[string]int{"Counted": {"count": 1}}}, queryFixturePostgresIsolationAssertions)
 }
 
-const paginatedLoopAssertions = `package generated
-import("os";"bytes";"context";"encoding/json";"fmt";"net";"net/http/httptest";"strings";"sync";"testing";"github.com/jackc/pgx/v5";"github.com/jackc/pgx/v5/pgxpool";"github.com/light-speak/luxo/internal/testutil";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/codec";"github.com/light-speak/luxo/pkg/lux/event";"github.com/light-speak/luxo/pkg/lux/pg";"github.com/light-speak/luxo/pkg/lux/rpc";"github.com/light-speak/luxo/pkg/lux/schema";"github.com/testcontainers/testcontainers-go";"github.com/testcontainers/testcontainers-go/modules/postgres")
-type pageSQLLog struct{mu sync.Mutex;queries []string}
+const pageTestImports = `package generated
+import("bytes";"context";"encoding/json";"fmt";"net";"net/http/httptest";"strings";"sync";"testing";"github.com/jackc/pgx/v5";"github.com/jackc/pgx/v5/pgxpool";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/codec";"github.com/light-speak/luxo/pkg/lux/pg";"github.com/light-speak/luxo/pkg/lux/rpc";"github.com/light-speak/luxo/pkg/lux/schema")
+`
+
+const pageSQLObserver = `type pageSQLLog struct{mu sync.Mutex;queries []string}
 func(s *pageSQLLog)TraceQueryStart(ctx context.Context,_ *pgx.Conn,data pgx.TraceQueryStartData)context.Context{s.mu.Lock();if strings.HasPrefix(strings.ToUpper(data.SQL),"SELECT"){s.queries=append(s.queries,data.SQL)};s.mu.Unlock();return ctx}
 func(*pageSQLLog)TraceQueryEnd(context.Context,*pgx.Conn,pgx.TraceQueryEndData){}
 func(s *pageSQLLog)take()[]string{s.mu.Lock();defer s.mu.Unlock();result:=s.queries;s.queries=nil;return result}
-type pageCase struct{name string;params map[string]any;ids []int64;queries int}
-func pageFixtureConnection(t *testing.T)string{
- t.Helper()
- if connection:=os.Getenv("LUXO_TEST_DATABASE_URL");connection!=""{return connection}
- container,err:=postgres.Run(t.Context(),testutil.PostgresImage(),postgres.WithDatabase("luxo_test"),postgres.WithUsername("test"),postgres.WithPassword("test"),postgres.BasicWaitStrategies());testcontainers.CleanupContainer(t,container);if err!=nil{t.Fatal(err)}
- connection,err:=container.ConnectionString(t.Context(),"sslmode=disable");if err!=nil{t.Fatal(err)}
- return connection
+`
+
+const pageAssertions = `type pageCase struct{name string;params map[string]any;ids []int64;queries int}
+func callPage(t *testing.T,router *api.Router,client *rpc.Client,sample pageCase,page,mode int)[]byte{
+ t.Helper();params:=map[string]any{"page":int64(page),"pageSize":int64(1)};for name,value:=range sample.params{params[name]=value}
+ mask,err:=codec.AppendSelectionMask(nil,[]byte{1},nil);if err!=nil{t.Fatal(err)}
+ definition:=router.Schema.APIs[sample.name]
+ body,err:=api.EncodeBinaryRequest(definition.ID,mask,objectPageWireParams(t,router,sample.name,params),router.Registry.ParamOrder(sample.name));if err!=nil{t.Fatal(err)}
+ if mode==2{_,off:=codec.ReadVarint(body,0);size,n:=codec.ReadVarint(body,off);off+=n+int(size);body,err=client.CallWithMaskContext(t.Context(),"",definition.ID,mask,body[off:]);if err!=nil{t.Fatal(err)}}else{
+  if mode==0{params["$api"]=sample.name;params["$select"]="id";body,err=json.Marshal(params);if err!=nil{t.Fatal(err)}}
+  request:=httptest.NewRequest("POST","/luvia",bytes.NewReader(body));if mode==1{request.Header.Set("X-Luxo-Mode","binary")}
+  response:=httptest.NewRecorder();router.ServeHTTP(response,request);if response.Code!=200{t.Fatalf("status=%d body=%s",response.Code,response.Body)};body=response.Body.Bytes()
+ }
+ if mode==0{var envelope struct{Data json.RawMessage};if err:=json.Unmarshal(body,&envelope);err!=nil{t.Fatal(err)};return envelope.Data}
+ body,err=schema.BinaryPaginatedListToJSON(nil,body,router.Schema.Models["Node"],router.Schema);if err!=nil{t.Fatal(err)};return body
 }
-func TestPaginatedLoopCount(t *testing.T){
- connection:=pageFixtureConnection(t)
+func assertPage(t *testing.T,data []byte,ids []int64,page int){
+ t.Helper();var output struct{Items []struct{Id int64};Total int64;Page,PageSize int};if err:=json.Unmarshal(data,&output);err!=nil{t.Fatal(err)}
+ want:=0;if page<=len(ids){want=1}
+ if output.Total!=int64(len(ids))||output.Page!=page||output.PageSize!=1||len(output.Items)!=want||want==1&&output.Items[0].Id!=ids[page-1]{t.Fatalf("page/total lost or applied twice: %s",data)}
+}
+
+// The generic test caller accepts pre-encoded structured Binary parameters.
+// Production handlers still use the generated input reader directly.
+func objectPageWireParams(t *testing.T,router *api.Router,name string,params map[string]any)map[string]any{
+ t.Helper();wire:=make(map[string]any,len(params));for key,value:=range params{wire[key]=value}
+ for _,param:=range router.Registry.ParamOrder(name){if param.Type!="Model"{continue};raw,err:=json.Marshal(params[param.Name]);if err!=nil{t.Fatal(err)};body,err:=router.Schema.JSONToBinary(param.TypeName,raw);if err!=nil{t.Fatal(err)};wire[param.Name]=api.BinaryMessage(body)}
+ return wire
+}
+`
+
+const paginatedLoopAssertions = pageTestImports + `import "github.com/light-speak/luxo/pkg/lux/event"
+` + pageSQLObserver + pageAssertions + `func TestPaginatedLoopCount(t *testing.T){
+ connection:=fixturePostgresConnection(t)
  cfg,err:=pgxpool.ParseConfig(connection);if err!=nil{t.Fatal(err)};log:=&pageSQLLog{};cfg.ConnConfig.Tracer=log
  pool,err:=pgxpool.NewWithConfig(t.Context(),cfg);if err!=nil{t.Fatal(err)};db:=pg.NewDBFromPool(pool);t.Cleanup(db.Close)
+ assertQueryFixturePostgresIsolation(t,db)
  if _,err:=pg.Exec(t.Context(),db,"CREATE TABLE nodes(id bigint PRIMARY KEY);INSERT INTO nodes VALUES(1),(2),(3)");err!=nil{t.Fatal(err)}
  app:=NewFromDB(db);bus:=event.NewChanBus(8);app.EventBus=bus;t.Cleanup(func(){if err:=bus.Close();err!=nil{t.Error(err)}})
  router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)};if err:=RegisterHandlers(router,app);err!=nil{t.Fatal(err)};if err:=router.Prepare();err!=nil{t.Fatal(err)}
@@ -595,23 +632,5 @@ func TestPaginatedLoopCount(t *testing.T){
   unpaged:=0;for _,query:=range queries{upper:=strings.ToUpper(query);if !strings.Contains(upper,"COUNT(")&&!strings.Contains(upper," LIMIT $"){unpaged++}}
   wantUnpaged:=0;switch sample.name{case "unrelated","unrelatedInputs","terminalInput","assignedInput","independentField":wantUnpaged=1;case "queryInput","builderInput":wantUnpaged=2};if unpaged!=wantUnpaged{t.Fatalf("wrong SQL pushdown: %v",queries)}
  })}}}
-}
-func callPage(t *testing.T,router *api.Router,client *rpc.Client,sample pageCase,page,mode int)[]byte{
- t.Helper();params:=map[string]any{"page":int64(page),"pageSize":int64(1)};for name,value:=range sample.params{params[name]=value}
- mask,err:=codec.AppendSelectionMask(nil,[]byte{1},nil);if err!=nil{t.Fatal(err)}
- definition:=router.Schema.APIs[sample.name]
- body,err:=api.EncodeBinaryRequest(definition.ID,mask,params,router.Registry.ParamOrder(sample.name));if err!=nil{t.Fatal(err)}
- if mode==2{_,off:=codec.ReadVarint(body,0);size,n:=codec.ReadVarint(body,off);off+=n+int(size);body,err=client.CallWithMaskContext(t.Context(),"",definition.ID,mask,body[off:]);if err!=nil{t.Fatal(err)}}else{
-  if mode==0{params["$api"]=sample.name;params["$select"]="id";body,err=json.Marshal(params);if err!=nil{t.Fatal(err)}}
-  request:=httptest.NewRequest("POST","/luvia",bytes.NewReader(body));if mode==1{request.Header.Set("X-Luxo-Mode","binary")}
-  response:=httptest.NewRecorder();router.ServeHTTP(response,request);if response.Code!=200{t.Fatalf("status=%d body=%s",response.Code,response.Body)};body=response.Body.Bytes()
- }
- if mode==0{var envelope struct{Data json.RawMessage};if err:=json.Unmarshal(body,&envelope);err!=nil{t.Fatal(err)};return envelope.Data}
- body,err=schema.BinaryPaginatedListToJSON(nil,body,router.Schema.Models["Node"],router.Schema);if err!=nil{t.Fatal(err)};return body
-}
-func assertPage(t *testing.T,data []byte,ids []int64,page int){
- t.Helper();var output struct{Items []struct{Id int64};Total int64;Page,PageSize int};if err:=json.Unmarshal(data,&output);err!=nil{t.Fatal(err)}
- want:=0;if page<=len(ids){want=1}
- if output.Total!=int64(len(ids))||output.Page!=page||output.PageSize!=1||len(output.Items)!=want||want==1&&output.Items[0].Id!=ids[page-1]{t.Fatalf("page/total lost or applied twice: %s",data)}
 }
 `

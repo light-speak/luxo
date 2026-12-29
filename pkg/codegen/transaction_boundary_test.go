@@ -94,7 +94,11 @@ func TestExplicitFactoryBindsCurrentLoaderSet(t *testing.T) {
 
 func runGeneratedTransactionFixture(t *testing.T, source, assertions string, additional ...string) {
 	t.Helper()
-	runGeneratedFixture(t, source, assertions, StableIDs{
+	runGeneratedFixture(t, source, assertions, transactionFixtureIDs(), additional...)
+}
+
+func transactionFixtureIDs() StableIDs {
+	return StableIDs{
 		APIs: map[string]int{"getUser": 101, "listUsers": 102, "createUser": 103, "updateUser": 104, "deleteUser": 105, "deleteUsers": 106},
 		APIParams: map[string]map[string]int{
 			"listUsers": {"page": 1, "pageSize": 2},
@@ -106,10 +110,15 @@ func runGeneratedTransactionFixture(t *testing.T, source, assertions string, add
 			"Post": {"id": 1, "userId": 2, "user": 3},
 		},
 		EventFields: map[string]map[string]int{"Changed": {"id": 1}},
-	}, additional...)
+	}
 }
 
 func runGeneratedFixture(t *testing.T, source, assertions string, ids StableIDs, additional ...string) {
+	t.Helper()
+	runGeneratedCompilation(t, generateCompilationFixture(t, source, ids), assertions, additional...)
+}
+
+func generateCompilationFixture(t *testing.T, source string, ids StableIDs) *GenerateResult {
 	t.Helper()
 	tokens, lexErrors := lexer.New(source, "transaction.luxo").Tokenize()
 	if len(lexErrors) != 0 {
@@ -128,16 +137,28 @@ func runGeneratedFixture(t *testing.T, source, assertions string, ids StableIDs,
 	if err != nil {
 		t.Fatal(err)
 	}
-	runGeneratedCompilation(t, generated, assertions, additional...)
+	return generated
 }
 
 func runGeneratedCompilation(t *testing.T, generated *GenerateResult, assertions string, additional ...string) {
 	t.Helper()
-	dir := writeProtocolFixture(t, "package generated\n", assertions)
+	dir := newGeneratedFixtureDir(t)
 	natsAdapter := strings.Contains(assertions+strings.Join(additional, ""), "github.com/light-speak/luxo/pkg/lux/nats/event")
 	if natsAdapter {
 		writeAdapterFixtureModule(t, dir, "pkg/lux/nats", "pkg/lux/pg")
 	}
+	writeGeneratedCompilation(t, dir, generated, assertions, additional)
+	command := generatedCompilationCommand(dir, []string{"."}, natsAdapter)
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("generated transaction regression: %v\n%s", err, output)
+	} else if testing.Verbose() || os.Getenv("LUXO_TRANSACTION_BENCHMARK") == "1" {
+		t.Logf("%s", output)
+	}
+}
+
+func writeGeneratedCompilation(t *testing.T, dir string, generated *GenerateResult, assertions string, additional []string) {
+	t.Helper()
+	writeProtocolFixtureFiles(t, dir, "package generated\n", assertions)
 	for i, source := range additional {
 		if err := os.WriteFile(filepath.Join(dir, "additional_"+strconv.Itoa(i)+"_test.go"), []byte(source), 0o600); err != nil {
 			t.Fatal(err)
@@ -151,6 +172,9 @@ func runGeneratedCompilation(t *testing.T, generated *GenerateResult, assertions
 			t.Fatal(err)
 		}
 	}
+}
+
+func generatedCompilationCommand(dir string, packages []string, natsAdapter bool) *exec.Cmd {
 	args := []string{"test", "-count=1", "-timeout=90s"}
 	if natsAdapter {
 		args = append(args, "-mod=mod")
@@ -170,16 +194,12 @@ func runGeneratedCompilation(t *testing.T, generated *GenerateResult, assertions
 	if pattern := os.Getenv("LUXO_GENERATED_BENCHMARK"); pattern != "" {
 		args = append(args, "-run=^$", "-bench="+pattern, "-benchmem", "-benchtime=200ms", "-cpu=2")
 	}
-	command := exec.Command("go", append(args, ".")...)
+	command := exec.Command("go", append(args, packages...)...)
 	command.Dir = dir
 	if natsAdapter {
 		command.Env = append(os.Environ(), "GOWORK=off")
 	}
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("generated transaction regression: %v\n%s", err, output)
-	} else if testing.Verbose() || os.Getenv("LUXO_TRANSACTION_BENCHMARK") == "1" {
-		t.Logf("%s", output)
-	}
+	return command
 }
 
 const transactionBoundarySource = `

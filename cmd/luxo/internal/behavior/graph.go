@@ -34,11 +34,12 @@ type Step struct {
 }
 
 type Node struct {
-	ID     string `json:"id"`
-	At     Site   `json:"at"`
-	Origin string `json:"origin,omitempty"`
-	Entry  bool   `json:"entry,omitempty"`
-	Steps  []Step `json:"steps,omitempty"`
+	ID              string `json:"id"`
+	At              Site   `json:"at"`
+	Origin          string `json:"origin,omitempty"`
+	Entry           bool   `json:"entry,omitempty"`
+	privateRelation bool
+	Steps           []Step `json:"steps,omitempty"`
 }
 
 type Entry struct {
@@ -216,16 +217,23 @@ func (g *Graph) upstream(id string) map[string][]string {
 }
 
 func (g *Graph) ancestors(ids []string, kind string) map[string][]string {
-	g.indexOnce.Do(g.index)
 	reached := make(map[string][]string, len(ids))
+	g.addAncestors(reached, ids, kind)
+	return reached
+}
+
+func (g *Graph) addAncestors(reached map[string][]string, ids []string, kind string) {
+	g.indexOnce.Do(g.index)
 	pending := make([]edge, 0, len(ids))
 	for _, id := range ids {
 		reached[id] = []string{kind}
 		pending = append(pending, edge{id, kind})
 	}
 	for len(pending) > 0 {
-		current := pending[0]
-		pending = pending[1:]
+		// Reuse the slot for callers. Reports sort entries and uses after traversal.
+		last := len(pending) - 1
+		current := pending[last]
+		pending = pending[:last]
 		for _, parent := range g.callers[current.from] {
 			// Subscriptions and supplied aggregate values depend on the field
 			// or event declaration without executing its associated steps.
@@ -247,7 +255,6 @@ func (g *Graph) ancestors(ids []string, kind string) map[string][]string {
 			}
 		}
 	}
-	return reached
 }
 
 func (g *Graph) entryPoints(reached map[string][]string) []Entry {

@@ -3,6 +3,7 @@ package main
 import (
 	"io"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -116,6 +117,83 @@ func TestPRBatchPackingRetainsPeakAndCommonSamples(t *testing.T) {
 	}
 	if got := packPRBatches(balanced); !reflect.DeepEqual(got, balanced) || got[0].Weight != 8 || got[1].Weight != 8 {
 		t.Fatalf("unexpected PR batches %+v", got)
+	}
+}
+
+func TestPRBatchPackingCoalescesCompleteProfiles(t *testing.T) {
+	const pkg = "pkg/lux/api"
+	groups := []benchGroup{
+		{Package: pkg, Name: "BenchmarkDefault", Base: 2, Head: 2, Common: true},
+		{Package: pkg, Name: "BenchmarkHandlerPanicFormatting", Base: 2, Head: 3, Common: true},
+		{Package: pkg, Name: "BenchmarkNewDefault", Head: 7},
+		{Package: pkg, Name: "BenchmarkHandlerResponseBuffer", Base: 4, Head: 4, Common: true},
+	}
+	balanced, err := makePlan(groups, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packed := packPRBatches(balanced)
+	if total, peak := batchCounts(packed); total != 2 || peak != 1 {
+		t.Fatalf("got %d builds overall and %d on the busiest shard, want 2 and 1", total, peak)
+	}
+	if len(packed) != 2 {
+		t.Fatalf("got %d shards, want 2", len(packed))
+	}
+	var planned []benchGroup
+	for _, shard := range packed {
+		if shard.Weight > 15 || !slices.ContainsFunc(shard.Groups, func(group benchGroup) bool { return group.Common }) {
+			t.Fatalf("overweight or unpaired shard: %+v", shard)
+		}
+		planned = append(planned, shard.Groups...)
+	}
+	slices.SortFunc(planned, compareGroups)
+	slices.Reverse(groups)
+	reordered, err := makePlan(groups, 2)
+	if err != nil || !reflect.DeepEqual(packPRBatches(reordered), packed) {
+		t.Fatalf("layout changed when discovery order reversed: %v", err)
+	}
+	slices.SortFunc(groups, compareGroups)
+	if !reflect.DeepEqual(planned, groups) {
+		t.Fatalf("packed groups = %v, want %v", planned, groups)
+	}
+}
+
+func TestPRBatchPackingRejectsUnsafeProfileLayouts(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		shards int
+		groups []benchGroup
+	}{
+		{"exceeds measurement capacity", 2, []benchGroup{
+			{Package: "pkg/b", Name: "BenchmarkB1", Base: 1, Head: 2, Common: true},
+			{Package: "pkg/a", Name: "BenchmarkA1", Base: 5, Head: 6, Common: true},
+			{Package: "pkg/b", Name: "BenchmarkB2", Head: 4},
+			{Package: "pkg/a", Name: "BenchmarkA2", Base: 5, Head: 6, Common: true},
+		}},
+		{"leaves a shard without a shared sample", 3, []benchGroup{
+			{Package: "pkg/b", Name: "BenchmarkB1", Base: 3, Head: 3, Common: true},
+			{Package: "pkg/a", Name: "BenchmarkA1", Base: 6, Head: 6, Common: true},
+			{Package: "pkg/c", Name: "BenchmarkC1", Head: 9},
+			{Package: "pkg/b", Name: "BenchmarkB2", Base: 3, Head: 3, Common: true},
+		}},
+		{"increases peak builds despite fewer overall", 3, []benchGroup{
+			{Package: "pkg/a", Name: "BenchmarkA1", Base: 4, Head: 4, Common: true},
+			{Package: "pkg/c", Name: "BenchmarkC1", Base: 2, Head: 3, Common: true},
+			{Package: "pkg/c", Name: "BenchmarkC2", Head: 6},
+			{Package: "pkg/a", Name: "BenchmarkA2", Base: 6, Head: 7, Common: true},
+			{Package: "pkg/b", Name: "BenchmarkB1", Base: 1, Head: 1, Common: true},
+			{Package: "pkg/c", Name: "BenchmarkC3", Base: 6, Head: 6, Common: true},
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			balanced, err := makePlan(test.groups, test.shards)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := packPRBatches(balanced); !reflect.DeepEqual(got, balanced) {
+				t.Fatalf("unsafe profile packing replaced the balanced layout: %+v", got)
+			}
+		})
 	}
 }
 

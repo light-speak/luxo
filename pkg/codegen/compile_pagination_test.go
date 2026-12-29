@@ -121,20 +121,10 @@ api inputModelRebind(holder: Holder): [Node] @paginate { val alias = holder hold
 api storedCopy(): [Node] @paginate { val rows = Node.orderBy(id.asc).all() val box = Box { rows: [] } box.rows = rows return rows }
 api manualBox(): [Node] @paginate { val box = Box { rows: [Node { id: 8, name: "eight" }, Node { id: 9, name: "nine" }] } return box.rows }
 `
-	prefix, _, ok := strings.Cut(paginatedLoopAssertions, "func TestPaginatedLoopCount")
-	if !ok {
-		t.Fatal("missing unique shared assertion header")
-	}
-	prefix = strings.Replace(prefix, `;"github.com/light-speak/luxo/pkg/lux/event"`, "", 1)
-	_, suffix, ok := strings.Cut(paginatedLoopAssertions, "func callPage")
-	if !ok {
-		t.Fatal("missing shared protocol assertions")
-	}
-	suffix = strings.Replace(suffix, "body,err:=api.EncodeBinaryRequest(definition.ID,mask,params,", "body,err:=api.EncodeBinaryRequest(definition.ID,mask,objectPageWireParams(t,router,sample.name,params),", 1)
-	suffix += objectPageInputAssertions
 	test := `func TestObjectSourceSQL(t *testing.T){
- connection:=pageFixtureConnection(t);cfg,err:=pgxpool.ParseConfig(connection);if err!=nil{t.Fatal(err)};log:=&pageSQLLog{};cfg.ConnConfig.Tracer=log
+ connection:=fixturePostgresConnection(t);cfg,err:=pgxpool.ParseConfig(connection);if err!=nil{t.Fatal(err)};log:=&pageSQLLog{};cfg.ConnConfig.Tracer=log
  pool,err:=pgxpool.NewWithConfig(t.Context(),cfg);if err!=nil{t.Fatal(err)};db:=pg.NewDBFromPool(pool);t.Cleanup(db.Close)
+ assertQueryFixturePostgresIsolation(t,db)
  if _,err:=pg.Exec(t.Context(),db,"CREATE TABLE nodes(id bigint PRIMARY KEY,name text NOT NULL);INSERT INTO nodes VALUES(1,'one'),(2,'two'),(3,'three')");err!=nil{t.Fatal(err)}
  router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)};if err:=RegisterHandlers(router,NewFromDB(db));err!=nil{t.Fatal(err)};if err:=router.Prepare();err!=nil{t.Fatal(err)}
  listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)};server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}();defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}();client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer client.Close()
@@ -146,15 +136,5 @@ api manualBox(): [Node] @paginate { val box = Box { rows: [Node { id: 8, name: "
 }
 
 `
-	runGeneratedFixture(t, source, prefix+test+"func callPage"+suffix, StableIDs{ModelFields: map[string]map[string]int{"Node": {"id": 1, "name": 2}, "Box": {"rows": 1}, "Outer": {"box": 1}, "Holder": {"id": 1, "rows": 2, "parent": 3}}})
+	runGeneratedFixture(t, source, pageTestImports+pageSQLObserver+pageAssertions+test, StableIDs{ModelFields: map[string]map[string]int{"Node": {"id": 1, "name": 2}, "Box": {"rows": 1}, "Outer": {"box": 1}, "Holder": {"id": 1, "rows": 2, "parent": 3}}}, queryFixturePostgresIsolationAssertions)
 }
-
-const objectPageInputAssertions = `
-// The generic test caller accepts pre-encoded structured Binary parameters.
-// Production handlers still use the generated input reader directly.
-func objectPageWireParams(t *testing.T,router *api.Router,name string,params map[string]any)map[string]any{
- t.Helper();wire:=make(map[string]any,len(params));for key,value:=range params{wire[key]=value}
- for _,param:=range router.Registry.ParamOrder(name){if param.Type!="Model"{continue};raw,err:=json.Marshal(params[param.Name]);if err!=nil{t.Fatal(err)};body,err:=router.Schema.JSONToBinary(param.TypeName,raw);if err!=nil{t.Fatal(err)};wire[param.Name]=api.BinaryMessage(body)}
- return wire
-}
-`

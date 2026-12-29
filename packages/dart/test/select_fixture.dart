@@ -57,6 +57,44 @@ const erasedFutureBodies = {
 ''',
 };
 
+/// Compiles the launcher once without sharing the projects it runs.
+class CliKernelFixture {
+  CliKernelFixture(String source, this._prefix)
+    : source = File(source).absolute.path;
+
+  final String source;
+  final String _prefix;
+  final _scratch = Directory('.tmp').absolute;
+  Directory? _compiled;
+  late final String _scratchPath;
+  late final String kernelPath;
+
+  Future<void> prepare() async {
+    await _scratch.create(recursive: true);
+    _scratchPath = await _scratch.resolveSymbolicLinks();
+    final output = await Directory(_scratchPath).createTemp(_prefix);
+    _compiled = output;
+    kernelPath = '${output.path}/launcher.dill';
+    await _runDart([
+      'compile',
+      'kernel',
+      source,
+      '-o',
+      kernelPath,
+    ], timeout: const Duration(seconds: 25));
+  }
+
+  Future<void> close() async {
+    final output = _compiled;
+    if (output == null) return;
+    if (FileSystemEntity.isLinkSync(output.path) ||
+        output.parent.resolveSymbolicLinksSync() != _scratchPath) {
+      throw StateError('Refusing cleanup outside owned CLI scratch');
+    }
+    await output.delete(recursive: true);
+  }
+}
+
 /// Uses real resolved Dart libraries without starting a build daemon.
 class SelectFixture implements Resolver {
   final Directory root;
@@ -183,33 +221,34 @@ class SelectFixture implements Resolver {
     await root.delete(recursive: true);
   }
 
-  Future<void> runDart(
-    List<String> arguments, {
-    String? workingDirectory,
-  }) async {
-    final process = await Process.start(
-      Platform.resolvedExecutable,
-      arguments,
-      workingDirectory: workingDirectory ?? root.path,
-    );
-    final stdout = process.stdout.transform(utf8.decoder).join();
-    final stderr = process.stderr.transform(utf8.decoder).join();
-    final timer = Timer(
-      const Duration(seconds: 60),
-      () => process.kill(ProcessSignal.sigkill),
-    );
-    try {
-      final status = await process.exitCode;
-      expect(status, 0, reason: '${await stdout}\n${await stderr}');
-    } finally {
-      timer.cancel();
-    }
-  }
+  Future<void> runDart(List<String> arguments, {String? workingDirectory}) =>
+      _runDart(arguments, workingDirectory: workingDirectory ?? root.path);
 
   @override
   dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError(
     'Unexpected resolver call: ${invocation.memberName}',
   );
+}
+
+Future<void> _runDart(
+  List<String> arguments, {
+  String? workingDirectory,
+  Duration timeout = const Duration(seconds: 60),
+}) async {
+  final process = await Process.start(
+    Platform.resolvedExecutable,
+    arguments,
+    workingDirectory: workingDirectory,
+  );
+  final stdout = process.stdout.transform(utf8.decoder).join();
+  final stderr = process.stderr.transform(utf8.decoder).join();
+  final timer = Timer(timeout, () => process.kill(ProcessSignal.sigkill));
+  try {
+    final status = await process.exitCode;
+    expect(status, 0, reason: '${await stdout}\n${await stderr}');
+  } finally {
+    timer.cancel();
+  }
 }
 
 Uri _fixtureUri(Directory root, String path) =>

@@ -40,7 +40,7 @@ export function rejectOwnObjectMethod(field: { name: string; hasDefault?: boolea
 const scalarTypes: Record<string, string> = {
   Int: 'bigint', Duration: 'bigint', Float: 'number', Boolean: 'boolean',
   String: 'string', DateTime: 'string', UUID: 'string', Decimal: 'string',
-  Enum: 'string', Bytes: 'Uint8Array', JSON: 'unknown',
+  Bytes: 'Uint8Array', JSON: 'unknown',
 }
 
 export function isScalar(type: string): boolean {

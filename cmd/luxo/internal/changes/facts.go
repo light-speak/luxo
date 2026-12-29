@@ -125,6 +125,19 @@ func compareSchemaDeclarations(before, after *schema.Schema, old, next facts) {
 		old[subject] = usageFact(a)
 		next[subject] = usageFact(b)
 	}
+	// Even an empty query object creates a named builder in the SDK.
+	for name, previous := range before.APIs {
+		current := after.APIs[name]
+		if current == nil || (previous.Query == nil) == (current.Query == nil) {
+			continue
+		}
+		subject := "API " + safeName(name) + " · 查询构建器"
+		if previous.Query != nil {
+			old.set(subject, "有", binding{})
+		} else {
+			next.set(subject, "有", binding{})
+		}
+	}
 	for name, m := range before.Models {
 		if other := after.Models[name]; other != nil {
 			recordUsage("模型", name, m.Usage, other.Usage)

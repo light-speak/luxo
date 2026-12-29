@@ -11,38 +11,13 @@ void main() {
   group(
     'Flutter CLI',
     () {
-      final scratch = Directory('.tmp').absolute;
-      Directory? compiled;
-      late File entry;
+      final launcher = CliKernelFixture('bin/flutter.dart', 'flutter-cli-');
       setUpAll(() async {
-        await scratch.create(recursive: true);
-        compiled = await scratch.createTemp('flutter-cli-');
-        entry = File('${compiled!.path}/flutter.dill');
         final watch = Stopwatch()..start();
-        final result = await Process.run(Platform.resolvedExecutable, [
-          'compile',
-          'kernel',
-          File('bin/flutter.dart').absolute.path,
-          '-o',
-          entry.path,
-        ]);
-        expect(
-          result.exitCode,
-          0,
-          reason: '${result.stdout}\n${result.stderr}',
-        );
+        await launcher.prepare();
         print('Flutter CLI kernel prepared in ${watch.elapsedMilliseconds}ms');
       });
-      tearDownAll(() async {
-        final output = compiled;
-        if (output == null) return;
-        if (FileSystemEntity.isLinkSync(output.path) ||
-            output.parent.resolveSymbolicLinksSync() !=
-                scratch.resolveSymbolicLinksSync()) {
-          throw StateError('Refusing cleanup outside owned CLI scratch');
-        }
-        await output.delete(recursive: true);
-      });
+      tearDownAll(launcher.close);
       for (final nativeExit in <int?>[null, 0, 7]) {
         test(
           'cleans its snapshot after EOF or native exit $nativeExit',
@@ -63,7 +38,7 @@ void main() {
               final permission = await Process.run('chmod', ['+x', executable]);
               expect(permission.exitCode, 0);
               child = await Process.start(Platform.resolvedExecutable, [
-                entry.path,
+                launcher.kernelPath,
                 '--project',
                 fixture.root.path,
                 '--flutter',

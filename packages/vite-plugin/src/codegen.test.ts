@@ -403,6 +403,42 @@ it.each([undefined, null, ''])('keeps absent optional type names value=%s', asyn
   expect(outputs.get('optional-types/types.ts')).toContain('value: string')
 })
 
+it('uses the declared Enum type for returns and decodes its wire values', async () => {
+  await generateTypes({ models: {}, enums: { Enum: { name: 'Enum', values: ['Ready'] } }, apis: {
+    read: { id: 1, name: 'read', module: 'test', returnType: 'Enum' },
+  } }, 'declared-enum')
+  const client = outputs.get('declared-enum/client.ts')!
+  expect(client).toContain("import type { Enum } from './types.js'")
+  expect(client).toContain('globalThis.Promise<Enum>')
+  const types = outputs.get('declared-enum/types.ts')!
+  const enumJS = stripTypeScriptTypes(types.replace(/^import .*\n/gm, '')).replace(/^export /gm, '')
+  const decodeEnum = new Function('$UnknownEnumValue', enumJS + '\nreturn decodeEnum$Enum')(UnknownEnumValue)
+  const decoderJS = stripTypeScriptTypes(client.slice(client.indexOf('async function decodeResponse$read')))
+  const decode = new Function('Decoder', 'stringFromJSON', 'decodeEnum$Enum',
+    decoderJS + '\nreturn decodeResponse$read')(Decoder, stringFromJSON, decodeEnum) as (pending: Promise<unknown>) => Promise<unknown>
+  const binary = new Encoder()
+  binary.writeString('future')
+  await expect(decode(Promise.resolve('Ready'))).resolves.toBe('Ready')
+  await expect(decode(Promise.resolve(binary.bytes()))).resolves.toEqual(new UnknownEnumValue('Enum', 'future'))
+})
+
+it.each(['model', 'type', 'sealed'])('generates structured %s named Enum', async kind => {
+  const declaration = { name: 'Enum', fields: [{ id: 1, name: 'id', type: 'Int' }] }
+  const schema: LuxoSchema = { models: {}, apis: {
+    echo: { id: 1, name: 'echo', module: 'test', returnType: 'Enum',
+      params: [{ id: 1, name: 'value', type: kind === 'sealed' ? 'Sealed' : 'Model', typeName: 'Enum' }] },
+  } }
+  if (kind === 'model') schema.models.Enum = declaration
+  else if (kind === 'type') schema.types = { Enum: declaration }
+  else schema.sealeds = { Enum: { name: 'Enum', variants: [{ id: 1, name: 'Ready', fields: [] }] } }
+  await generateTypes(schema, 'declared-structured-enum')
+  const client = outputs.get('declared-structured-enum/client.ts')!
+  expect(client).toContain('value: EnumInput')
+  expect(client).toContain('decodeJSONEnum(')
+  expect(client).toContain('decodeEnum(')
+  expect(client).not.toContain('decodeEnum$Enum(')
+})
+
 it('preserves case-distinct known enum members in generated decoders', async () => {
   await generateTypes({ models: {}, apis: {}, enums: {
     State: { name: 'State', values: ['Open', 'OPEN'] },

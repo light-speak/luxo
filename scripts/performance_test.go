@@ -52,6 +52,248 @@ func TestPerformanceDiscoversRunnablePackagesOutsideTestdata(t *testing.T) {
 	}
 }
 
+func TestPerformanceScopeProbesBenchmarkToolChangesWithoutSampling(t *testing.T) {
+	script := performanceStep(t, "performance-scope", "Select affected benchmark packages")
+	// Feed the selection result directly into the workflow's decision. Discovery
+	// and the planner have their own tests and need not run for every path.
+	start := strings.Index(script, "if [[ -s .tmp/benchmark-packages.txt ]]")
+	if start < 0 {
+		t.Fatal("missing benchmark scope decision")
+	}
+	for _, test := range []struct {
+		path     string
+		selected bool
+		probe    bool
+	}{
+		{path: "scripts/benchrun/main.go", probe: true},
+		{path: "scripts/benchplan/verify.go", probe: true},
+		{path: "scripts/benchscope/module.go", probe: true},
+		{path: "scripts/benchscope/module_test.go"},
+		{path: "internal/benchlayout/profile.go", probe: true},
+		{path: "scripts/setup-modules.sh", probe: true},
+		{path: ".github/workflows/test.yml", probe: true},
+		{path: "scripts/benchrun/main_test.go"},
+		{path: "docs/benchmarks/notes.md"},
+		{path: "scripts/benchrun/main.go", selected: true},
+	} {
+		t.Run(fmt.Sprintf("%s/selected=%t", test.path, test.selected), func(t *testing.T) {
+			fixture := newQualityFixture(t)
+			fixture.write(t, ".tmp/changed-files.txt", test.path+"\n")
+			if test.selected {
+				fixture.write(t, ".tmp/benchmark-packages.txt", "pkg/lux/pg\n")
+			}
+			prefix := "set -euo pipefail\nexport PATH=/usr/bin:/bin GITHUB_EVENT_NAME=pull_request GITHUB_OUTPUT=.tmp/outputs\n"
+			output, _, err := fixture.run(t, prefix+script[start:])
+			if err != nil {
+				t.Fatalf("scope: %v\n%s", err, output)
+			}
+			result := readQualityFile(t, filepath.Join(string(fixture), ".tmp/outputs"))
+			if !strings.Contains(result, fmt.Sprintf("run=%t\n", test.selected)) ||
+				strings.Contains(result, "probe=true\n") != test.probe {
+				t.Fatalf("unexpected scope outputs: %q", result)
+			}
+		})
+	}
+}
+
+func stubDiscoveryPlanner(t *testing.T, fixture qualityFixture, body string) {
+	t.Helper()
+	fixture.write(t, ".tmp/bin/benchplan", `#!/bin/sh
+set -eu
+printf 'benchplan %s\n' "$*" >> "$QUALITY_LOG"
+`+body)
+}
+
+func TestPerformanceDiscoveryReusesPlanner(t *testing.T) {
+	script := performanceStep(t, "performance-scope", "Discover and plan benchmark batches")
+	if strings.Count(script, "GOWORK=off go build -o .tmp/bin/benchplan ./scripts/benchplan") != 1 || strings.Contains(script, "go run ./scripts/benchplan") {
+		t.Error("build the planner once before discovery")
+	}
+}
+
+const discoveryPairEnvironment = "export GITHUB_OUTPUT=.tmp/outputs RUN_ATTEMPT=1 GOMAXPROCS=4\n"
+
+func TestPerformanceDiscoveryWaitsForBothPRRevisions(t *testing.T) {
+	script := performanceStep(t, "performance-scope", "Discover and plan benchmark batches")
+	for _, tc := range []struct {
+		name       string
+		base, head int
+	}{
+		{name: "success"},
+		{name: "base fails", base: 31},
+		{name: "head fails", head: 32},
+		{name: "both fail", base: 31, head: 32},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := performanceDiscoveryPairFixture(t)
+			env := fmt.Sprintf("export GITHUB_EVENT_NAME=pull_request BASE_STATUS=%d HEAD_STATUS=%d\n", tc.base, tc.head)
+			output, log, err := fixture.run(t, discoveryPairEnvironment+env+script)
+			if (err == nil) != (tc.base == 0 && tc.head == 0) {
+				t.Fatalf("discovery result: %v\n%s\n%s", err, output, log)
+			}
+			assertDiscoveryPairFinished(t, fixture, output, "base", tc.base)
+			assertDiscoveryPairFinished(t, fixture, output, "head", tc.head)
+			planned := tc.base == 0 && tc.head == 0
+			if !planned {
+				status := fmt.Sprintf("Benchmark discovery failed (base=%d, head=%d).\n", tc.base, tc.head)
+				if !strings.Contains(output, status) {
+					t.Fatalf("workflow did not report both exit codes:\n%s", output)
+				}
+			}
+			assertDiscoveryPairBuildLimits(t, log, "base", tc.base)
+			assertDiscoveryPairBuildLimits(t, log, "head", tc.head)
+			if strings.Contains(log, "benchplan --pr ") != planned ||
+				strings.Contains(readQualityFile(t, filepath.Join(string(fixture), ".tmp/outputs")), "artifact=benchmark-plan-1\n") != planned {
+				t.Fatalf("unexpected planner or workflow output:\n%s", log)
+			}
+		})
+	}
+}
+
+func TestPerformanceDiscoveryPreservesManualOrder(t *testing.T) {
+	fixture := performanceDiscoveryPairFixture(t)
+	script := performanceStep(t, "performance-scope", "Discover and plan benchmark batches")
+	output, log, err := fixture.run(t, discoveryPairEnvironment+"export GITHUB_EVENT_NAME=workflow_dispatch\n"+script)
+	if err != nil {
+		t.Fatalf("manual discovery: %v\n%s\n%s", err, output, log)
+	}
+	var seen []string
+	for _, line := range strings.Split(log, "\n") {
+		if evidence, found := strings.CutPrefix(line, "discovery "); found {
+			seen = append(seen, evidence)
+		}
+	}
+	want := "compile base a 4\nrun base a 4\ncompile head a 4\nrun head a 4\n" +
+		"compile base b 4\nrun base b 4\ncompile head b 4\nrun head b 4"
+	if strings.Join(seen, "\n") != want {
+		t.Fatalf("manual discovery order or settings changed:\n%s", strings.Join(seen, "\n"))
+	}
+}
+
+func performanceDiscoveryPairFixture(t *testing.T) qualityFixture {
+	t.Helper()
+	fixture := newQualityFixture(t)
+	fixture.write(t, "bin/mkdir", "#!/bin/sh\nexec /bin/mkdir \"$@\"\n")
+	fixture.write(t, "bin/cat", "#!/bin/sh\nexec /bin/cat \"$@\"\n")
+	fixture.write(t, ".tmp/benchmark-packages.txt", "pkg/a\npkg/b\n")
+	fixture.write(t, ".tmp/outputs", "")
+	stubDiscoveryPlanner(t, fixture, "")
+	fixture.write(t, ".tmp/bin/benchrun", `#!/bin/bash
+set -euo pipefail
+case "$1" in
+  performance-profile|isolation-profile) exit 0 ;;
+esac
+revision=${2##*/}
+package=${4##*/}
+case "$1" in
+  compile-performance*)
+    printf 'discovery compile %s %s %s\n' "$revision" "$package" "${GOMAXPROCS:-}" >> "$QUALITY_LOG"
+    if [[ "$GITHUB_EVENT_NAME" != pull_request || "$package" != a ]]; then exit 0; fi
+    : > "$revision.started"
+    for (( attempts=0; attempts<100; attempts++ )); do
+      if [[ -f base.started && -f head.started ]]; then break; fi
+      /bin/sleep 0.01
+    done
+    test -f base.started
+    test -f head.started
+    # Finish head after base to test a late success or failure on the other side.
+    if [[ "$revision" == head ]]; then
+      /bin/sleep 0.05
+      status="$HEAD_STATUS"
+    else
+      status="$BASE_STATUS"
+    fi
+    printf '%s first compile status %s\n' "$revision" "$status" >&2
+    : > "$revision.checked"
+    exit "$status"
+    ;;
+  run-performance)
+    printf 'discovery run %s %s %s\n' "$revision" "$package" "${GOMAXPROCS:-}" >> "$QUALITY_LOG"
+    if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+      test "$TMPDIR" = "$PWD/.tmp/test-tmp/$revision"
+    fi
+    if [[ "$package" == b ]]; then printf '%s finished all inventories\n' "$revision" >&2; fi
+    ;;
+esac
+`)
+	return fixture
+}
+
+func assertDiscoveryPairBuildLimits(t *testing.T, log, revision string, status int) {
+	t.Helper()
+	first := "discovery compile " + revision + " a 2\n"
+	if !strings.Contains(log, first) {
+		t.Fatalf("missing %s build process limit:\n%s", revision, log)
+	}
+	if status != 0 {
+		return
+	}
+	last := "discovery run " + revision + " a 2\n"
+	second := "discovery compile " + revision + " b 2\n"
+	if strings.Index(log, last) <= strings.Index(log, first) || strings.Index(log, second) <= strings.Index(log, last) {
+		t.Fatalf("%s inventory lost its flags or ran out of order:\n%s", revision, log)
+	}
+}
+
+func assertDiscoveryPairFinished(t *testing.T, fixture qualityFixture, output, revision string, status int) {
+	t.Helper()
+	if _, err := os.Stat(filepath.Join(string(fixture), revision+".checked")); err != nil {
+		t.Fatalf("%s was still running when discovery returned: %v\n%s", revision, err, output)
+	}
+	evidence := readQualityFile(t, filepath.Join(string(fixture), ".tmp/benchmark-inventory", revision, "discovery.log"))
+	diagnostic := fmt.Sprintf("%s first compile status %d\n", revision, status)
+	if !strings.Contains(evidence, diagnostic) || !strings.Contains(output, diagnostic) {
+		t.Fatalf("missing %s diagnostic in evidence or workflow log:\n%s\n%s", revision, evidence, output)
+	}
+	completed := revision + " finished all inventories\n"
+	if strings.Contains(evidence, completed) != (status == 0) {
+		t.Fatalf("wrong completion status for %s:\n%s", revision, evidence)
+	}
+}
+
+func TestPerformanceToolProbeReplaysOnlyItsPlan(t *testing.T) {
+	fixture := newQualityFixture(t)
+	fixture.write(t, ".tmp/benchmark-packages.txt", "")
+	fixture.write(t, ".tmp/bin/benchrun", `#!/bin/sh
+set -eu
+printf 'benchrun %s\n' "$*" >> "$QUALITY_LOG"
+case "$1" in
+  performance-profile) printf 'profile-v1\n' ;;
+  isolation-profile)
+    printf 'pg-duration-write-reject\t^BenchmarkDurationWriteReject$\n'
+    printf 'pg-database-binding\t^BenchmarkDBBinding$\n'
+    ;;
+  run-performance) printf 'probe benchmark evidence\n' ;;
+esac
+`)
+	stubDiscoveryPlanner(t, fixture, `case "$1" in
+  --normalize) /bin/cat "$2" > "$3" ;;
+  --verify-profile-inventory|--verify-profile-batch) ;;
+  --pr)
+    test "$(/bin/cat "$2")" = pkg/lux/pg
+    /bin/mkdir -p "$4"
+    printf 'pkg/lux/pg\tpg-duration-write-reject\t^(BenchmarkDurationWriteReject)$\n' > "$4/shard-01.tsv"
+    printf '{}\n' > "$4/shard-01.json"
+    printf '{"include":[{"shard":"01"}]}\n'
+    ;;
+  --verify) test -s "$3" && test -s "$4" ;;
+  *) exit 42 ;;
+esac`)
+	prefix := "export PATH=$PATH:/usr/bin:/bin GITHUB_EVENT_NAME=pull_request GITHUB_OUTPUT=.tmp/outputs RUN_ATTEMPT=1 PERFORMANCE_PROBE=true\n: > \"$GITHUB_OUTPUT\"\n"
+	output, log, err := fixture.run(t, prefix+performanceStep(t, "performance-scope", "Discover and plan benchmark batches"))
+	if err != nil {
+		t.Fatalf("probe: %v\n%s\n%s", err, output, log)
+	}
+	if strings.Contains(log, "pg-database-binding") ||
+		strings.Count(log, "-test.bench=^(BenchmarkDurationWriteReject)$ -test.benchmem -test.benchtime=1x -test.count=10") != 2 ||
+		!strings.Contains(log, "benchplan --verify ") {
+		t.Fatalf("probe did not verify both sides of the single planned profile:\n%s", log)
+	}
+	if result := readQualityFile(t, filepath.Join(string(fixture), ".tmp/outputs")); result != "" {
+		t.Fatalf("probe published an ordinary sampling matrix: %q", result)
+	}
+}
+
 func TestPerformanceCIKeepsSamplingAndEvidenceGates(t *testing.T) {
 	workflow := readQualityWorkflow(t)
 	job := workflow.Jobs["performance-samples"]
@@ -100,11 +342,20 @@ func TestPerformanceLayoutUsesTheSameManualChoiceForPlanningAndSampling(t *testi
 }
 
 func TestPerformanceSummaryFailsClosed(t *testing.T) {
-	job := readQualityWorkflow(t).Jobs["performance"]
-	scope := readQualityWorkflow(t).Jobs["performance-scope"]
+	workflow := readQualityWorkflow(t)
+	job := workflow.Jobs["performance"]
+	scope := workflow.Jobs["performance-scope"]
 	event := "(github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && " + scopeGuard("performance") + "))"
-	if scope.If != "${{ !cancelled() && "+event+" }}" || scope.Needs.Value != "pr-test-scope" || job.If != "always() && "+event || len(job.Needs.Content) != 3 {
-		t.Fatal("stable performance check must aggregate both jobs even after failure")
+	if scope.If != "${{ !cancelled() && "+event+" }}" || scope.Needs.Value != "pr-test-scope" || job.If != "always() && "+event {
+		t.Fatal("stable performance check must aggregate its jobs even after failure")
+	}
+	wantNeeds := "pr-test-scope,project-checks,performance-scope,performance-samples"
+	var needs []string
+	for _, node := range job.Needs.Content {
+		needs = append(needs, node.Value)
+	}
+	if strings.Join(needs, ",") != wantNeeds {
+		t.Fatalf("performance must wait for the benchmark tooling and samples, got %v", needs)
 	}
 	script := performanceStep(t, "performance", "Require every selected benchmark batch")
 	for _, test := range []struct {
@@ -122,6 +373,34 @@ func TestPerformanceSummaryFailsClosed(t *testing.T) {
 		output, _, err := fixture.run(t, prefix+script)
 		if (err == nil) != test.pass {
 			t.Errorf("%+v: err=%v output=%s", test, err, output)
+		}
+	}
+}
+
+func TestPerformanceReusesBenchmarkToolTestsOnlyOnScopedPullRequests(t *testing.T) {
+	workflow := readQualityWorkflow(t)
+	const inProjectChecks = "github.event_name == 'pull_request' && needs.pr-test-scope.result == 'success' && needs.pr-test-scope.outputs.kind == 'benchmark-only'"
+	const inPerformanceScope = "${{ !(" + inProjectChecks + ") }}"
+	for _, step := range workflow.Jobs["performance-scope"].Steps {
+		if step.Name == "Test performance gate" && step.If != inPerformanceScope {
+			t.Errorf("benchmark tools may be delegated only on benchmark-only PRs, got %q", step.If)
+		}
+	}
+	performanceStep(t, "performance-scope", "Test performance gate")
+
+	const stepName = "Require benchmark tooling tests"
+	for _, step := range workflow.Jobs["performance"].Steps {
+		if step.Name == stepName && (step.If != "${{ "+inProjectChecks+" }}" || step.Env["PROJECT_CHECKS_RESULT"] != "${{ needs.project-checks.result }}") {
+			t.Errorf("performance must require the delegated test job on the same PRs, got %q and %v", step.If, step.Env)
+		}
+	}
+	script := performanceStep(t, "performance", stepName)
+	for _, result := range []string{"success", "failure", "cancelled", "skipped", ""} {
+		fixture := newQualityFixture(t)
+		prefix := "export PROJECT_CHECKS_RESULT=" + shellQualityQuote(result) + "\n"
+		output, _, err := fixture.run(t, prefix+script)
+		if (err == nil) != (result == "success") {
+			t.Errorf("project-checks result %q: err=%v output=%s", result, err, output)
 		}
 	}
 }
@@ -443,6 +722,7 @@ func TestPerformancePreparesScratchWithinBothRevisions(t *testing.T) {
 	} {
 		t.Run(stage.job, func(t *testing.T) {
 			fixture := newQualityFixture(t)
+			stubDiscoveryPlanner(t, fixture, "")
 			for _, revision := range []string{"base", "head"} {
 				fixture.write(t, ".tmp/"+revision+"/go.mod", "")
 			}
@@ -488,6 +768,7 @@ func TestPerformanceDiscoversBothCodegenProfiles(t *testing.T) {
 	script := performanceStep(t, "performance-scope", "Discover and plan benchmark batches")
 	for _, broken := range []bool{false, true} {
 		fixture := newQualityFixture(t)
+		stubDiscoveryPlanner(t, fixture, "")
 		fixture.write(t, "bin/mkdir", "#!/bin/sh\nexec /bin/mkdir \"$@\"\n")
 		fixture.write(t, "bin/cat", "#!/bin/sh\nexec /bin/cat \"$@\"\n")
 		fixture.write(t, ".tmp/benchmark-packages.txt", "pkg/codegen\n")
@@ -535,23 +816,53 @@ esac
 
 func TestPerformancePlanOnlyAcceleratesPullRequests(t *testing.T) {
 	script := performanceStep(t, "performance-scope", "Discover and plan benchmark batches")
-	for _, event := range []string{"pull_request", "workflow_dispatch"} {
+	for _, tc := range []struct {
+		event, layout, flags, env string
+		compare                   bool
+	}{
+		{"pull_request", "stock", "", "go1.27.4\nlinux\namd64", true},
+		{"workflow_dispatch", "stock", "", "go1.27.4\nlinux\namd64", false},
+		{"", "stock", "", "go1.27.4\nlinux\namd64", false},
+		{"push", "stock", "", "go1.27.4\nlinux\namd64", false},
+		{"pull_request", "align64", "", "go1.27.4\nlinux\namd64", false},
+		{"pull_request", "stock", "-ldflags=-buildid=custom", "go1.27.4\nlinux\namd64", false},
+		{"pull_request", "stock", "", "go1.27.4\nlinux\namd64\n-ldflags=-w", false},
+		{"pull_request", "stock", "", "go1.27.4\nlinux\namd64\n\n\n1", false},
+		{"pull_request", "stock", "", "go1.27.4\nlinux\narm64", false},
+		{"pull_request", "stock", "", "go1.27.5\nlinux\namd64", false},
+	} {
 		fixture := newQualityFixture(t)
+		stubDiscoveryPlanner(t, fixture, "")
 		fixture.write(t, "bin/mkdir", "#!/bin/sh\nexec /bin/mkdir \"$@\"\n")
 		fixture.write(t, "bin/cat", "#!/bin/sh\nexec /bin/cat \"$@\"\n")
-		fixture.write(t, ".tmp/benchmark-packages.txt", "")
-		fixture.write(t, ".tmp/bin/benchrun", "#!/bin/sh\nexit 0\n")
-		output, log, err := fixture.run(t, "export GITHUB_EVENT_NAME="+event+" GITHUB_OUTPUT=.tmp/outputs RUN_ATTEMPT=1\n"+script)
+		fixture.write(t, ".tmp/benchmark-packages.txt", "pkg/lux/rpc\n")
+		fixture.tool(t, "go", "if [ \"$1\" = env ]; then printf '%s\\n' '"+tc.env+"'; fi", false)
+		fixture.write(t, ".tmp/bin/benchrun", `#!/bin/sh
+set -eu
+case "$1" in
+  compile*) printf 'inventory %s\n' "${GOFLAGS:-}" >> "$QUALITY_LOG" ;;
+  isolation-profile) printf 'rpc-test\t^BenchmarkRead$\n' ;;
+  *) test "${GOFLAGS:-}" = "$ORIGINAL_FLAGS" ;;
+esac
+`)
+		env := fmt.Sprintf("export GITHUB_EVENT_NAME=%s LUXO_BENCHMARK_LAYOUT=%s GOFLAGS=%s ORIGINAL_FLAGS=%s GITHUB_OUTPUT=.tmp/outputs RUN_ATTEMPT=1\n", tc.event, tc.layout, tc.flags, tc.flags)
+		output, log, err := fixture.run(t, env+script)
 		if err != nil {
-			t.Fatalf("planning %s: %v\n%s", event, err, output)
+			t.Fatalf("planning %+v: %v\n%s", tc, err, output)
 		}
-		args := "./scripts/benchplan "
-		if event == "pull_request" {
+		args, flags := "benchplan ", tc.flags
+		if tc.event == "pull_request" {
 			args += "--pr "
 		}
-		if !strings.Contains(log, args+".tmp/benchmark-packages.txt .tmp/benchmark-inventory .tmp/benchmark-plan") {
-			t.Errorf("planning %s: unexpected arguments\n%s", event, log)
+		if tc.compare {
+			args += "--compare-images "
 		}
+		if strings.Count(log, "inventory "+flags+"\n") != 6 || !strings.Contains(log, args+".tmp/benchmark-packages.txt .tmp/benchmark-inventory .tmp/benchmark-plan") {
+			t.Errorf("planning %+v: unexpected calls\n%s", tc, log)
+		}
+	}
+	if strings.Contains(script, "-buildid") || strings.Contains(performanceStep(t, "performance-samples", "Compile benchmark binaries"), "-buildid") {
+		t.Error("timed samples changed link mode")
 	}
 }
 

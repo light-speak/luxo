@@ -129,10 +129,10 @@ func (t *render) call(e *ast.CallExpr) {
 		return
 	}
 	operation := t.w.modelOperation(e)
-	if operation.method == "" && t.w.scopeModel != "" {
+	if operation.method == "" && t.w.scopeModel != nil {
 		method, _, _, problem := inferred.ScopeQueryModifier(e)
 		if problem == "" {
-			operation.model, operation.method = t.w.scopeModel, method
+			operation.model, operation.method = t.w.scopeModel.Name, method
 		}
 	}
 	t.argumentList(e.Args, operation)
@@ -242,6 +242,6 @@ func (t *render) lambda(e *ast.LambdaExpr, implicit bool) {
 			w.bind("it")
 		}
 		w.children(w.step("lambda", "", params, e.Pos), e.Body)
-		w.locals = w.locals[:mark]
+		w.leaveScope(mark)
 	}
 }
