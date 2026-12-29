@@ -64,10 +64,15 @@ func walkLoadInputs(body *ast.Block, visit func(ast.Expr)) (storage, writes bool
 			}
 		},
 		Expr: func(expression ast.Expr) {
-			_, object := expression.(*ast.ObjectExpr)
-			storage = storage || object
-			if call, ok := expression.(*ast.CallExpr); ok && isLoadObjectConstructor(call) {
+			switch value := expression.(type) {
+			case *ast.ObjectExpr:
 				storage = true
+			case *ast.CallExpr:
+				storage = storage || isLoadObjectConstructor(value)
+			case *ast.BinaryExpr:
+				if structuredSend(value) {
+					storage, writes = true, true
+				}
 			}
 			visit(expression)
 		},
@@ -169,7 +174,7 @@ func (a *loadDemandAnalysis) bindObject(origins []loadOrigin, expression ast.Exp
 }
 
 func (a *loadDemandAnalysis) loadObjectValue(origins []loadOrigin, expression ast.Expr, expected *ast.TypeRef) bool {
-	return len(origins) != 0 && origins[0].demand.object != nil && !expression.IsNullable() &&
+	return len(origins) != 0 && origins[0].demand.object != nil && !expression.IsNullable() && expression.GetTypeTag() != "Channel" &&
 		a.models[expression.GetTypeTag()] == nil && (expected == nil || a.models[expected.Name] == nil)
 }
 
@@ -416,12 +421,12 @@ func (a *loadDemandAnalysis) assignObject(base []loadOrigin, member *ast.MemberE
 			prior = a.objectField(object, member)
 		}
 		if a.repeated != nil {
-			a.recordRepeatedWrite(object, statement, -1, bound)
+			a.recordRepeatedWrite(object, &statement.Pos, member.Field, -1, bound)
 		}
 		if a.writebacks != nil {
-			a.writebacks.recordRepeatedWrites(object, statement, bound)
+			a.writebacks.recordRepeatedWrites(object, &statement.Pos, member.Field, bound)
 			if calls := a.writebacks.calls; calls != nil && calls.current.fn != nil {
-				markStoredOrigins(bound)
+				markStoredOrigins(bound, false)
 			}
 		}
 		if merge {
@@ -439,7 +444,7 @@ func (a *loadDemandAnalysis) assignObjectBinding(scope map[string][]loadOrigin, 
 	expected := &ast.TypeRef{Name: target.GetTypeTag(), IsList: target.IsListType(), Nullable: target.IsNullable()}
 	bound := a.bindObject(value, statement.Value, expected)
 	if a.repeated != nil {
-		a.recordRepeatedWrite(nil, statement, depth, bound)
+		a.recordRepeatedWrite(nil, &statement.Pos, "", depth, bound)
 	}
 	if a.controlDepth != 0 {
 		bound = mergeLoadOrigins(previous, bound)

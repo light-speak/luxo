@@ -74,7 +74,7 @@ func (c *compiler) compileUtilityMath(call *ast.CallExpr, field string, signatur
 		target = "luxomath." + name
 	}
 	var arguments [3]string
-	lastEffect := lastEffectfulArgument(call.Args)
+	lastEffect := c.lastEffectfulArgument(call.Args)
 	for index, argument := range call.Args {
 		value := c.compileMaterializedValue(argument.Value, nil)
 		if index < lastEffect {

@@ -227,7 +227,7 @@ func (c *compiler) compileListItems(e *ast.ListExpr, goType string, modelElement
 	items := make([]string, 0, len(e.Items))
 	lastEffect := -1
 	for index := len(e.Items) - 1; index >= 0; index-- {
-		if expressionNeedsOrderedEvaluation(e.Items[index]) {
+		if c.needsOrderedEvaluation(e.Items[index]) {
 			lastEffect = index
 			break
 		}
@@ -246,9 +246,9 @@ func (c *compiler) compileListItems(e *ast.ListExpr, goType string, modelElement
 }
 
 // Earlier operands must be retained before this argument emits effects or checks.
-func lastEffectfulArgument(arguments []*ast.NamedArg) int {
+func (c *compiler) lastEffectfulArgument(arguments []*ast.NamedArg) int {
 	for index := len(arguments) - 1; index >= 0; index-- {
-		if expressionNeedsOrderedEvaluation(arguments[index].Value) {
+		if c.needsOrderedEvaluation(arguments[index].Value) {
 			return index
 		}
 	}
@@ -261,6 +261,13 @@ func expressionMayHaveEffects(expr ast.Expr) bool {
 }
 
 // Arithmetic error guards must run after earlier operands, even without blocking.
+func (c *compiler) needsOrderedEvaluation(expr ast.Expr) bool {
+	if expressionNeedsOrderedEvaluation(expr) {
+		return true
+	}
+	return c.relationWalk != nil && c.relationWalk.hasRead(expr)
+}
+
 func expressionNeedsOrderedEvaluation(expr ast.Expr) bool {
 	return expressionEffects(expr, true)
 }

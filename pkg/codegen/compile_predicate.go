@@ -175,7 +175,7 @@ func findReturnsList(link chainLink) bool {
 func (c *compiler) compileFindChain(b *strings.Builder, model string, link chainLink, isolateRead bool) {
 	copyAfterCapture := len(link.args)
 	if isolateRead {
-		copyAfterCapture = lastEffectfulArgument(link.args)
+		copyAfterCapture = c.lastEffectfulArgument(link.args)
 		if copyAfterCapture < 0 {
 			beginQueryReadCopy(b)
 		}

@@ -57,7 +57,7 @@ func (c *compiler) planAPIQueries() {
 	if plan := c.generator.bindingPlan; result != nil && (plan == nil || len(plan.computed) != 0) {
 		container := c.generationTypes().aggregateResponseContainer(result.Name)
 		if container || modelHasComputedAggregates(c.models[result.Name]) {
-			c.deferAggregates = c.mayChangeAggregates(c.api.Body, nil)
+			c.deferAggregates = c.mayChangeQueryState(c.api.Body, nil)
 			if container && c.deferAggregates {
 				sites = make(aggregateSites)
 			}
@@ -69,7 +69,7 @@ func (c *compiler) planAPIQueries() {
 	if c.deferAggregates && len(c.querySelections) != 0 {
 		c.planResponseAggregates(sites)
 	}
-	c.queryRelations = c.querySelections.relations(c.models)
+	c.planQueryRelations(c.api.Body, c.api.Params)
 }
 
 func (c *compiler) planResponseAggregates(sites aggregateSites) {
@@ -100,8 +100,9 @@ func (c *compiler) planResponseAggregates(sites aggregateSites) {
 }
 
 // Reads and DTO construction need no second lookup. Assigning an aggregate's
-// local key can change its result even without a database write.
-func (c *compiler) mayChangeAggregates(body *ast.Block, seen map[*ast.FnDecl]bool) bool {
+// local key can change its result even without a database write. Parameter
+// defaults are compile-time constants, so only supplied arguments have effects.
+func (c *compiler) mayChangeQueryState(body *ast.Block, seen map[*ast.FnDecl]bool) bool {
 	changed := false
 	ast.Walk(body, ast.Visitor{Stmt: func(s ast.Stmt) {
 		if !changed {
@@ -126,7 +127,7 @@ func (c *compiler) mayChangeAggregates(body *ast.Block, seen map[*ast.FnDecl]boo
 						seen = make(map[*ast.FnDecl]bool)
 					}
 					seen[fn] = true
-					changed = c.mayChangeAggregates(fn.Body, seen)
+					changed = c.mayChangeQueryState(fn.Body, seen)
 				}
 				return
 			}

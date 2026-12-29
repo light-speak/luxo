@@ -37,6 +37,9 @@ func (a *loadDemandAnalysis) expressionValue(expr ast.Expr) []loadOrigin {
 		if value.Op == "?" {
 			return origins
 		}
+		if structuredReceive(value) {
+			return channelPayloads(origins)
+		}
 		a.consume(origins)
 	case *ast.ElvisExpr:
 		left := a.expression(value.Left)
@@ -66,7 +69,7 @@ func (a *loadDemandAnalysis) expressionValue(expr ast.Expr) []loadOrigin {
 	case *ast.TransactionExpr:
 		return a.block(value.Body, nil, true, false)
 	case *ast.AsyncExpr:
-		a.consume(a.conditionalBlock(value.Body, nil, true, false))
+		a.asyncBlock(value.Body)
 	case *ast.AwaitExpr:
 		return a.awaitValue(value)
 	case *ast.YieldExpr:
@@ -90,6 +93,10 @@ func (a *loadDemandAnalysis) awaitValue(await *ast.AwaitExpr) []loadOrigin {
 }
 
 func (a *loadDemandAnalysis) binary(value *ast.BinaryExpr) {
+	if structuredSend(value) {
+		a.sendChannel(value)
+		return
+	}
 	if value.Op == "==" || value.Op == "!=" {
 		if isNullLiteral(value.Left) || isNullLiteral(value.Right) {
 			a.presence(a.expression(value.Left))
@@ -284,6 +291,7 @@ func (a *loadDemandAnalysis) consumeCallArguments(call *ast.CallExpr) bool {
 		fn = a.functions[ident.Name]
 	}
 	var bound map[string][]loadOrigin
+	compiled := isCompiledLocalFunction(fn)
 	external := false
 	next := 0
 	for _, arg := range call.Args {
@@ -292,10 +300,13 @@ func (a *loadDemandAnalysis) consumeCallArguments(call *ast.CallExpr) bool {
 		if len(origins) == 0 {
 			continue
 		}
+		if !compiled && a.channels != nil {
+			a.exposeChannels(origins)
+		}
 		if !external && len(a.external) != 0 && fn != nil && fn.ReturnType != nil && inferred.StructuredType(fn.ReturnType.Name) {
 			external = a.hasExternalStorage(origins)
 		}
-		if !isCompiledLocalFunction(fn) || fn.ReturnType == nil || inferred.StructuredType(fn.ReturnType.Name) || hasVariadicParameter(fn) {
+		if !compiled || fn.ReturnType == nil || inferred.StructuredType(fn.ReturnType.Name) || hasVariadicParameter(fn) {
 			a.consume(origins)
 			continue
 		}
@@ -487,7 +498,16 @@ func (a *loadDemandAnalysis) when(value *ast.WhenExpr) []loadOrigin {
 	a.consume(a.expression(value.Subject))
 	var result []loadOrigin
 	for _, branch := range value.Branches {
-		a.consume(a.expression(branch.Condition))
+		origins := a.expression(branch.Condition)
+		if structuredReceive(branch.Condition) {
+			if body, block := branch.Body.(*ast.LambdaExpr); block && len(body.Params) != 0 {
+				result = append(result, a.conditionalBlock(body.Body, lambdaOriginBindings(body, origins), true, false)...)
+			} else {
+				result = append(result, a.branch(branch.Body)...)
+			}
+			continue
+		}
+		a.consume(origins)
 		result = append(result, a.branch(branch.Body)...)
 	}
 	return append(result, a.branch(value.Else)...)

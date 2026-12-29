@@ -96,3 +96,32 @@ func BenchmarkMergeReadOnly(b *testing.B) {
 		}
 	})
 }
+
+func BenchmarkWithoutLoadedRelation(b *testing.B) {
+	loaded, err := Parse("id,parent{id,name,parent{name}}")
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, fields string
+		remaining    int
+	}{
+		{"first", "parent{name},id", 1},
+		{"middle", "name,parent{parent{name}},id", 2},
+		{"partial", "parent{parent{id}}", 1},
+		{"unrelated", "name,id", 2},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			fields, err := Parse(tc.fields)
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if got := WithoutLoadedRelation(fields, loaded, "parent", false); len(got) != tc.remaining {
+					b.Fatal("wrong outstanding selection")
+				}
+			}
+		})
+	}
+}

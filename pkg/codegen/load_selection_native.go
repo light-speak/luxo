@@ -92,9 +92,21 @@ func (a *loadDemandAnalysis) nativeWriteback(call *ast.CallExpr, fn *ast.FnDecl)
 		if len(values) == 0 {
 			continue
 		}
+		if a.channels != nil {
+			a.exposeChannels(values)
+		}
 		a.consumeOrigins(values, nil, true)
 		if index >= 0 && index < len(fn.Params) {
 			typ := fn.Params[index].Type
+			// A native receiver can return a queued pointer, including
+			// one nested in a record. Follow this channel's own sends.
+			for structuredChannel(typ) {
+				typ = typ.TypeArgs[0]
+				values = channelPayloads(values)
+			}
+			if len(values) == 0 {
+				continue
+			}
 			if a.nativeDecl(typ.Name) != nil {
 				if typ.IsList {
 					values = a.nativeListOrigins(values, true)
