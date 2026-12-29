@@ -17,7 +17,7 @@ type Summary struct {
 	Passed          []string
 	Failed          []string
 	Skipped         []string
-	FailedSubtests  []string // Failed subtests without a completed top-level result.
+	FailedSubtests  []string // Observed failures for a name with an outstanding parent result.
 	PackageFailures []string
 	BuildFailures   []string
 	Packages        int
@@ -205,12 +205,8 @@ func (p *packageRun) finishTest(event goEvent, result outcome) error {
 		return nil
 	}
 	if results, ok := p.overlapping[root]; ok {
-		if result == failed && len(children.failed) != 0 {
-			// Earlier failures could belong to the instance that just finished.
-			// Preserve child failures reported after this parent result.
-			children.failed = nil
-			p.children[root] = children
-		}
+		// A completed sibling cannot identify the owner of an earlier
+		// child failure. Keep all failures until the entire group ends.
 		return p.finishOverlappingTests(event.Package, root, append(results, result), children)
 	}
 	if children.pending != 0 {

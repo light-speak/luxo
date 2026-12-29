@@ -308,7 +308,7 @@ func (report appTestReport) write(out io.Writer, asJSON bool) error {
 	}
 	_, err := fmt.Fprintf(out, "Go application tests %s (%d passed, %d failed, %d skipped)\n", report.Status, len(report.Passed), len(report.Failed), len(report.Skipped))
 	if err == nil && len(report.FailedSubtests) > 0 {
-		_, err = fmt.Fprintf(out, "Observed subtest failures without a top-level result\n%s\n", strings.Join(report.FailedSubtests, "\n"))
+		_, err = fmt.Fprintf(out, "Observed subtest failures for incomplete top-level tests\n%s\n", strings.Join(report.FailedSubtests, "\n"))
 	}
 	return err
 }

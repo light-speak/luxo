@@ -235,9 +235,16 @@ func TestReadGoRepeatedTestNamesAndSubtests(t *testing.T) {
 			failedSubtests: []string{id + "/child"}, issue: "incomplete events",
 		},
 		{
-			name:   "unfinished overlapping parent may share a known failure",
-			events: []string{start, run, run, runChild, failChild, fail, packageFail},
-			failed: []string{id}, issue: "incomplete events",
+			name:           "overlapping names leave child attribution open",
+			events:         []string{start, run, run, runChild, failChild, fail, packageFail},
+			failed:         []string{id},
+			failedSubtests: []string{id + "/child"}, issue: "incomplete events",
+		},
+		{
+			name:           "both child failures before one parent exits",
+			events:         []string{start, run, run, runEarlyChild, failEarlyChild, runChild, failChild, fail, packageFail},
+			failed:         []string{id},
+			failedSubtests: []string{id + "/child", id + "/early"}, issue: "incomplete events",
 		},
 		{
 			name:           "unfinished overlapping parent fails after sibling completion",
@@ -246,10 +253,10 @@ func TestReadGoRepeatedTestNamesAndSubtests(t *testing.T) {
 			failedSubtests: []string{id + "/child"}, issue: "incomplete events",
 		},
 		{
-			name:           "sibling completion can explain only the earlier child failure",
+			name:           "incomplete overlap preserves failures before and after the sibling result",
 			events:         []string{start, run, run, runEarlyChild, failEarlyChild, fail, runChild, failChild, packageFail},
 			failed:         []string{id},
-			failedSubtests: []string{id + "/child"}, issue: "incomplete events",
+			failedSubtests: []string{id + "/child", id + "/early"}, issue: "incomplete events",
 		},
 		{
 			name:   "parallel declarations with passing subtest",

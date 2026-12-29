@@ -246,7 +246,7 @@ func (s Selection) Verify(result Summary) error {
 		}
 	}
 	if len(missing) != 0 {
-		return fmt.Errorf("Go test did not run %s", strings.Join(missing, ", "))
+		return fmt.Errorf("Go test missing completed result for %s", strings.Join(missing, ", "))
 	}
 	return errors.New("Go test ran more cases than selected")
 }

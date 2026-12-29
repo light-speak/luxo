@@ -162,3 +162,12 @@ func TestSelectCannotExpandDirectoryPatterns(t *testing.T) {
 		t.Fatalf("full application run: %+v / %v", all, err)
 	}
 }
+
+func TestSelectionMissingResultForRepeatedDeclaration(t *testing.T) {
+	const id = "example/app/TestShared"
+	selection := Selection{tests: []string{id, id}}
+	err := selection.Verify(Summary{Failed: []string{id}, FailedSubtests: []string{id + "/external"}})
+	if err == nil || !strings.Contains(err.Error(), "missing completed result for "+id) {
+		t.Fatalf("a missing result does not imply a test never started: %v", err)
+	}
+}
