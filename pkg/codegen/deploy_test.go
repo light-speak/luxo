@@ -3,6 +3,7 @@ package codegen
 import (
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -84,13 +85,13 @@ func TestGeneratedToolchainMatchesCoreModule(t *testing.T) {
 		t.Fatalf("new projects must use the core Go version %s", version)
 	}
 	want := "FROM golang:" + version + "-alpine AS builder\n"
-	if !strings.Contains(string(generateDockerfile([]moduleInfo{{name: "user"}}, nil)), want) {
+	if !strings.Contains(string(generateDockerfile([]moduleInfo{{name: "user"}}, nil, dockerEntryPaths{})), want) {
 		t.Fatalf("generated Dockerfile must use the core Go version %s", version)
 	}
 }
 
 func TestGenerateDockerfileStagesOptionalMigrations(t *testing.T) {
-	dockerfile := string(generateDockerfile([]moduleInfo{{name: "user"}, {name: "post"}}, nil))
+	dockerfile := string(generateDockerfile([]moduleInfo{{name: "user"}, {name: "post"}}, nil, dockerEntryPaths{}))
 	mkdir := strings.Index(dockerfile, "mkdir -p /app/migrations")
 	projectCopy := strings.Index(dockerfile, "COPY . .\n")
 	migrationCopy := "COPY --from=builder /app/migrations/ /app/migrations/\n"
@@ -598,7 +599,7 @@ func TestGenerateDockerfile_MultiModuleBuildStages(t *testing.T) {
 		{name: "payment"},
 		{name: "order"},
 	}
-	df := string(generateDockerfile(modules, nil))
+	df := string(generateDockerfile(modules, nil, dockerEntryPaths{}))
 
 	// Each module should have a build stage + runtime stage
 	for _, m := range modules {
@@ -616,5 +617,143 @@ func TestGenerateDockerfile_MultiModuleBuildStages(t *testing.T) {
 	}
 	if !strings.Contains(df, "FROM alpine:3.24 AS gateway-run") {
 		t.Error("missing gateway runtime stage")
+	}
+}
+
+func TestComposeEntrySpellingAndImageNames(t *testing.T) {
+	result := makeHelmResult("Post", "Gateway", "Builder", "Order_Items")
+	files, err := GenerateDeployFilesChecked(result, "shop", EntryBackends{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dockerfile, manifest := string(files.Dockerfile), string(files.DockerCompose)
+	for _, tc := range []struct{ service, stage, directory string }{
+		{"post", "post", "lucis/Post"},
+		{"module-gateway", "module-gateway", "lucis/modules/Gateway"},
+		{"builder", "module-builder", "lucis/Builder"},
+		{"order_items", "order_items", "lucis/Order_Items"},
+	} {
+		if !strings.Contains(dockerfile, "FROM builder AS "+tc.stage+"\nRUN CGO_ENABLED=0 go build -o /service ./"+tc.directory+"/\n") ||
+			!strings.Contains(dockerfile, " AS "+tc.stage+"-run\n") ||
+			!strings.Contains(dockerfile, "COPY --from="+tc.stage+" /service") {
+			t.Errorf("wrong Docker path or stage for %+v", tc)
+		}
+		if !strings.Contains(manifest, "\n  "+tc.service+":\n    build: { context: ., target: "+tc.stage+"-run }") ||
+			!strings.Contains(manifest, "\n      "+tc.service+": { condition: service_started }") {
+			t.Errorf("incorrect service mapping for %+v", tc)
+		}
+	}
+	if !strings.Contains(manifest, "POST_SERVICE_ADDR: \"${POST_SERVICE_ADDR:-post:9000}\"") {
+		t.Error("the RPC client must address the emitted service")
+	}
+}
+
+func TestComposeResolvesOnlySpellingOfEntryDirectories(t *testing.T) {
+	result := makeHelmResult("Post", "App")
+	files, err := GenerateDeployFilesWithOptions(result, "example", ComposeOptions{
+		EntryDirectory: func(dir string) (string, error) { return strings.ToUpper(dir), nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, physical := range []string{"LUCIS/POST", "LUCIS/MODULES/APP", "LUCIS/GATEWAY"} {
+		if !strings.Contains(string(files.Dockerfile), "go build -o /service ./"+physical+"/\n") {
+			t.Errorf("Docker build omitted %s", physical)
+		}
+	}
+	for _, dir := range []string{"lucis/Post", "lucis/gateway"} {
+		for _, fail := range []bool{true, false} {
+			resolve := func(s string) (string, error) {
+				if s != dir {
+					return s, nil
+				}
+				if fail {
+					return "", fmt.Errorf("failed to inspect %s", dir)
+				}
+				return "lucis/other", nil
+			}
+			files, err = GenerateDeployFilesWithOptions(result, "example", ComposeOptions{EntryDirectory: resolve})
+			if files != nil || err == nil || !strings.Contains(err.Error(), dir) {
+				t.Errorf("unexpected resolution result for %q, fail %v: %v", dir, fail, err)
+			}
+		}
+	}
+}
+
+func TestUnusableDockerSeparatorsKeepModuleIdentity(t *testing.T) {
+	modules := []string{"_Shop", "Shop_", "Shop___Parts", "shop", "shop__parts", "shop_parts", "___", "_Gateway", "_1worker", "__0", "_3" + strings.Repeat("a", 64)}
+	for _, names := range [][]string{modules, {"_worker"}, {"worker_"}, {"worker___parts"}} {
+		checkExternalImageNames(t, names)
+	}
+}
+
+func checkExternalImageNames(t *testing.T, modules []string) {
+	t.Helper()
+	result := makeHelmResult(modules...)
+	built, err := GenerateDeployFilesChecked(result, "probe", EntryBackends{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chart, err := GenerateHelmFilesChecked(result, "probe", EntryBackends{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config struct {
+		Services map[string]struct {
+			Build       struct{ Target string }
+			Environment map[string]string
+			DependsOn   map[string]struct{} `yaml:"depends_on"`
+		}
+	}
+	if err := yaml.Unmarshal(built.DockerCompose, &config); err != nil {
+		t.Fatal(err)
+	}
+	gateway := config.Services["gateway"]
+	known := map[string]string{"gateway": "gateway"}
+	// This repository component is also a Dockerfile build stage.
+	valid := regexp.MustCompile(`^[a-z][a-z0-9]*((_|__|-+)[a-z0-9]+)*$`)
+	for _, module := range modules {
+		tmpl := string(chart.Files["templates/module-"+module+"-deployment.yaml"])
+		_, tail, found := strings.Cut(tmpl, "{{ .Values.image.repository }}/")
+		image, _, tag := strings.Cut(tail, ":{{ .Values.image.tag }}")
+		if !found || !tag || !valid.MatchString(image) || known[image] != "" {
+			t.Errorf("module %q has invalid or shared image %q", module, image)
+			continue
+		}
+		known[image] = module
+		if got := config.Services[image].Build.Target; got != image+"-run" {
+			t.Errorf("%s build target %q does not match %q", module, got, image)
+		}
+		if _, ok := gateway.DependsOn[image]; !ok {
+			t.Errorf("gateway missing dependency %q", image)
+		}
+		if !strings.Contains(string(built.Dockerfile), "FROM builder AS "+image+"\nRUN CGO_ENABLED=0 go build -o /service ./lucis/"+module+"/\n") {
+			t.Errorf("missing build for %s as %s", module, image)
+		}
+		if image != module {
+			key := strings.ToUpper(module) + "_SERVICE_ADDR"
+			if got := gateway.Environment[key]; got != "${"+key+":-"+image+":9000}" {
+				t.Errorf("%s maps to %q", key, got)
+			}
+		}
+		if !strings.Contains(tmpl, ".Values.modules."+module+".port") {
+			t.Errorf("lost original values key for %q", module)
+		}
+		if one := GenerateHelmFiles(makeHelmResult(module), "probe"); !strings.Contains(string(one.Files["templates/module-"+module+"-deployment.yaml"]), "{{ .Values.image.repository }}/"+image+":") {
+			t.Errorf("adding a sibling retargeted image for %q", module)
+		}
+	}
+}
+
+func TestDockerAliasesStayWithinOneDNSLabel(t *testing.T) {
+	lower := "worker___" + strings.Repeat("archive", 11)
+	for _, spelling := range []string{lower, "_" + strings.Repeat("_", 128), "_1worker", "123", "_3" + strings.Repeat("a", 64), "_worker", "worker_", "worker___archive"} {
+		name := dockerModuleName(spelling)
+		if !isHelmModuleLabel(name) || name == spelling {
+			t.Errorf("invalid DNS label %q for module %q", name, spelling)
+		}
+	}
+	if dockerModuleName(lower) == dockerModuleName(lower+"b") {
+		t.Fatal("truncation reused the image for a different module")
 	}
 }

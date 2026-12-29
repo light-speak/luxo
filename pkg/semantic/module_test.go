@@ -191,6 +191,121 @@ func TestAdjacentOriginDirectoriesShareLexicalRoot(t *testing.T) {
 	}
 }
 
+func TestModuleRPCAddressCollision(t *testing.T) {
+	for _, sample := range []struct {
+		label, root, first, second, firstName, secondName, key string
+	}{
+		{"case", "", "origin/Foo/main.luxo", "origin/foo.luxo", "Foo", "foo", "FOO_SERVICE_ADDR"},
+		{"reverse case", "", "origin/foo.luxo", "origin/Foo/main.luxo", "foo", "Foo", "FOO_SERVICE_ADDR"},
+		{"unicode uppercase mapping", "", "origin/σ.luxo", "origin/ς/main.luxo", "σ", "ς", "Σ_SERVICE_ADDR"},
+		{"explicit source root", "/project/sources", "/project/sources/Foo.luxo", "/project/sources/foo/main.luxo", "Foo", "foo", "FOO_SERVICE_ADDR"},
+		{"common module", "", "origin/common.luxo", "origin/Common/main.luxo", "common", "Common", "COMMON_SERVICE_ADDR"},
+	} {
+		t.Run(sample.label, func(t *testing.T) {
+			first := parseFileWithName(t, "api first(): Int { return 1 }", sample.first)
+			second := parseFileWithName(t, "api second(): Int { return 2 }", sample.second)
+			result := AnalyzeWithOptions([]*ast.File{first, second}, Options{ModuleIsolation: true, SourceRoot: sample.root})
+			if len(result.Errors) != 1 {
+				t.Fatalf("expected one module collision, got %v", result.Errors)
+			}
+			issue := result.Errors[0]
+			if issue.Pos.File != second.Name || issue.Pos.Line != 1 || issue.Pos.Col != 1 {
+				t.Errorf("module collision location = %+v", issue.Pos)
+			}
+			for _, part := range []string{sample.first, sample.second, fmt.Sprintf("%q", sample.firstName), fmt.Sprintf("%q", sample.secondName), sample.key} {
+				if !strings.Contains(issue.Message, part) {
+					t.Errorf("module collision %q does not include %q", issue.Message, part)
+				}
+			}
+		})
+	}
+}
+
+func TestModuleRPCAddressIsolation(t *testing.T) {
+	for _, sample := range []struct {
+		label, root     string
+		paths           []string
+		moduleIsolation bool
+	}{
+		{"different project roots", "", []string{"/one/origin/Foo.luxo", "/two/origin/foo/main.luxo"}, true},
+		{"standalone siblings", "", []string{"/one/Foo.luxo", "/one/foo.luxo"}, true},
+		{"outside explicit source root", "/one/source", []string{"/one/source/Foo.luxo", "/one/source-other/foo.luxo"}, true},
+		{"unisolated", "", []string{"origin/Foo/main.luxo", "origin/foo.luxo"}, false},
+		{"same module across files and common", "", []string{"origin/Foo.luxo", "origin/Foo/main.luxo", "origin/common/config.luxo", "origin/abc.luxo"}, true},
+		{"single mixed-case module", "", []string{"origin/Foo.luxo"}, true},
+	} {
+		t.Run(sample.label, func(t *testing.T) {
+			files := make([]*ast.File, len(sample.paths))
+			for i, path := range sample.paths {
+				files[i] = parseFileWithName(t, fmt.Sprintf("api read%d(): Int { return %d }", i, i), path)
+			}
+			expectNoErrors(t, AnalyzeWithOptions(files, Options{ModuleIsolation: sample.moduleIsolation, SourceRoot: sample.root}))
+		})
+	}
+}
+
+func TestModuleRPCAddressCollisionReportsSpellingOnce(t *testing.T) {
+	files := []*ast.File{
+		{Name: "origin/foo.luxo"},
+		{Name: "origin/foo/helpers.luxo"},
+		{Name: "origin/Foo/main.luxo"},
+		{Name: "origin/Foo/extra.luxo"},
+		{Name: "origin/FOO/main.luxo"},
+	}
+	result := New().AnalyzeWithModules(files)
+	if len(result.Errors) != 2 || result.Errors[0].Pos.File != files[2].Name || result.Errors[1].Pos.File != files[4].Name {
+		t.Fatalf("expected one diagnostic per additional spelling, got %v", result.Errors)
+	}
+}
+
+func TestModuleRPCAddressCollisionAllocations(t *testing.T) {
+	for _, sample := range []struct {
+		name, first, last string
+	}{
+		{"lowercase", "shop0", "shop15"},
+		{"mixed first", "Shop0", "shop15"},
+		{"mixed last", "shop0", "Shop15"},
+		{"mixed module with two files", "Shop0", "Shop0"},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			files := make([]*ast.File, 16)
+			files[0] = &ast.File{Name: "origin/" + sample.first + "/main.luxo"}
+			for i := 1; i < len(files)-1; i++ {
+				files[i] = &ast.File{Name: fmt.Sprintf("origin/shop%d.luxo", i)}
+			}
+			files[len(files)-1] = &ast.File{Name: "origin/" + sample.last + "/extra.luxo"}
+			analyzer := &Analyzer{moduleMap: BuildFileModuleMap(files)}
+			if allocations := testing.AllocsPerRun(20, func() {
+				analyzer.checkModuleAddressCollisions(files, "")
+			}); allocations != 0 {
+				t.Errorf("valid module names allocated %g times", allocations)
+			}
+			if len(analyzer.errors) != 0 {
+				t.Fatal(analyzer.errors)
+			}
+		})
+	}
+}
+
+func TestModuleRPCAddressCollisionWithOneMixedSpelling(t *testing.T) {
+	files := []*ast.File{
+		{Name: "origin/Shop/main.luxo"},
+		{Name: "origin/warehouse.luxo"},
+		{Name: "origin/Shop/extra.luxo"},
+		{Name: "origin/shop.luxo"},
+		{Name: "origin/shop/extra.luxo"},
+	}
+	analyzer := &Analyzer{moduleMap: BuildFileModuleMap(files)}
+	analyzer.checkModuleAddressCollisions(files, "")
+	if len(analyzer.errors) != 1 {
+		t.Fatalf("expected one module collision, got %v", analyzer.errors)
+	}
+	issue := analyzer.errors[0]
+	if issue.Pos.File != files[3].Name || !strings.Contains(issue.Message, files[0].Name) || !strings.Contains(issue.Message, "SHOP_SERVICE_ADDR") {
+		t.Errorf("module collision lost its first source or address: %+v", issue)
+	}
+}
+
 // ========== Cross-Module Visibility Tests ==========
 
 func TestDeclarationsWithoutModulesLeaveVisibilityIndexesEmpty(t *testing.T) {

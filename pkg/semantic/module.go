@@ -3,8 +3,10 @@ package semantic
 import (
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/token"
 )
 
 // ModuleInfo describes which module a file belongs to.
@@ -112,12 +114,99 @@ func newSourceRoot(directory string) sourceRoot {
 
 func (root sourceRoot) module(filename string) ModuleInfo {
 	if root != "" {
-		rel, ok := strings.CutPrefix(filepath.ToSlash(filepath.Clean(filename)), string(root))
-		if ok && (strings.HasPrefix(rel, "/") || strings.HasSuffix(string(root), "/")) {
-			return relativeModule(strings.TrimPrefix(rel, "/"))
+		if rel, ok := root.relative(filename); ok {
+			return relativeModule(rel)
 		}
 	}
 	return fileModuleInfo(filename)
+}
+
+func (root sourceRoot) relative(filename string) (string, bool) {
+	rel, ok := strings.CutPrefix(filepath.ToSlash(filepath.Clean(filename)), string(root))
+	return strings.TrimPrefix(rel, "/"), ok && (strings.HasPrefix(rel, "/") || strings.HasSuffix(string(root), "/"))
+}
+
+func (root sourceRoot) projectDirectory(filename string) string {
+	if root == "" {
+		return OriginDirectory(filename)
+	}
+	if _, ok := root.relative(filename); ok {
+		return string(root)
+	}
+	return ""
+}
+
+func (a *Analyzer) checkModuleAddressCollisions(files []*ast.File, root sourceRoot) {
+	// Distinct lowercase ASCII names cannot share an address. One spelling
+	// containing ASCII uppercase letters only needs a pass for its lowercase form.
+	var mixed string
+	for _, file := range files {
+		name := a.fileModule(file.Name)
+		if name == mixed {
+			continue
+		}
+		uppercase := false
+		for i := range len(name) {
+			ch := name[i]
+			if ch >= utf8.RuneSelf {
+				// Unicode lowercase spellings can share an uppercase form.
+				a.reportModuleAddressCollisions(files, root)
+				return
+			}
+			if ch >= 'A' && ch <= 'Z' {
+				uppercase = true
+			}
+		}
+		if uppercase {
+			if mixed != "" {
+				a.reportModuleAddressCollisions(files, root)
+				return
+			}
+			mixed = name
+		}
+	}
+	if mixed == "" {
+		return
+	}
+	for _, file := range files {
+		name := a.fileModule(file.Name)
+		if name != mixed && strings.EqualFold(name, mixed) {
+			a.reportModuleAddressCollisions(files, root)
+			return
+		}
+	}
+}
+
+func (a *Analyzer) reportModuleAddressCollisions(files []*ast.File, root sourceRoot) {
+	type moduleKey struct{ origin, name string }
+	type moduleSource struct{ name, file string }
+	owners := make(map[moduleKey]moduleSource)
+	var reported map[moduleKey]bool
+	for _, file := range files {
+		origin := root.projectDirectory(file.Name)
+		if origin == "" {
+			continue
+		}
+		name := a.fileModule(file.Name)
+		address := strings.ToUpper(name)
+		key := moduleKey{origin, address}
+		first, exists := owners[key]
+		if !exists {
+			owners[key] = moduleSource{name, file.Name}
+			continue
+		}
+		key.name = name
+		if first.name == name || reported[key] {
+			continue
+		}
+		if reported == nil {
+			reported = make(map[moduleKey]bool)
+		}
+		reported[key] = true
+		a.addError(token.Position{File: file.Name, Line: 1, Col: 1},
+			"modules %[1]q (%[2]s) and %[3]q (%[4]s) use the same RPC address variable %[5]s / 模块 %[1]q（%[2]s）和 %[3]q（%[4]s）使用同一个 RPC 地址变量 %[5]s",
+			first.name, first.file, name, file.Name, address+"_SERVICE_ADDR")
+	}
 }
 
 // ModuleForFile uses the same source root as the completed analysis.

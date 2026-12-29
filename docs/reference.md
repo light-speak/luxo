@@ -1000,6 +1000,14 @@ If a previously applied file has a mixed `DOWN` section, leave its recorded file
 
 Standalone PostgreSQL statements and migration-history changes commit separately. An error can mean the statement returned without a confirmed success, PostgreSQL returned success but the history change remained uncommitted, or the history commit could not be confirmed. Check the affected database objects and the migration history before retrying.
 
+### Module names in Docker and Helm
+
+After a case-only module rename, regenerate the application and deployment files on the same checkout. Docker builds from the directory spelling stored on disk. For a module named `Post`, Compose uses service `post` and target `post-run`. Helm uses image path `post` and keeps the key `modules.Post`. Reserved names may get an alias. The RPC contract still uses `Post`. Check service overrides and published image names before rolling out.
+
+A leading or trailing underscore, or three or more consecutive underscores, requires a Docker alias. Luxo generates a readable prefix and a stable 16-digit hexadecimal suffix. Use the generated build targets and image paths when publishing. Single and double underscores between words stay intact.
+
+Module names must map to distinct service addresses. For example, `Post` and `post` would both read `POST_SERVICE_ADDR`. Rename one of them before generating the project.
+
 ### Helm startup and migrations
 
 Regenerate the chart with `luxo deploy helm` after upgrading the CLI. Keep overrides in a separate values file. Each module checks `/health` every 5 seconds during startup and allows 60 consecutive failures (about 5 minutes). After startup, `/health` checks liveness and `/ready` controls traffic. The gateway keeps its existing probes.

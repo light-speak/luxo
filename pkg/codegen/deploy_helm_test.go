@@ -966,6 +966,56 @@ func TestHelmModuleNamesPreserveExternalReferences(t *testing.T) {
 	}
 }
 
+func TestHelmModuleImageNamesUseLowercase(t *testing.T) {
+	chart, err := GenerateHelmFilesChecked(makeHelmResult("Post", "Order_Items", "order__items", "Gateway", "user"), "My_App", EntryBackends{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sample := range []struct{ module, image, resource string }{
+		{"Post", "post", "post"},
+		{"Order_Items", "order_items", "order-items"},
+		{"order__items", "order__items", "order-items-2"},
+		{"Gateway", "module-gateway", "module-gateway"},
+		{"user", "user", "user"},
+	} {
+		path := "templates/module-" + sample.module + "-deployment.yaml"
+		for _, expected := range []string{
+			`image: "{{ .Values.image.repository }}/` + sample.image + `:{{ .Values.image.tag }}"`,
+			`name: {{ include "luxo.resourceName" (list . "` + sample.resource + `") }}`,
+			".Values.modules." + sample.module + ".replicas",
+		} {
+			if !bytes.Contains(chart.Files[path], []byte(expected)) {
+				t.Errorf("%s does not contain %q", path, expected)
+			}
+		}
+	}
+	if !bytes.Contains(chart.Files["values.yaml"], []byte("  repository: \"my-app\"\n")) {
+		t.Error("the default image repository must use the normalized project name")
+	}
+	t.Run("rendered", func(t *testing.T) {
+		render := renderHelmDeployment(t, chart)
+		for _, sample := range []struct {
+			flags    []string
+			image    string
+			replicas string
+		}{
+			{nil, "my-app/order_items:latest", "2"},
+			{[]string{"--set-string", "image.repository=Registry.Example.com/custom/team,image.tag=ReleaseCandidate",
+				"--set", "modules.Order_Items.replicas=5"}, "Registry.Example.com/custom/team/order_items:ReleaseCandidate", "5"},
+		} {
+			data, err := render("module-Order_Items", sample.flags...)
+			if err != nil {
+				t.Fatalf("helm template: %v\n%s", err, data)
+			}
+			for _, expected := range []string{`image: "` + sample.image + `"`, "replicas: " + sample.replicas} {
+				if !bytes.Contains(data, []byte(expected+"\n")) {
+					t.Errorf("deployment does not contain %q", expected)
+				}
+			}
+		}
+	})
+}
+
 func TestHelmModuleLabelBoundsAndStability(t *testing.T) {
 	long := strings.Repeat("long", 17)
 	modules := []moduleInfo{{name: "order_items"}, {name: "order__items"}, {name: "order-items"},

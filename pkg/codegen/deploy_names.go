@@ -1,6 +1,8 @@
 package codegen
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"strconv"
 	"strings"
 	"unicode"
@@ -15,7 +17,7 @@ func deploymentKeySize(module string) int {
 	return size
 }
 
-// Aliases only contain modules whose emitted names would collide in this target.
+// Aliases contain only names that differ in the deployment target.
 type deploymentAliases map[string]string
 
 func (aliases deploymentAliases) name(module string) string {
@@ -28,7 +30,17 @@ func (aliases deploymentAliases) name(module string) string {
 }
 
 func planDeploymentAliases(modules []moduleInfo, suffix string, system ...string) deploymentAliases {
-	if !deploymentNamesMayCollide(modules, suffix, system) {
+	return planTargetAliases(modules, suffix, system, false)
+}
+
+// Compose derives image names from services. Docker stages must also agree
+// with the normalized names that Compose uses as build targets.
+func planComposeAliases(modules []moduleInfo, suffix string, system ...string) deploymentAliases {
+	return planTargetAliases(modules, suffix, system, true)
+}
+
+func planTargetAliases(modules []moduleInfo, suffix string, system []string, lowercase bool) deploymentAliases {
+	if !deploymentNamesMayCollide(modules, suffix, system, lowercase) {
 		return nil
 	}
 	claimed := make(map[string]bool, len(system)+len(modules))
@@ -44,11 +56,17 @@ func planDeploymentAliases(modules []moduleInfo, suffix string, system ...string
 	var aliases deploymentAliases
 	for _, module := range modules {
 		name := strings.ToLower(module.name)
-		if deploymentNameTaken(claimed, name, suffix) {
+		if lowercase {
+			name = dockerModuleName(name)
+		}
+		collision := deploymentNameTaken(claimed, name, suffix)
+		if collision {
+			name = availableDeploymentAlias(name, suffix, claimed, natural)
+		}
+		if collision || lowercase && name != module.name {
 			if aliases == nil {
 				aliases = make(deploymentAliases)
 			}
-			name = availableDeploymentAlias(name, suffix, claimed, natural)
 			aliases[module.name] = name
 		}
 		reserveDeploymentName(claimed, name, suffix)
@@ -56,10 +74,41 @@ func planDeploymentAliases(modules []moduleInfo, suffix string, system ...string
 	return aliases
 }
 
-func deploymentNamesMayCollide(modules []moduleInfo, suffix string, system []string) bool {
+// Docker repository components admit one or two interior underscores.
+// Derive aliases from the spelling alone so adding a sibling cannot change
+// which repository a deployment pulls from. Preserve valid existing images.
+func needsImageAlias(name string) bool {
+	return len(name) > 0 && name[0] >= '0' && name[0] <= '9' || strings.HasPrefix(name, "_") || strings.HasSuffix(name, "_") || strings.Contains(name, "___")
+}
+
+func dockerModuleName(lower string) string {
+	if !needsImageAlias(lower) {
+		return lower
+	}
+	return normalizedDeploymentLabel(lower, true)
+}
+
+// Keep the readable prefix and derive the suffix from the full input,
+// including any part that is truncated or collapsed during normalization.
+func normalizedDeploymentLabel(raw string, withDigest bool) string {
+	name := normalizeHelmLabel(raw)
+	if name == "" {
+		name = "module"
+	} else if withDigest && name[0] >= '0' && name[0] <= '9' {
+		// The image component is also a Dockerfile stage, which must start with a letter.
+		name = "module-" + name
+	}
+	if !withDigest && len(name) <= helmLabelLimit {
+		return name
+	}
+	digest := sha256.Sum256([]byte(raw))
+	return fmt.Sprintf("%s-%x", strings.TrimRight(name[:min(len(name), helmLabelLimit-17)], "-"), digest[:8])
+}
+
+func deploymentNamesMayCollide(modules []moduleInfo, suffix string, system []string, lowercase bool) bool {
 	for _, module := range modules {
 		name := strings.ToLower(module.name)
-		if name != module.name || suffix != "" && strings.HasSuffix(name, suffix) {
+		if name != module.name || lowercase && needsImageAlias(name) || suffix != "" && strings.HasSuffix(name, suffix) {
 			return true
 		}
 		for _, reserved := range system {

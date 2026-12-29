@@ -2,7 +2,6 @@ package codegen
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"fmt"
 	"maps"
 	"regexp"
@@ -85,7 +84,7 @@ func assignHelmResourceNames(modules []moduleInfo, images deploymentAliases) dep
 	names := make(deploymentAliases, len(images)+len(normalize))
 	maps.Copy(names, images)
 	for _, module := range normalize {
-		name := normalizedHelmModuleLabel(images.name(module))
+		name := normalizedDeploymentLabel(images.name(module), false)
 		for index, base := 2, name; claimed[name]; index++ {
 			suffix := "-" + strconv.Itoa(index)
 			name = strings.TrimRight(base[:min(len(base), helmLabelLimit-len(suffix))], "-") + suffix
@@ -94,18 +93,6 @@ func assignHelmResourceNames(modules []moduleInfo, images deploymentAliases) dep
 		names[module] = name
 	}
 	return names
-}
-
-func normalizedHelmModuleLabel(raw string) string {
-	name := normalizeHelmLabel(raw)
-	if name == "" {
-		return "module"
-	}
-	if len(name) > helmLabelLimit {
-		digest := sha256.Sum256([]byte(raw))
-		return fmt.Sprintf("%s-%x", strings.TrimRight(name[:helmLabelLimit-17], "-"), digest[:8])
-	}
-	return name
 }
 
 // HelmFiles holds generated Helm chart files.
@@ -215,7 +202,8 @@ func renderHelmFiles(modules []moduleInfo, projectName string, backends helmBack
 
 	for _, m := range modules {
 		resource := names.name(m.name)
-		files["templates/module-"+m.name+"-deployment.yaml"] = generateModuleDeployment(m, resource, images.name(m.name), backends)
+		image := dockerModuleName(strings.ToLower(images.name(m.name)))
+		files["templates/module-"+m.name+"-deployment.yaml"] = generateModuleDeployment(m, resource, image, backends)
 		files["templates/module-"+m.name+"-service.yaml"] = generateModuleService(m, resource)
 	}
 

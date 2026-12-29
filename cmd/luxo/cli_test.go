@@ -2634,6 +2634,30 @@ on PostPublished { emit Indexed(value: it.value) }`,
 	} else if !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
+
+	// The Docker build receives the spelling from the directory listing, even
+	// when local lookups also work with the new module's capitalization.
+	entries, err := os.ReadDir("lucis")
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual := ""
+	for _, entry := range entries {
+		if strings.EqualFold(entry.Name(), "Post") {
+			if _, err := os.Stat(filepath.Join("lucis", entry.Name(), "main.gen.go")); err == nil {
+				actual = entry.Name()
+			}
+		}
+	}
+	if actual == "" {
+		t.Fatal("missing generated Post entry in the Docker build context")
+	}
+	if _, err := captureCLIResponse(t, runDeployCompose); err != nil {
+		t.Fatal(err)
+	}
+	assertDeployArtifactContains(t, composeDockerfile, "FROM builder AS post\n", "go build -o /service ./lucis/"+actual+"/", "AS post-run\n")
+	assertDeployArtifactContains(t, composeYAML, "\n  post:\n", "target: post-run }", "POST_SERVICE_ADDR: \"${POST_SERVICE_ADDR:-post:9000}\"", "\n      post: { condition: service_started }")
+	assertPublicationContent(t, handwritten, "handwritten\n")
 	assertPublicationContent(t, resolverPath, resolver)
 	assertCaseRenamedService(t, before.IDs().APIs["postValue"])
 }

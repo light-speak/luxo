@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/light-speak/luxo/internal/filepublish"
@@ -59,7 +61,7 @@ func runDeployComposeContext(ctx context.Context) error {
 	var deploy *codegen.DeployFiles
 	if err := withGenerationProject(ctx, func(root *os.Root) error {
 		var err error
-		deploy, err = planComposeDeployment()
+		deploy, err = planComposeDeployment(root)
 		if err != nil {
 			return err
 		}
@@ -98,7 +100,7 @@ func runDeployComposeContext(ctx context.Context) error {
 	return nil
 }
 
-func planComposeDeployment() (*codegen.DeployFiles, error) {
+func planComposeDeployment(root *os.Root) (*codegen.DeployFiles, error) {
 	backends, err := generationBackends()
 	if err != nil {
 		return nil, err
@@ -128,7 +130,119 @@ func planComposeDeployment() (*codegen.DeployFiles, error) {
 		projectName = "luxo"
 	}
 
-	return codegen.GenerateDeployFilesChecked(result, projectName, backends)
+	index := composeEntryIndex{root: root}
+	return codegen.GenerateDeployFilesWithOptions(result, projectName, codegen.ComposeOptions{
+		Backends: backends, EntryDirectory: index.directory,
+	})
+}
+
+// A directory can retain its old spelling after a case-only rename. Docker
+// archives that spelling, even if both names work on the developer's machine.
+type composeEntryIndex struct {
+	root     *os.Root
+	children map[string]composeEntryNames
+}
+
+func (index *composeEntryIndex) directory(logical string) (string, error) {
+	parent, start := ".", 0
+	for name := range strings.SplitSeq(logical, "/") {
+		names, err := index.names(parent)
+		if err != nil {
+			return "", err
+		}
+		end := start + len(name)
+		if actual := names.lookup(name); actual != name {
+			listed := path.Join(parent, actual)
+			same, err := index.sameDirectory(logical[:end], listed)
+			if err != nil {
+				return "", err
+			}
+			if same {
+				logical = listed + logical[end:]
+				end = len(listed)
+			}
+		}
+		parent, start = logical[:end], end+1
+	}
+	return logical, nil
+}
+
+// On Linux both spellings may exist, or the old directory may contain
+// only handwritten files. Never redirect to another entry.
+func (index *composeEntryIndex) sameDirectory(requested, listed string) (bool, error) {
+	expected, err := index.root.Lstat(filepath.FromSlash(requested))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	actual, err := index.root.Lstat(filepath.FromSlash(listed))
+	if err != nil {
+		return false, err
+	}
+	return os.SameFile(expected, actual), nil
+}
+
+// Sort the directory's own name slice once. The same ASCII comparison is
+// used for ordering and lookup, regardless of the number of siblings.
+type composeEntryNames []string
+
+func indexComposeEntries(entries []string) composeEntryNames {
+	slices.SortFunc(entries, compareComposeEntry)
+	return entries
+}
+
+func compareComposeEntry(a, b string) int {
+	for i := range min(len(a), len(b)) {
+		if a[i] != b[i] {
+			if d := int(lowerEntryByte(a[i])) - int(lowerEntryByte(b[i])); d != 0 {
+				return d
+			}
+		}
+	}
+	return len(a) - len(b)
+}
+
+func lowerEntryByte(c byte) byte {
+	if c >= 'A' && c <= 'Z' {
+		return c + ('a' - 'A')
+	}
+	return c
+}
+
+func (names composeEntryNames) lookup(name string) string {
+	i, found := slices.BinarySearchFunc(names, name, compareComposeEntry)
+	// Multiple spellings can coexist on a case-sensitive filesystem. Keep
+	// the requested path instead of choosing an arbitrary sibling.
+	if !found || i+1 < len(names) && compareComposeEntry(names[i+1], name) == 0 {
+		return name
+	}
+	return names[i]
+}
+
+func (index *composeEntryIndex) names(parent string) (composeEntryNames, error) {
+	if names, ok := index.children[parent]; ok {
+		return names, nil
+	}
+	// Inspect metadata solely when a candidate differs in case.
+	dir, err := index.root.Open(filepath.FromSlash(parent))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	var names composeEntryNames
+	if dir != nil {
+		entries, err := dir.Readdirnames(-1)
+		if err := errors.Join(err, dir.Close()); err != nil {
+			return nil, err
+		}
+		names = indexComposeEntries(entries)
+	}
+	if index.children == nil {
+		index.children = make(map[string]composeEntryNames)
+	}
+	index.children[parent] = names
+	return names, nil
 }
 
 const (

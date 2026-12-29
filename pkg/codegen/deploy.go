@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"bytes"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,14 +33,58 @@ func GenerateDeployFiles(result *semantic.Result, projectName string) *DeployFil
 // GenerateDeployFilesChecked produces Compose files for the same explicit
 // backend selection used to generate the cluster entry points.
 func GenerateDeployFilesChecked(result *semantic.Result, projectName string, selection EntryBackends) (*DeployFiles, error) {
+	return GenerateDeployFilesWithOptions(result, projectName, ComposeOptions{Backends: selection})
+}
+
+// ComposeOptions selects the generated backends and the source directory
+// spelling that will be present in a case-sensitive Docker build context.
+type ComposeOptions struct {
+	Backends EntryBackends
+	// EntryDirectory may change the case of a slash-separated entry path only.
+	// Nil uses the spelling derived from the logical module name.
+	EntryDirectory func(string) (string, error)
+}
+
+// GenerateDeployFilesWithOptions generates Dockerfile and Compose files for the project.
+func GenerateDeployFilesWithOptions(result *semantic.Result, projectName string, options ComposeOptions) (*DeployFiles, error) {
 	if err := validateSemanticResult(result); err != nil {
 		return nil, err
 	}
-	modules, err := selection.validatedModules(result)
+	modules, err := options.Backends.validatedModules(result)
 	if err != nil {
 		return nil, err
 	}
-	return renderDeployFiles(modules, projectName, composeBackends{selection: selection}), nil
+	var paths dockerEntryPaths
+	if options.EntryDirectory != nil && len(modules) != 0 {
+		paths.modules = make([]string, len(modules))
+		for i, module := range modules {
+			paths.modules[i], err = options.resolveDirectory(ModuleEntryDirectory(module.name))
+			if err != nil {
+				return nil, err
+			}
+		}
+		paths.gateway, err = options.resolveDirectory(gatewayDirectory)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return renderCompose(modules, projectName, composeBackends{selection: options.Backends}, paths), nil
+}
+
+func (options ComposeOptions) resolveDirectory(logical string) (string, error) {
+	physical, err := options.EntryDirectory(logical)
+	if err != nil {
+		return "", fmt.Errorf("resolve Docker entry %q: %w", logical, err)
+	}
+	if !strings.EqualFold(logical, physical) {
+		return "", fmt.Errorf("Docker entry %q is not a spelling of %q", physical, logical)
+	}
+	return physical, nil
+}
+
+type dockerEntryPaths struct {
+	modules []string
+	gateway string
 }
 
 type composeBackends struct {
@@ -67,13 +112,17 @@ const composeRateLimitSettings = `      LUXO_RATE_LIMIT_BACKEND: "redis"
 `
 
 func renderDeployFiles(modules []moduleInfo, projectName string, backends composeBackends) *DeployFiles {
+	return renderCompose(modules, projectName, backends, dockerEntryPaths{})
+}
+
+func renderCompose(modules []moduleInfo, projectName string, backends composeBackends, paths dockerEntryPaths) *DeployFiles {
 	if len(modules) == 0 {
 		return nil
 	}
 
-	stages := planDeploymentAliases(modules, "-run", "builder", "gateway", "gateway-run")
+	stages := planComposeAliases(modules, "-run", "builder", "gateway", "gateway-run")
 	return &DeployFiles{
-		Dockerfile:    generateDockerfile(modules, stages),
+		Dockerfile:    generateDockerfile(modules, stages, paths),
 		DockerCompose: generateDockerCompose(modules, projectName, backends, stages),
 	}
 }
@@ -91,7 +140,8 @@ const (
 	dockerModuleBuildPrefix = "FROM builder AS "
 	dockerBuildDirectory    = "\nRUN CGO_ENABLED=0 go build -o /service ./"
 	dockerBuildSuffix       = "/\n\n"
-	dockerGatewayBuild      = "FROM builder AS gateway" + dockerBuildDirectory + "lucis/gateway" + dockerBuildSuffix
+	gatewayDirectory        = "lucis/gateway"
+	dockerGatewayPrefix     = "FROM builder AS gateway" + dockerBuildDirectory
 	dockerRuntimeImage      = "alpine:3.24"
 	dockerModuleRunPrefix   = "FROM " + dockerRuntimeImage + " AS "
 	dockerServiceSource     = "-run\nWORKDIR /app\nCOPY --from="
@@ -104,8 +154,12 @@ const (
 		"ENTRYPOINT [\"service\"]\n"
 )
 
-func generateDockerfile(modules []moduleInfo, stages deploymentAliases) []byte {
-	size := len(dockerProjectBuilder) + len(dockerGatewayBuild) + len(dockerGatewayRun)
+func generateDockerfile(modules []moduleInfo, stages deploymentAliases, paths dockerEntryPaths) []byte {
+	gateway := paths.gateway
+	if gateway == "" {
+		gateway = gatewayDirectory
+	}
+	size := len(dockerProjectBuilder) + len(dockerGatewayPrefix) + len(gateway) + len(dockerBuildSuffix) + len(dockerGatewayRun)
 	for _, m := range modules {
 		// Cleaning an entry directory can only shorten its path.
 		directory := len("lucis/") + min(len(m.name), deployBufferHintLimit)
@@ -124,14 +178,20 @@ func generateDockerfile(modules []moduleInfo, stages deploymentAliases) []byte {
 
 	// A project without migrations still needs a directory in the runtime image.
 	b.WriteString(dockerProjectBuilder)
-	for _, m := range modules {
+	for i, m := range modules {
 		b.WriteString(dockerModuleBuildPrefix)
 		b.WriteString(stages.name(m.name))
 		b.WriteString(dockerBuildDirectory)
-		b.WriteString(ModuleEntryDirectory(m.name))
+		if paths.modules != nil {
+			b.WriteString(paths.modules[i])
+		} else {
+			b.WriteString(ModuleEntryDirectory(m.name))
+		}
 		b.WriteString(dockerBuildSuffix)
 	}
-	b.WriteString(dockerGatewayBuild)
+	b.WriteString(dockerGatewayPrefix)
+	b.WriteString(gateway)
+	b.WriteString(dockerBuildSuffix)
 	for _, m := range modules {
 		stage := stages.name(m.name)
 		b.WriteString(dockerModuleRunPrefix)
@@ -267,7 +327,7 @@ func generateDockerCompose(modules []moduleInfo, projectName string, backends co
 	if infra.redis != "" {
 		reserved = append(reserved, "redis")
 	}
-	names := composeModuleNames{modules: modules, services: planDeploymentAliases(modules, "", reserved...), stages: stages}
+	names := composeModuleNames{modules: modules, services: planComposeAliases(modules, "", reserved...), stages: stages}
 	b := bytes.NewBuffer(make([]byte, 0, composeOutputSize(projectName, backends, names, infra)))
 
 	b.WriteString(composeStart)
