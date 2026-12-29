@@ -285,26 +285,106 @@ func (b *batch[K, V]) add(key K, fields []*selection.Field) int {
 			b.selectsAll = true
 			b.fields = nil
 		} else if !sameSelection(b.fields, fields) {
-			b.fields = selection.Merge(b.fields, fields)
+			b.fields = selection.MergeReadOnly(b.fields, fields)
 		}
 	}
 	return index
 }
 
 func sameSelection(left, right []*selection.Field) bool {
-	if len(left) != len(right) {
+	if !sameSelectionShape(left, right) {
 		return false
 	}
-	for i := range left {
-		if left[i] == nil || right[i] == nil {
-			if left[i] != right[i] {
-				return false
-			}
-			continue
-		}
-		if left[i].Name != right[i].Name || !sameSelection(left[i].Children, right[i].Children) {
+	if len(left) == 0 || &left[0] == &right[0] {
+		return true
+	}
+	const shallowBudget = 16
+	remaining := shallowBudget
+	for i, field := range left {
+		other := right[i]
+		match, nested := compareSelectionField(field, other)
+		if !match {
 			return false
 		}
+		if !nested {
+			continue
+		}
+		remaining -= len(field.Children)
+		if remaining < 0 {
+			return sameSelectionGraph(left, right)
+		}
+		for j, child := range field.Children {
+			match, nested := compareSelectionField(child, other.Children[j])
+			if !match {
+				return false
+			}
+			if nested {
+				return sameSelectionGraph(left, right)
+			}
+		}
+	}
+	return true
+}
+
+func sameSelectionShape(left, right []*selection.Field) bool {
+	return len(left) == len(right) && (len(left) != 0 || (left == nil) == (right == nil))
+}
+
+// Nil children select all fields. An explicit empty child slice selects none.
+func compareSelectionField(left, right *selection.Field) (match, nested bool) {
+	if left == right {
+		return true, false
+	}
+	if left == nil || right == nil || left.Name != right.Name || !sameSelectionShape(left.Children, right.Children) {
+		return false, false
+	}
+	return true, len(left.Children) != 0 && &left.Children[0] != &right.Children[0]
+}
+
+func sameSelectionGraph(left, right []*selection.Field) bool {
+	comparison := selectionComparison{remaining: 16}
+	return comparison.equal(left, right)
+}
+
+type selectionPair struct {
+	left, right **selection.Field
+	size        int
+}
+
+type selectionComparison struct {
+	last      selectionPair
+	memo      map[selectionPair]struct{}
+	remaining int
+}
+
+// equal compares distinct, nonempty slices of the same length.
+func (comparison *selectionComparison) equal(left, right []*selection.Field) bool {
+	// Parallel relations commonly have the same child selection. Keep the
+	// last result inline and only allocate a journal for larger comparisons.
+	key := selectionPair{left: &left[0], right: &right[0], size: len(left)}
+	if key == comparison.last {
+		return true
+	}
+	if comparison.memo != nil {
+		if _, equal := comparison.memo[key]; equal {
+			return true
+		}
+	} else if comparison.remaining == 0 {
+		comparison.memo = make(map[selectionPair]struct{})
+	} else {
+		comparison.remaining--
+	}
+
+	for i, field := range left {
+		other := right[i]
+		match, nested := compareSelectionField(field, other)
+		if !match || nested && !comparison.equal(field.Children, other.Children) {
+			return false
+		}
+	}
+	comparison.last = key
+	if comparison.memo != nil {
+		comparison.memo[key] = struct{}{}
 	}
 	return true
 }

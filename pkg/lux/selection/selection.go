@@ -168,6 +168,92 @@ func Merge(left, right []*Field) []*Field {
 	return result
 }
 
+// MergeReadOnly combines selections using the same rules as Merge. The result
+// may share either input's fields or child slices. Treat all three trees as
+// immutable while the result is in use.
+//
+// Keep the merge table on its own stack frame. Inlining it into batch.add
+// forces stack growth even for callers that pass identical selections.
+//
+//go:noinline
+func MergeReadOnly(left, right []*Field) []*Field {
+	if left == nil || right == nil {
+		return nil
+	}
+	if len(right) == 0 {
+		return left
+	}
+	return make(readOnlyMerge).merge(left, right)
+}
+
+type selectionSliceKey struct {
+	first **Field
+	size  int
+}
+
+func selectionKey(fields []*Field) selectionSliceKey {
+	if len(fields) == 0 {
+		return selectionSliceKey{}
+	}
+	return selectionSliceKey{first: &fields[0], size: len(fields)}
+}
+
+type readOnlyMerge map[[2]selectionSliceKey][]*Field
+
+func (memo readOnlyMerge) children(left, right []*Field) []*Field {
+	if left == nil || right == nil {
+		return nil
+	}
+	if len(right) == 0 {
+		return left
+	}
+	// A shared pair needs one merge even when several parents reference it.
+	key := [2]selectionSliceKey{selectionKey(left), selectionKey(right)}
+	if saved := memo[key]; saved != nil {
+		return saved
+	}
+	result := memo.merge(left, right)
+	memo[key] = result
+	return result
+}
+
+func (memo readOnlyMerge) merge(left, right []*Field) []*Field {
+	result := left
+	copied := false
+	positions := make(map[string]int, len(left))
+	for index, field := range left {
+		positions[field.Name] = index
+	}
+	for _, field := range right {
+		index, exists := positions[field.Name]
+		if exists {
+			previous := result[index].Children
+			if previous == nil {
+				continue
+			}
+			children := memo.children(previous, field.Children)
+			if children != nil && selectionKey(children) == selectionKey(previous) {
+				continue
+			}
+			field = &Field{Name: field.Name, Children: children}
+		}
+		if !copied {
+			// Retain the original slice identity for an unchanged merge so
+			// overlapping duplicates can reuse their earlier result.
+			result = make([]*Field, len(left), len(left)+len(right))
+			copy(result, left)
+			copied = true
+		}
+		if exists {
+			result[index] = field
+		} else {
+			positions[field.Name] = len(result)
+			result = append(result, field)
+		}
+	}
+	return result
+}
+
 func mergeChildren(left, right []*Field) []*Field {
 	if left == nil || right == nil {
 		return nil

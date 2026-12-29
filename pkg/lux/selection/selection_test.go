@@ -245,6 +245,136 @@ func TestMergeLeafSelectionDominatesNestedSelection(t *testing.T) {
 	}
 }
 
+func TestMergeReadOnlySelectionSemantics(t *testing.T) {
+	empty := []*Field{}
+	partial := []*Field{{Name: "id"}}
+	if MergeReadOnly(nil, partial) != nil || MergeReadOnly(partial, nil) != nil {
+		t.Fatal("select-all must dominate in both orders")
+	}
+	if got := MergeReadOnly(empty, empty); got == nil || len(got) != 0 {
+		t.Fatalf("explicit empty selections merged to %#v", got)
+	}
+
+	left := []*Field{
+		{Name: "first"},
+		{Name: "project", Children: []*Field{{Name: "earlier"}}},
+		{Name: "project", Children: []*Field{{Name: "later"}}},
+		{Name: "whole"},
+		{Name: "cleared", Children: []*Field{{Name: "before"}}},
+		{Name: "explicit", Children: []*Field{}},
+		{Name: "unaffected", Children: []*Field{{Name: "child"}}},
+	}
+	right := []*Field{
+		{Name: "new", Children: []*Field{{Name: "one"}}},
+		{Name: "project", Children: []*Field{{Name: "added"}}},
+		{Name: "project", Children: []*Field{{Name: "again"}}},
+		{Name: "whole", Children: []*Field{{Name: "ignored"}}},
+		{Name: "cleared"},
+		{Name: "explicit", Children: []*Field{}},
+		{Name: "new", Children: []*Field{{Name: "two"}}},
+		{Name: "last"},
+	}
+
+	leftBefore, rightBefore := Format(left), Format(right)
+	merged := MergeReadOnly(left, right)
+	if want := Format(Merge(left, right)); Format(merged) != want {
+		t.Fatalf("got %q, want %q", Format(merged), want)
+	}
+	if merged[3].Children != nil || merged[4].Children != nil || merged[5].Children == nil {
+		t.Fatal("merged selection changed select-all, leaf or explicit empty semantics")
+	}
+	if merged[6] != left[6] || merged[8] != right[7] || merged[2] == left[2] {
+		t.Fatal("merged selection did not preserve untouched fields or copied a changed field in place")
+	}
+	if Format(left) != leftBefore || Format(right) != rightBefore {
+		t.Fatal("merging modified an input")
+	}
+	if got, want := Format(MergeReadOnly(empty, right)), Format(Merge(empty, right)); got != want {
+		t.Fatalf("an empty left selection lost the right-side duplicate rules: %q, want %q", got, want)
+	}
+	if got, want := Format(MergeReadOnly(left, empty)), leftBefore; got != want {
+		t.Fatalf("an empty right selection rewrote left-side siblings: %q, want %q", got, want)
+	}
+	if got, want := Format(MergeReadOnly(left, left)), Format(Merge(left, left)); got != want {
+		t.Fatalf("identical inputs skipped duplicate handling: %q, want %q", got, want)
+	}
+
+	writable := Merge(left, right)
+	writable[6].Children[0].Name = "changed"
+	if left[6].Children[0].Name != "child" {
+		t.Fatal("Merge returned a borrowed subtree")
+	}
+}
+
+func TestMergeReadOnlyDistinguishesSharedSliceLengths(t *testing.T) {
+	left := []*Field{{Name: "l1"}, {Name: "l2"}}
+	right := []*Field{{Name: "r1"}, {Name: "r2"}}
+	merged := MergeReadOnly([]*Field{
+		{Name: "short", Children: left[:1]},
+		{Name: "longLeft", Children: left},
+		{Name: "longRight", Children: left[:1]},
+		{Name: "longBoth", Children: left},
+		{Name: "swapped", Children: right[:1]},
+	}, []*Field{
+		{Name: "short", Children: right[:1]},
+		{Name: "longLeft", Children: right[:1]},
+		{Name: "longRight", Children: right},
+		{Name: "longBoth", Children: right},
+		{Name: "swapped", Children: left[:1]},
+	})
+	want := "short{l1,r1},longLeft{l1,l2,r1},longRight{l1,r1,r2},longBoth{l1,l2,r1,r2},swapped{r1,l1}"
+	if got := Format(merged); got != want {
+		t.Fatalf("merged selection = %q, want %q", got, want)
+	}
+}
+
+func TestMergeReadOnlySharesOverlappingSubtrees(t *testing.T) {
+	const depth = 12
+	for _, leaf := range []string{"id", "title"} {
+		t.Run(leaf, func(t *testing.T) {
+			left := sharedBinarySelection(depth, "id")
+			right := sharedBinarySelection(depth, leaf)
+			merged := MergeReadOnly(left, right)
+			for range depth {
+				if len(merged) != 2 || merged[0].Name != "left" || merged[1].Name != "right" {
+					t.Fatal("merged selection lost a branch")
+				}
+				if len(merged[0].Children) == 0 || len(merged[1].Children) == 0 || &merged[0].Children[0] != &merged[1].Children[0] {
+					t.Fatal("merged selection expanded a shared pair a second time")
+				}
+				merged = merged[0].Children
+			}
+			want := "id"
+			if leaf != "id" {
+				want += "," + leaf
+			}
+			if got := Format(merged); got != want {
+				t.Fatalf("leaf selection = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestMergeReadOnlyKeepsUnchangedDuplicateBranches(t *testing.T) {
+	left := []*Field{{Name: "id"}}
+	right := []*Field{{Name: "id"}}
+	for range 6 {
+		left = []*Field{{Name: "item", Children: left}, {Name: "item", Children: left}}
+		right = []*Field{{Name: "item", Children: right}, {Name: "item", Children: right}}
+	}
+	if merged := MergeReadOnly(left, right); &merged[0] != &left[0] {
+		t.Fatal("an unchanged merge rebuilt the shared duplicate branches")
+	}
+}
+
+func sharedBinarySelection(depth int, leaf string) []*Field {
+	fields := []*Field{{Name: leaf}}
+	for range depth {
+		fields = []*Field{{Name: "left", Children: fields}, {Name: "right", Children: fields}}
+	}
+	return fields
+}
+
 func TestParseNestedWithSpaces(t *testing.T) {
 	fields, err := Parse("name , posts { title , content } ")
 	if err != nil {

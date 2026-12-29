@@ -151,3 +151,28 @@ func BenchmarkBatchStateAllocation(b *testing.B) {
 		batchStateSink = newBatch[int, string](ctx)
 	}
 }
+
+func BenchmarkBatchSelection(b *testing.B) {
+	plain := func(leaf string) []*selection.Field {
+		return []*selection.Field{{Name: "id"}, {Name: "nested", Children: []*selection.Field{{Name: leaf}}}}
+	}
+	for _, test := range []struct {
+		name        string
+		left, right []*selection.Field
+	}{
+		{"OrdinaryEqual", plain("name"), plain("name")},
+		{"OrdinaryDifferent", plain("name"), plain("title")},
+		{"SharedEqual", sharedBatchSelection(5, "id"), sharedBatchSelection(5, "id")},
+		{"SharedDifferent", sharedBatchSelection(5, "id"), sharedBatchSelection(5, "title")},
+	} {
+		b.Run(test.name, func(b *testing.B) {
+			var requests [2]loadRequest[int, int]
+			b.ReportAllocs()
+			for b.Loop() {
+				batch := batch[int, int]{requests: requests[:0]}
+				batch.add(1, test.left)
+				batch.add(2, test.right)
+			}
+		})
+	}
+}
