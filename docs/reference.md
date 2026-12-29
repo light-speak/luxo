@@ -852,6 +852,8 @@ Run the [complete example](../tests/shadow-test-plan/verify.sh) from the reposit
 
 The example generates a temporary service, sends requests to two handlers and compares two Go test runs. Append `fail` for a failed assertion, `skip` for a skipped test or `suite` for a process that exits with an error after both tests pass. With `fail-suite`, both an assertion and teardown fail. The report retains the failed test and blocks reuse. With `suite-early-exit`, both tests pass and the process exits with status 0 before the test package records teardown completion. The comparison reports an incomplete run. All five variants exit with status 1.
 
+Append `peer-only` to run a nested Go package with the same test names and exit before the application tests start. The nested output produces no application receipts, and the incomplete comparison exits with status 1. With `peer-and-main`, both packages run and only the application tests produce receipts. The reference runner enables Go's JSON framing before each test binary starts so nested verbose output remains diagnostic text.
+
 ```sh
 mkdir -p .tmp
 go build -o .tmp/luxo ./cmd/luxo

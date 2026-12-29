@@ -3,10 +3,10 @@ set -euo pipefail
 
 demo=$(cd "$(dirname "$0")" && pwd -P)
 root=$(cd "$demo/../.." && pwd -P)
-cli=$(command -v "${1:?usage: verify.sh path/to/luxo [pass|test-change|helper-change|fail|skip|suite|fail-suite|suite-early-exit]}")
+cli=$(command -v "${1:?usage: verify.sh path/to/luxo [pass|test-change|helper-change|fail|skip|suite|fail-suite|suite-early-exit|peer-only|peer-and-main]}")
 cli=$(cd "$(dirname "$cli")" && printf '%s/%s\n' "$PWD" "$(basename "$cli")")
 mode=${2:-pass}
-case "$mode" in pass|test-change|helper-change|fail|skip|suite|fail-suite|suite-early-exit) ;; *) exit 2 ;; esac
+case "$mode" in pass|test-change|helper-change|fail|skip|suite|fail-suite|suite-early-exit|peer-only|peer-and-main) ;; *) exit 2 ;; esac
 
 work_root="$root/.tmp"
 mkdir -p "$work_root"
@@ -60,7 +60,7 @@ inventory() (
   configuration=$(cat "$demo/verify.sh" "$demo/receipts.jq" "$demo/dependency_files.jq" | digest)
   toolchain=$(go env -json GOVERSION GOOS GOARCH CGO_ENABLED GOEXPERIMENT GOFLAGS | digest)
   system=$(uname -srm)
-  environment=$(printf '%s\n' "$system" "$LC_ALL" "$TZ" "$APP_ENV" "$LUXO_SHADOW_SKIP" "$LUXO_SHADOW_SUITE_FAILURE" | digest)
+  environment=$(printf '%s\n' "$system" "$LC_ALL" "$TZ" "$APP_ENV" "$LUXO_SHADOW_SKIP" "$LUXO_SHADOW_SUITE_FAILURE" "$LUXO_SHADOW_PEER" | digest)
   jq -n --arg revision "$revision" \
     --arg test "$test_source" \
     --arg empty "$(digest < /dev/null)" \
@@ -93,8 +93,15 @@ run_suite() {
   local snapshot=$1
   local frozen_plan=$2
   local run=$3
+  # Enable Go's test2json framing before the package can print any output.
+  # The empty NAME emits no test event. The shell forwards the original arguments.
+  local framed_exec="bash -c 'printf \"\\026=== NAME  \\n\" && exec \"\$@\"' luxo-shadow-test"
   suite_status=0
-  (cd "$snapshot" && go test -json -count=1 ./...) > "$work/events.jsonl" || suite_status=$?
+  (cd "$snapshot" && go test -json -count=1 -exec="$framed_exec" ./...) > "$work/events.jsonl" || suite_status=$?
+  if [[ "$LUXO_SHADOW_PEER" != 0 ]]; then
+    jq -se 'any(.[]; .Action == "output" and ((.Output // "") | contains("shadow peer ran")))' \
+      "$work/events.jsonl" >/dev/null
+  fi
   jq -s --arg run "${work##*/}-$run" --argjson code "$suite_status" \
     --arg teardown_package example.com/luxo-shadow/checks \
     --slurpfile plan "$frozen_plan" -f "$demo/receipts.jq" \
@@ -127,6 +134,7 @@ fi
 
 export LUXO_SHADOW_SKIP=0
 export LUXO_SHADOW_SUITE_FAILURE=0
+export LUXO_SHADOW_PEER=0
 inventory "$work/baseline" > "$work/baseline.json"
 plan "$work/baseline.json" "$work/baseline" > "$work/baseline.plan.json"
 run_suite "$work/baseline" "$work/baseline.plan.json" baseline
@@ -137,6 +145,7 @@ jq -e '.suite.status == "passed" and (.results | length == 2 and all(.[]; .passe
 if [[ "$mode" == skip ]]; then export LUXO_SHADOW_SKIP=1; fi
 if [[ "$mode" == suite || "$mode" == fail-suite ]]; then export LUXO_SHADOW_SUITE_FAILURE=1; fi
 if [[ "$mode" == suite-early-exit ]]; then export LUXO_SHADOW_SUITE_FAILURE=early-exit; fi
+if [[ "$mode" == peer-only || "$mode" == peer-and-main ]]; then export LUXO_SHADOW_PEER=$mode; fi
 inventory "$work/target" > "$work/target.json"
 plan "$work/target.json" "$work/target" --slurpfile prior "$work/baseline.results.json" > "$work/target.plan.json"
 run_suite "$work/target" "$work/target.plan.json" target
@@ -151,6 +160,12 @@ if [[ "$mode" == helper-change ]]; then
   jq -e '(.plan.decisions | length == 2 and all(.[];
     .action == "run" and any(.reasons[]; .code == "dependencies-changed")))
     and (.comparison | .complete and (.passed | not) and (.missed | length == 0))' "$work/comparison.json" >/dev/null || exit 2
+fi
+if [[ "$mode" == peer-only ]]; then
+  [[ "$suite_status" == 0 ]] &&
+    jq -e '(.results | length == 0) and .suite.status == "incomplete"' "$work/target.results.json" >/dev/null &&
+    jq -e '.comparison | (.complete | not) and (.passed | not) and .blockReuse and (.invalid | length == 2)' \
+      "$work/comparison.json" >/dev/null || exit 2
 fi
 jq -e '.plan.shadow and .comparison.complete and .comparison.passed and (.comparison.blockReuse | not)' \
   "$work/comparison.json" >/dev/null
