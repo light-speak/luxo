@@ -384,13 +384,20 @@ func TestBuildUpdateSQLManyFields(t *testing.T) {
 }
 
 func TestBuildAggregateSQLSimple(t *testing.T) {
-	sql, args := BuildAggregateSQL("orders", "SUM", "amount", nil)
-	want := "SELECT COALESCE(SUM(amount), 0) FROM orders"
-	if sql != want {
-		t.Errorf("SQL = %q, want %q", sql, want)
-	}
-	if len(args) != 0 {
-		t.Errorf("args len = %d, want 0", len(args))
+	const want = "SELECT COALESCE(SUM(amount), 0) FROM orders"
+	for _, tc := range []struct {
+		name  string
+		conds []Condition
+	}{
+		{name: "nil"},
+		{name: "empty_slice", conds: []Condition{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sql, args := BuildAggregateSQL("orders", "SUM", "amount", tc.conds)
+			if sql != want || args != nil {
+				t.Fatalf("aggregate = %q %#v, want %q with nil args", sql, args, want)
+			}
+		})
 	}
 }
 
@@ -403,6 +410,41 @@ func TestBuildAggregateSQLWithConditions(t *testing.T) {
 	}
 	if len(args) != 1 || args[0] != "paid" {
 		t.Errorf("args = %v", args)
+	}
+}
+
+func TestBuildAggregateSQLWithMixedConditions(t *testing.T) {
+	const prefix = "SELECT COALESCE(AVG(total), 0) FROM orders WHERE "
+	for _, tc := range []struct {
+		name  string
+		conds []Condition
+		where string
+		args  []any
+	}{
+		{
+			name:  "empty_in",
+			conds: []Condition{NewIntField("region_id").In()},
+			where: "FALSE",
+		},
+		{
+			name: "mixed_bindings",
+			conds: []Condition{
+				NewStringField("status").Eq("paid"),
+				RawCondition("total BETWEEN $1 AND $2", int64(10), int64(25)),
+				NewIntField("region_id").In(),
+				NewIntField("priority").Gt(5),
+			},
+			where: "status = $1 AND (total BETWEEN $2 AND $3) AND FALSE AND priority > $4",
+			args:  []any{"paid", int64(10), int64(25), int64(5)},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sql, args := BuildAggregateSQL("orders", "AVG", "total", tc.conds)
+			want := prefix + tc.where
+			if sql != want || !slices.Equal(args, tc.args) || (args == nil) != (tc.args == nil) {
+				t.Fatalf("aggregate = %q %#v, want %q %#v", sql, args, want, tc.args)
+			}
+		})
 	}
 }
 
