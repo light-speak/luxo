@@ -154,3 +154,120 @@ func (a *loadDemandAnalysis) awaitTasks(body *ast.Block, results []loadAwaitResu
 	}
 	return results, returned
 }
+
+// A reader and writer sharing a model binding or its pointer map that
+// model's accesses to equal or unknown pointers. Neither can bypass the
+// emitter's prerequisite through the distinct-pointer branch.
+func (a *loadDemandAnalysis) awaitReadersPrecedeWriter(statements []ast.Stmt) bool {
+	writer, local := a.awaitModelCall(awaitProjectionTaskValue(statements[len(statements)-1]))
+	if writer == nil {
+		return false
+	}
+	var effects *awaitFunctionEffects
+	model := local.GetTypeTag()
+	for _, statement := range statements[:len(statements)-1] {
+		value := awaitProjectionTaskValue(statement)
+		if _, literal := value.(*ast.Literal); literal {
+			continue
+		}
+		reader, binding := a.awaitModelCall(value)
+		if reader == nil || !a.sameAwaitModelBinding(binding, local) {
+			return false
+		}
+		if effects == nil {
+			types := a.awaitTypes
+			c := compiler{generator: types.generator, models: a.models, functions: a.functions, enums: types.enums}
+			effects = c.awaitEffectSummaries()
+		}
+		read := effects.summary(reader)
+		if read.writes || read.advancesPeer || !awaitPublishesPhase(awaitPhaseCut{}, read.synchronizes, read.diagnostic) {
+			return false
+		}
+		if _, accesses := read.regions[model]; !accesses {
+			return false
+		}
+	}
+	return effects != nil && effects.summary(writer).regions[model].write
+}
+
+func (a *loadDemandAnalysis) sameAwaitModelBinding(left, right *ast.Ident) bool {
+	if left.GetTypeTag() != right.GetTypeTag() {
+		return false
+	}
+	if left.Name == right.Name {
+		return true
+	}
+	// An analysis object can also represent two local model values whose
+	// slots were copied. Model parameters are passed by pointer.
+	if !a.awaitModelParameter(left.Name) && !a.awaitModelParameter(right.Name) {
+		return false
+	}
+	first, _ := a.lookup(left.Name)
+	if len(first) != 1 || first[0].demand.object == nil {
+		return false
+	}
+	second, _ := a.lookup(right.Name)
+	return len(second) == 1 && first[0].demand.object == second[0].demand.object
+}
+
+func (a *loadDemandAnalysis) awaitModelParameter(name string) bool {
+	calls := a.writebacks.calls
+	if calls == nil || calls.current == nil || calls.current.fn == nil {
+		return false
+	}
+	for index := len(a.scopes) - 1; index > 0; index-- {
+		if _, shadowed := a.scopes[index][name]; shadowed {
+			return false
+		}
+	}
+	for _, parameter := range calls.current.fn.Params {
+		if parameter.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func awaitProjectionTaskValue(statement ast.Stmt) ast.Expr {
+	switch stmt := statement.(type) {
+	case *ast.ExprStmt:
+		return stmt.Expr
+	case *ast.ValStmt:
+		return stmt.Value
+	}
+	return nil
+}
+
+func (a *loadDemandAnalysis) awaitModelCall(value ast.Expr) (*ast.FnDecl, *ast.Ident) {
+	call, ok := value.(*ast.CallExpr)
+	if !ok {
+		return nil, nil
+	}
+	fn := awaitLocalFunction(call, a.functions)
+	if fn == nil || len(call.Args) != len(fn.Params) {
+		return nil, nil
+	}
+	var target *ast.Ident
+	position := 0
+	for _, argument := range call.Args {
+		param := awaitParameter(fn.Params, argument.Name, &position)
+		if param == nil || param.Type == nil || param.Spread || param.Type.Name == "Channel" {
+			return nil, nil
+		}
+		ident, identifier := argument.Value.(*ast.Ident)
+		if _, literal := argument.Value.(*ast.Literal); !identifier && !literal {
+			return nil, nil
+		}
+		if a.models[param.Type.Name] == nil {
+			continue
+		}
+		if target != nil || !identifier || param.Type.IsList || ident.GetTypeTag() != param.Type.Name {
+			return nil, nil
+		}
+		target = ident
+	}
+	if target == nil {
+		return nil, nil
+	}
+	return fn, target
+}

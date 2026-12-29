@@ -8,6 +8,7 @@ import (
 
 	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/token"
 )
 
 // A projection belongs to one load expression, not a source variable name.
@@ -110,6 +111,7 @@ type loadDemandAnalysis struct {
 	external       map[*loadObject]bool
 	repeated       *loadRepetition
 	writebacks     *loadWritebacks
+	awaitTypes     generationTypes
 }
 
 // Key the analysis by the read expression. Reusing a builder does not
@@ -413,11 +415,42 @@ func (a *loadDemandAnalysis) block(body *ast.Block, bindings map[string][]loadOr
 			continue
 		}
 		result = append(result, a.statement(statement, publicReturn)...)
+		if projectionEndsBlock(statement) {
+			break
+		}
 	}
 	a.scopes = a.scopes[:len(a.scopes)-1]
 	result = append(result, a.valueReturns.origins...)
 	a.valueReturns = parent
 	return result
+}
+
+// A synchronous return or throw in an await body exits the caller after
+// joining the tasks ahead of it. Other operations can still fall through.
+func projectionEndsBlock(statement ast.Stmt) bool {
+	if isHandlerTerminating(statement) {
+		return true
+	}
+	if branch, ok := statement.(*ast.IfStmt); ok {
+		condition, literal := branch.Condition.(*ast.Literal)
+		return literal && condition.Kind == token.True && projectionBlockStops(branch.Then)
+	}
+	if await, ok := awaitProjectionTaskValue(statement).(*ast.AwaitExpr); ok {
+		return projectionBlockStops(await.Body)
+	}
+	return false
+}
+
+func projectionBlockStops(body *ast.Block) bool {
+	if body == nil {
+		return false
+	}
+	for _, statement := range body.Stmts {
+		if projectionEndsBlock(statement) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *loadDemandAnalysis) lookup(name string) ([]loadOrigin, bool) {

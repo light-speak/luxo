@@ -24,7 +24,8 @@ type loadWritebackLoop struct {
 	scopes   []map[string][]loadOrigin
 }
 
-func analyzeQueryWritebacks(result *semantic.Result, models map[string]*ast.ModelDecl, functions map[string]*ast.FnDecl) *loadWritebacks {
+func (types generationTypes) analyzeQueryWritebacks(result *semantic.Result, functions map[string]*ast.FnDecl) *loadWritebacks {
+	models := types.models
 	if len(functions) == 0 || !hasWritebackRelations(models) {
 		return nil
 	}
@@ -36,23 +37,23 @@ func analyzeQueryWritebacks(result *semantic.Result, models map[string]*ast.Mode
 	scopes := make(map[*ast.ScopeDecl]bool)
 	for _, file := range result.Files {
 		for _, api := range file.APIs {
-			writebacks.analyze(api.Body, api.ReturnType, models, functions)
+			writebacks.analyze(api.Body, api.ReturnType, types, functions)
 			visitQueryScopes(api, models, "", func(scope *ast.ScopeDecl) bool {
 				bound := result.ScopeForAPI(scope, api)
 				if !scopes[bound] {
 					scopes[bound] = true
-					writebacks.analyzeScope(bound, models, functions)
+					writebacks.analyzeScope(bound, types, functions)
 				}
 				return false
 			})
 		}
 		for _, fn := range file.Functions {
 			if hasDirective(fn.Directives, "service") {
-				writebacks.analyze(fn.Body, fn.ReturnType, models, functions)
+				writebacks.analyze(fn.Body, fn.ReturnType, types, functions)
 			}
 		}
 		for _, listener := range file.Listeners {
-			writebacks.analyze(listener.Body, nil, models, functions)
+			writebacks.analyze(listener.Body, nil, types, functions)
 		}
 	}
 	writebacks.routeSelections(models)
@@ -65,15 +66,15 @@ func analyzeQueryWritebacks(result *semantic.Result, models map[string]*ast.Mode
 
 // Scope values run outside the handler body. Analyze each bound declaration
 // once, as a separate root, so its calls pass their own field selections.
-func (w *loadWritebacks) analyzeScope(scope *ast.ScopeDecl, models map[string]*ast.ModelDecl, functions map[string]*ast.FnDecl) {
+func (w *loadWritebacks) analyzeScope(scope *ast.ScopeDecl, types generationTypes, functions map[string]*ast.FnDecl) {
 	visitScopeValues(scope, func(value ast.Expr) bool {
 		found := false
 		ast.WalkExpr(value, func(expr ast.Expr) { found = found || w.callsWriter(expr) })
 		if found {
 			body := &ast.Block{Stmts: []ast.Stmt{&ast.ExprStmt{Expr: value}}}
-			analysis := w.rootAnalysis(nil, models, functions)
+			analysis := w.rootAnalysis(nil, types, functions)
 			analysis.consume(analysis.block(body, nil, true, false))
-			w.finishClients(nil, models)
+			w.finishClients(nil, types.models)
 			if len(analysis.queries) != 0 {
 				if w.scopes == nil {
 					w.scopes = make(map[ast.Expr]queryDemands)
@@ -178,21 +179,21 @@ func (w *loadWritebacks) callsWriter(expr ast.Expr) bool {
 	return ok && w.effects[ident.Name]
 }
 
-func (writebacks *loadWritebacks) analyze(body *ast.Block, result *ast.TypeRef, models map[string]*ast.ModelDecl, functions map[string]*ast.FnDecl) {
+func (writebacks *loadWritebacks) analyze(body *ast.Block, result *ast.TypeRef, types generationTypes, functions map[string]*ast.FnDecl) {
 	found := false
 	ast.WalkExprs(body, func(expr ast.Expr) { found = found || writebacks.callsWriter(expr) })
 	if found {
-		analysis := writebacks.rootAnalysis(result, models, functions)
+		analysis := writebacks.rootAnalysis(result, types, functions)
 		analysis.block(body, nil, true, result != nil && inferred.StructuredType(result.Name))
-		writebacks.finishClients(body, models)
+		writebacks.finishClients(body, types.models)
 	}
 }
 
-func (writebacks *loadWritebacks) rootAnalysis(result *ast.TypeRef, models map[string]*ast.ModelDecl, functions map[string]*ast.FnDecl) loadDemandAnalysis {
+func (writebacks *loadWritebacks) rootAnalysis(result *ast.TypeRef, types generationTypes, functions map[string]*ast.FnDecl) loadDemandAnalysis {
 	if writebacks.calls == nil {
 		writebacks.calls = &writebackCalls{}
 	}
-	return loadDemandAnalysis{models: models, functions: functions, writebacks: writebacks,
+	return loadDemandAnalysis{models: types.models, functions: functions, writebacks: writebacks, awaitTypes: types,
 		queries: writebacks.calls.enter(nil, nil, false), objectStorage: true, storageWrites: true, resultType: result}
 }
 
@@ -227,7 +228,7 @@ func (a *loadDemandAnalysis) traceBoundCall(call *ast.CallExpr, fn *ast.FnDecl, 
 	if a.repeated != nil {
 		a.writebacks.loops = append(a.writebacks.loops, loadWritebackLoop{a.repeated, a.scopes})
 	}
-	child := loadDemandAnalysis{models: a.models, functions: a.functions, writebacks: a.writebacks,
+	child := loadDemandAnalysis{models: a.models, functions: a.functions, writebacks: a.writebacks, awaitTypes: a.awaitTypes,
 		queries: calls.enter(call, fn, a.writebacks.replaying()), objectStorage: true, storageWrites: true, controlDepth: a.controlDepth}
 	results := child.block(fn.Body, bindings, true, false)
 	if len(calls.pending) != 0 {

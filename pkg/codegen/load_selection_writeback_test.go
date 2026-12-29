@@ -672,6 +672,139 @@ api observeAwaitNestedLevelShadow(): String {
 }
 `
 
+const writebackOrderQueries = `
+fn peekAwaitPhase(holder: Holder): String {
+  return holder.article?.author?.publisher?.name ?: "missing"
+}
+fn peekAwaitPhaseLocal(holder: Holder): String {
+  val name = holder.article?.author?.publisher?.name ?: "missing"
+  return name + "!"
+}
+type ReaderAlias { target: Holder }
+fn peekThroughAlias(holder: Holder, alias: ReaderAlias): String {
+  if holder.id != alias.target.id { return "invalid" }
+  return alias.target.article?.author?.publisher?.name ?: "missing"
+}
+api observeAwaitReadAlias(): String {
+  val holder = Holder { id: 1, article: null }
+  populate(holder)
+  val alias = ReaderAlias { target: holder }
+  val (name, id) = await { peekThroughAlias(holder, alias) replaceAfterLevel(holder, true) }
+  val item = holder.article ?: throw error.NotFound
+  if id == 2 && item.id == 2 { return name }
+  return ""
+}
+api observeAwaitPhaseLocalRead(): String {
+  val holder = Holder { id: 1, article: null }
+  val (name, id) = await { peekAwaitPhaseLocal(holder) replaceAfterLevel(holder, true) }
+  val item = holder.article ?: throw error.NotFound
+  if id == 2 && item.id == 2 { return name }
+  return ""
+}
+api observeAwaitPhaseReadBeforeWrite(): String {
+  val holder = Holder { id: 1, article: null }
+  val (name, id) = await { peekAwaitPhase(holder) replaceAfterLevel(holder, true) }
+  val item = holder.article ?: throw error.NotFound
+  if id == 2 && item.id == 2 { return name }
+  return ""
+}
+api observeAwaitPhaseWriteBeforeRead(): String {
+  val holder = Holder { id: 1, article: null }
+  val (id, name) = await { replaceAfterLevel(holder, true) peekAwaitPhase(holder) }
+  val item = holder.article ?: throw error.NotFound
+  if id == 2 && item.id == 2 { return name }
+  return ""
+}
+api observeAwaitReturnBeforeDeepRead(): Int {
+  await {
+    val row = Article.find(id: 1)
+    return row.id
+    val _ = row.author?.publisher?.name
+  }
+  return 0
+}
+api observeAwaitDeepReadBeforeReturn(): String {
+  await {
+    val row = Article.find(id: 1)
+    val name = row.author?.publisher?.name ?: "missing"
+    return name
+  }
+  return ""
+}
+`
+
+const writebackOrderConditions = `
+fn peekAwaitPhaseID(holder: Holder): Int {
+  return holder.article?.id ?: 0
+}
+api observeAwaitTrailingLiteral(): String {
+  val holder = Holder { id: 1, article: null }
+  val (name, id, marker) = await { peekAwaitPhase(holder) replaceAfterLevel(holder, true) 1 }
+  if id == 2 && marker == 1 { return name }
+  return "invalid"
+}
+api observeAwaitLeadingLiteral(): String {
+  val holder = Holder { id: 1, article: null }
+  val (marker, name, id) = await { 1 peekAwaitPhase(holder) replaceAfterLevel(holder, true) }
+  if id == 2 && marker == 1 { return name }
+  return "invalid"
+}
+api observeAwaitTrailingReader(): String {
+  val holder = Holder { id: 1, article: null }
+  val (name, id, observed) = await { peekAwaitPhase(holder) replaceAfterLevel(holder, true) peekAwaitPhaseID(holder) }
+  if id == 2 && observed == 2 { return name }
+  return "invalid"
+}
+api observeAwaitTrailingDeepReader(): String {
+  val holder = Holder { id: 1, article: null }
+  val (old, id, name) = await { peekAwaitPhaseID(holder) replaceAfterLevel(holder, true) peekAwaitPhase(holder) }
+  if old == 0 && id == 2 { return name }
+  return "invalid"
+}
+api observeAwaitSeveralEarlierReaders(): String {
+  val holder = Holder { id: 1, article: null }
+  val (first, second, id, observed) = await {
+    peekAwaitPhase(holder)
+    peekAwaitPhaseLocal(holder)
+    replaceAfterLevel(holder, true)
+    peekAwaitPhaseID(holder)
+  }
+  if id == 2 && observed == 2 { return first + "/" + second }
+  return "invalid"
+}
+fn observeAwaitPointerAliasOf(holder: Holder): String {
+  val alias = holder
+  val (name, id) = await { peekAwaitPhase(alias) replaceAfterLevel(holder, true) }
+  if id == 2 && alias.article?.id == 2 { return name }
+  return "invalid"
+}
+api observeAwaitPointerAlias(): String {
+  return observeAwaitPointerAliasOf(Holder { id: 1, article: null })
+}
+api observeAwaitTrailingLiteralAtZeroDepth(): String {
+  val holder = Holder { id: 1, article: null }
+  val (name, id, _) = await { peekAwaitPhase(holder) replaceAfterLevel(holder, true) 1 }
+  if id == 2 { return name }
+  return "invalid"
+}
+api observeAwaitAlwaysReturns(): Int {
+  await {
+    val row = Article.find(id: 1)
+    if true { return row.id }
+    val _ = row.author?.publisher?.name
+  }
+  return 0
+}
+api observeAwaitMayReturn(): String {
+  await {
+    val row = Article.find(id: 1)
+    if row.id == 2 { return "early" }
+    return row.author?.publisher?.name ?: "missing"
+  }
+  return "invalid"
+}
+`
+
 func sharedWriteGraph(depth int) string {
 	var source strings.Builder
 	source.WriteString(writebackClientModels)
@@ -734,6 +867,40 @@ func BenchmarkAwaitSiblingProjection(b *testing.B) {
 	benchmarkWritebackProjection(b, writebackClientModels+writebackSignalQueries+writebackStageObservers)
 }
 
+const writebackOrderModel = writebackClientModels + writebackOrderQueries + `
+fn replaceAfterLevel(holder: Holder, completed: Boolean): Int {
+  if !completed { throw error.Conflict }
+  holder.article = Article.find(id: 2)
+  return 2
+}
+`
+
+func BenchmarkAwaitOrderedProjection(b *testing.B) {
+	benchmarkWritebackProjection(b, writebackOrderModel)
+}
+
+func BenchmarkGenerateAwaitOrdered(b *testing.B) {
+	benchmarkGenerateAwaitOrdered(b, writebackOrderModel)
+}
+
+func BenchmarkGenerateAwaitOrderConditions(b *testing.B) {
+	benchmarkGenerateAwaitOrdered(b, writebackOrderModel+writebackOrderConditions)
+}
+
+func benchmarkGenerateAwaitOrdered(b *testing.B, source string) {
+	input := analyzePermissionFixture(b, source)
+	if len(input.Errors) != 0 {
+		b.Fatal(input.Errors)
+	}
+	config := GeneratorConfig{Driver: DriverPG, IDs: completeFixtureAPIIDs(input, writebackModelIDs())}
+	b.ReportAllocs()
+	for b.Loop() {
+		if output, err := Generate(input, "generated", config); err != nil || output == nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func BenchmarkAwaitJoinedProjection(b *testing.B) {
 	benchmarkWritebackProjection(b, writebackClientModels+writebackSignalQueries+writebackTouchOther+writebackJoinedQueries)
 }
@@ -750,17 +917,22 @@ api chosenGates(): Int @scope(chosen) { return Gate.count() }
 }
 
 func TestGeneratedQueryWritebackClientFields(t *testing.T) {
-	runGeneratedFixture(t, writebackClientModels+writebackSharedQueries+writebackCheckedQueries+writebackScopeQueries+writebackSignalQueries+writebackStageObservers+writebackJoinedQueries, writebackClientAssertions, StableIDs{ModelFields: map[string]map[string]int{
-		"Gate":      {"id": 1},
-		"Publisher": {"id": 1, "name": 2},
-		"Author":    {"id": 1, "publisherId": 2, "publisher": 3},
-		"Article":   {"id": 1, "authorId": 2, "author": 3},
-		"Holder":    {"id": 1, "article": 2, "other": 3},
-		"Pair":      {"left": 1, "right": 2},
-		"Draft":     {"id": 1, "title": 2, "approved": 3, "revision": 4, "authorId": 5, "author": 6},
-		"DraftBox":  {"id": 1, "draft": 2},
-	}})
+	runGeneratedFixture(t, writebackClientModels+writebackSharedQueries+writebackCheckedQueries+writebackScopeQueries+writebackSignalQueries+writebackStageObservers+writebackJoinedQueries+writebackOrderQueries+writebackOrderConditions, writebackClientAssertions, writebackModelIDs())
 	t.Run("withoutFunctions", testScopeReadPlanWithoutFunctions)
+}
+
+func writebackModelIDs() StableIDs {
+	return StableIDs{ModelFields: map[string]map[string]int{
+		"Gate":        {"id": 1},
+		"Publisher":   {"id": 1, "name": 2},
+		"Author":      {"id": 1, "publisherId": 2, "publisher": 3},
+		"Article":     {"id": 1, "authorId": 2, "author": 3},
+		"Holder":      {"id": 1, "article": 2, "other": 3},
+		"Pair":        {"left": 1, "right": 2},
+		"ReaderAlias": {"target": 1},
+		"Draft":       {"id": 1, "title": 2, "approved": 3, "revision": 4, "authorId": 5, "author": 6},
+		"DraftBox":    {"id": 1, "draft": 2},
+	}}
 }
 
 func testScopeReadPlanWithoutFunctions(t *testing.T) {
@@ -861,6 +1033,21 @@ func TestCallerSelection(t *testing.T) {
   {"observeAwaitDependentLevel", "", "\"North\"", 4},
   {"observeAwaitIndependentLevel", "", "\"North\"", 4},
   {"observeAwaitNestedLevelShadow", "", "\"North\"", 3},
+  {"observeAwaitReadAlias", "", "\"North\"", 4},
+  {"observeAwaitPhaseLocalRead", "", "\"missing!\"", 1},
+  {"observeAwaitPhaseReadBeforeWrite", "", "\"missing\"", 1},
+  {"observeAwaitTrailingLiteral", "", "\"missing\"", 1},
+  {"observeAwaitLeadingLiteral", "", "\"missing\"", 1},
+  {"observeAwaitTrailingReader", "", "\"missing\"", 1},
+  {"observeAwaitTrailingDeepReader", "", "\"South\"", 3},
+  {"observeAwaitSeveralEarlierReaders", "", "\"missing/missing!\"", 1},
+  {"observeAwaitPointerAlias", "", "\"missing\"", 1},
+  {"observeAwaitTrailingLiteralAtZeroDepth", "", "\"missing\"", 1},
+  {"observeAwaitAlwaysReturns", "", "1", 1},
+  {"observeAwaitMayReturn", "", "\"North\"", 3},
+  {"observeAwaitPhaseWriteBeforeRead", "", "\"South\"", 3},
+  {"observeAwaitReturnBeforeDeepRead", "", "1", 1},
+  {"observeAwaitDeepReadBeforeReturn", "", "\"North\"", 3},
   {"repeatedHandoff", "", "4", 2},
   {"handoff", "", "4", 1},
   {"handoffArticle", "id", "{\"id\":2}", 1},
@@ -897,6 +1084,11 @@ func TestCallerSelection(t *testing.T) {
   {"changed", "author{publisher{name}}", ` + "`" + `{"author":null}` + "`" + `, 0},
  } {
   t.Run(test.name+"/"+test.fields,func(t *testing.T){
+   if test.name == "observeAwaitTrailingLiteralAtZeroDepth" {
+    before := MaxRelationDepth
+    MaxRelationDepth = 0
+    t.Cleanup(func() { MaxRelationDepth = before })
+   }
    sink := &writebackTrace{}
    body,err:=json.Marshal(map[string]string{"$api":test.name,"$select":test.fields})
    if err != nil { t.Fatal(err) }
@@ -918,16 +1110,22 @@ func TestCallerSelection(t *testing.T) {
     if !strings.HasPrefix(sink.statements[3], "SELECT \"id\" FROM \"articles\"") {
      t.Fatalf("post-await article must read only id: %v", sink.statements)
     }
-   case "observeAwaitDependentLevel","observeAwaitIndependentLevel":
+   case "observeAwaitDependentLevel","observeAwaitIndependentLevel","observeAwaitReadAlias":
     if !strings.Contains(sink.statements[0], "\"author_id\"") || !strings.Contains(sink.statements[0], "FROM \"articles\"") ||
        !strings.Contains(sink.statements[1], "FROM \"authors\"") || !strings.Contains(sink.statements[2], "FROM \"publishers\"") ||
        !strings.HasPrefix(sink.statements[3], "SELECT \"id\" FROM \"articles\"") {
      t.Fatalf("first level must hydrate North before the dependent ID-only read: %v", sink.statements)
     }
-   case "observeAwaitNestedLevelShadow":
+   case "observeAwaitNestedLevelShadow","observeAwaitPhaseWriteBeforeRead","observeAwaitDeepReadBeforeReturn","observeAwaitTrailingDeepReader":
     if !strings.Contains(sink.statements[0], "\"author_id\"") || !strings.Contains(sink.statements[0], "FROM \"articles\"") ||
        !strings.Contains(sink.statements[1], "FROM \"authors\"") || !strings.Contains(sink.statements[2], "FROM \"publishers\"") {
-     t.Fatalf("nested replay must retain the handoff to the pre-shadow holder: %v", sink.statements)
+     t.Fatalf("expected article, author and publisher reads in source order: %v", sink.statements)
+    }
+   case "observeAwaitPhaseReadBeforeWrite","observeAwaitPhaseLocalRead","observeAwaitReturnBeforeDeepRead",
+        "observeAwaitTrailingLiteral","observeAwaitLeadingLiteral","observeAwaitTrailingReader","observeAwaitSeveralEarlierReaders",
+        "observeAwaitPointerAlias","observeAwaitTrailingLiteralAtZeroDepth","observeAwaitAlwaysReturns":
+    if !strings.HasPrefix(sink.statements[0], "SELECT \"id\" FROM \"articles\"") {
+     t.Fatalf("the article query must read only id: %v", sink.statements)
     }
    case "outerStages","observeOuterId","observeOuterAlias","observeAwaitRebind","observeNestedAwaitRebind","observeConditionalRebind","observeJoinedTuple","observeFieldAfterJoin","stages","separateHandoffs":
     articles, authors := 0,0

@@ -793,12 +793,16 @@ func (c *compiler) planAwaitPhases(tasks []awaitTask, effects []awaitTaskEffects
 		}
 		// A diagnostic whose cut was not retained may wait for the same
 		// peers as an opaque native call, including for a pipe reader.
-		if awaitCutAt(cuts, index).kind != awaitWholeTask || !effect.synchronizes && !effect.diagnostic {
+		if awaitPublishesPhase(awaitCutAt(cuts, index), effect.synchronizes, effect.diagnostic) {
 			recordAwaitPhase(history, effect.accesses, index)
 		}
 	}
 	c.awaitDiagnosticContinuations(phases, cuts, effects)
 	return c.awaitWholeWriterCompletions(tasks, phases, cuts, effects)
+}
+
+func awaitPublishesPhase(cut awaitPhaseCut, synchronizes, diagnostic bool) bool {
+	return cut.kind != awaitWholeTask || !synchronizes && !diagnostic
 }
 
 // A whole writer may need another task to complete a rendezvous. Overlapping
