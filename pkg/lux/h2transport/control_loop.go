@@ -24,9 +24,10 @@ func (w *controlWriter) run(ctx context.Context, conn net.Conn, inbox *controlMa
 	}
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
+	w.done = ctx.Done()
 	defer func() {
-		if ctx.Err() != nil {
-			err = ctx.Err()
+		if canceled := ctx.Err(); canceled != nil {
+			err = canceled
 		}
 	}()
 	if err = conn.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
@@ -39,11 +40,11 @@ func (w *controlWriter) run(ctx context.Context, conn net.Conn, inbox *controlMa
 		return err
 	}
 	for {
+		if w.canceled() {
+			return context.Canceled
+		}
 		if w.draining && len(w.data.queue.streams) == 0 {
 			return w.data.buffer.Flush()
-		}
-		if err = ctx.Err(); err != nil {
-			return err
 		}
 		var work bool
 		work, err = w.writeReadyDeadline(inbox, conn, timeout)
@@ -64,6 +65,15 @@ func (w *controlWriter) run(ctx context.Context, conn net.Conn, inbox *controlMa
 		if _, err = w.writeCommands(inbox, command, true); err != nil {
 			return w.finishError(err)
 		}
+	}
+}
+
+func (w *controlWriter) canceled() bool {
+	select {
+	case <-w.done:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -102,6 +112,11 @@ func (w *controlWriter) writeCommands(inbox *controlMailbox, command controlComm
 	controls := 0
 	var err error
 	for ok {
+		// A canceled handler can enqueue its response before the socket
+		// closes, including while the writer is processing this batch.
+		if w.canceled() {
+			return false, context.Canceled
+		}
 		if err = w.apply(command); err != nil {
 			return false, err
 		}
@@ -113,6 +128,9 @@ func (w *controlWriter) writeCommands(inbox *controlMailbox, command controlComm
 		if err != nil {
 			return false, err
 		}
+	}
+	if w.canceled() {
+		return false, context.Canceled
 	}
 	result, err := w.data.writeBatch(&w.connection, 8, 65536, w.frameSize)
 	if err != nil {

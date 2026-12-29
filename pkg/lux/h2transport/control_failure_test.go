@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -122,6 +123,112 @@ func TestControlWriterWaitingClose(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+func TestControlWriterCancellationBeforeResponse(t *testing.T) {
+	for _, test := range []struct {
+		name             string
+		wait, batch      bool
+		data, deadline   bool
+		cancelAtDeadline int
+		cancelAtWrite    int
+		buffer           int
+	}{
+		{name: "ready", cancelAtDeadline: 2, buffer: 4096},
+		{name: "waiting", wait: true, cancelAtDeadline: 2, buffer: 4096},
+		{name: "same batch", batch: true, cancelAtWrite: 2, buffer: 1},
+		{name: "ready data", data: true, cancelAtDeadline: 2, buffer: 4096},
+		{name: "same batch data", batch: true, data: true, cancelAtWrite: 2, buffer: 1},
+		{name: "context deadline", deadline: true, cancelAtDeadline: 2, buffer: 4096},
+		{name: "before polling", cancelAtWrite: 1, buffer: 4096},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var ctx context.Context
+				var cancel context.CancelFunc
+				if test.deadline {
+					ctx, cancel = context.WithTimeout(t.Context(), time.Second)
+				} else {
+					ctx, cancel = context.WithCancel(t.Context())
+				}
+				defer cancel()
+				interrupt := cancel
+				want := context.Canceled
+				if test.deadline {
+					interrupt = func() { <-ctx.Done() }
+					want = context.DeadlineExceeded
+				}
+				conn := &cancelingWriterConn{cancel: interrupt, atDeadline: test.cancelAtDeadline, atWrite: test.cancelAtWrite}
+				q, _ := testQueue(t, 1, 32)
+				if test.data {
+					queueBody(t, q, 1, 100, []byte("data"))
+				} else if err := q.open(1, 100); err != nil {
+					t.Fatal(err)
+				}
+				inbox, _ := newControlMailbox(2)
+				writer := newControlWriter(newDataWriter(q, conn, test.buffer))
+				if test.batch {
+					if err := inbox.put(controlCommand{kind: pingCommand}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				done := make(chan error, 1)
+				if test.wait {
+					go func() { done <- writer.run(ctx, conn, inbox, time.Second) }()
+					synctest.Wait()
+				}
+				if !test.data {
+					if err := inbox.put(controlCommand{kind: responseCommand, streamID: 1, response: &response{status: http.StatusNoContent}}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if !test.wait {
+					done <- writer.run(ctx, conn, inbox, time.Second)
+				}
+				if err := <-done; !errors.Is(err, want) {
+					t.Fatalf("writer error = %v, want %v", err, want)
+				}
+				if !conn.closed.Load() || !q.closed || len(q.streams) != 0 {
+					t.Fatal("canceled writer did not release the connection and output queue")
+				}
+				reader := http2.NewFramer(nil, &conn.Buffer)
+				if frame, err := reader.ReadFrame(); err != nil || frame.Header().Type != http2.FrameSettings {
+					t.Fatalf("missing initial settings: %v, %v", frame, err)
+				}
+				if test.batch {
+					if frame, err := reader.ReadFrame(); err != nil || frame.Header().Type != http2.FramePing {
+						t.Fatalf("missing PING in progress: %v, %v", frame, err)
+					}
+				}
+				if frame, err := reader.ReadFrame(); !errors.Is(err, io.EOF) {
+					t.Fatalf("writer emitted a frame after cancellation: %v, %v", frame, err)
+				}
+			})
+		})
+	}
+}
+
+// Capture writes even when the asynchronous socket close wins the test race.
+type cancelingWriterConn struct {
+	faultConn
+	cancel              context.CancelFunc
+	atDeadline, atWrite int
+}
+
+func (c *cancelingWriterConn) SetWriteDeadline(deadline time.Time) error {
+	err := c.faultConn.SetWriteDeadline(deadline)
+	if c.deadlines == c.atDeadline {
+		c.cancel()
+	}
+	return err
+}
+
+func (c *cancelingWriterConn) Write(data []byte) (int, error) {
+	count, err := c.faultConn.Write(data)
+	if c.writes == c.atWrite {
+		c.cancel()
+	}
+	return count, err
 }
 
 func TestControlWriterBlockedSocket(t *testing.T) {

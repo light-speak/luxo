@@ -23,6 +23,7 @@ type controlWriter struct {
 	draining                         bool
 	headerBlock                      bytes.Buffer
 	encoder                          *hpack.Encoder
+	done                             <-chan struct{}
 }
 
 func newControlWriter(data *dataWriter) *controlWriter {
