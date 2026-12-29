@@ -51,7 +51,7 @@ func TestGenPlanningLeavesProjectUntouched(t *testing.T) {
 	prepareCoverageGeneration(t)
 	before := addProjectSnapshot(t)
 	var plan generationPlan
-	if _, _, err := planGeneration(&plan); err != nil {
+	if _, _, err := planGeneration(openPublicationTestRoot(t), &plan); err != nil {
 		t.Fatal(err)
 	}
 	assertAddProjectSnapshot(t, before)

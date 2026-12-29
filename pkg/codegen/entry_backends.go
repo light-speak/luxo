@@ -12,11 +12,18 @@ import (
 // an explicit backend. Rate limits default to per-process memory and cannot
 // be disabled. Connection addresses never choose an adapter.
 type EntryBackends struct {
-	rpc       *compiledRPCModules
-	Events    string
-	Queue     string
-	Cache     string
-	RateLimit string
+	rpc           *compiledRPCModules
+	serviceLayout *ServiceLayout
+	Events        string
+	Queue         string
+	Cache         string
+	RateLimit     string
+}
+
+// WithServiceLayout returns a build selection using the supplied Go package layout.
+func (selection EntryBackends) WithServiceLayout(layout *ServiceLayout) EntryBackends {
+	selection.serviceLayout = layout
+	return selection
 }
 
 // WithRateLimit returns a build selection for the requested quota backend.

@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -334,6 +335,30 @@ func quietModuleGeneration(b *testing.B) {
 }
 
 var resolverLookupErrorText string
+
+// Include service discovery and output validation, which the resolver-only
+// benchmark skips by starting with an analyzed module.
+func BenchmarkCLICheckServicePackages(b *testing.B) {
+	for _, count := range []int{1, 16} {
+		b.Run(fmt.Sprintf("modules_%d", count), func(b *testing.B) {
+			sources := make(map[string]string, count)
+			for i := range count {
+				sources[fmt.Sprintf("module%d/main", i)] = fmt.Sprintf("api value%d(): Int { return %d }", i, i)
+			}
+			writeGlobalGenerationProject(b, sources)
+			ctx := b.Context()
+			if _, _, err := generateProject(ctx, io.Discard, generationOptions{}); err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := checkGeneratedFilesWithOptions(ctx, generationOptions{}); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
 
 func BenchmarkCLIResolverLookupGeneration(b *testing.B) {
 	for _, sample := range []struct {

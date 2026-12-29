@@ -686,6 +686,8 @@ LUXO_RATE_LIMIT_NAMESPACE=shop:production
 
 在[成员关系示例](../editors/vscode/examples/membership/)目录运行 `luxo lint --json` 查看诊断，用 `luxo context Account.teams` 查询这条关系。诊断的结构化范围从第 0 行、第 0 列开始，列按 UTF-16 代码单元计。`field.at` 等位置字符串采用 `路径:行:列`，行列从 1 开始，每个 Unicode 码点算一列。`luxo gen --check` 还会检查生成文件与源码是否一致。
 
+移除模块时，先检查手写实现和测试，再把 `service/<模块名>` 移出项目。目录内仍有该模块的生成代码时，`luxo gen`、`luxo gen --check` 和 `luxo test` 会停止。也可以恢复模块源码。只改模块名的大小写时，Go 继续使用已有的服务目录，保留手写导入路径。锁文件和 RPC 契约使用新名称。
+
 应用已提交 v3 `luxo.lock` 和 `luxo.schema.json` 时，运行 `luxo changes --from HEAD > changes.json` 比较当前提交与工作目录。可用 `--to` 指定另一份本地提交，或用 `--base-dir` 和 `--target-dir` 比较两个项目目录。两份快照都要先用对应工具链生成。
 
 任一侧的公开 Schema 缺少必填的类型信息，或其中的 API 签名、筛选和排序条件、模型字段、关联目标、类型、sealed 变体或枚举成员与同份快照的锁不一致时，命令会报错并停止输出报告。在两个项目中分别运行 `luxo gen --check`，核对所有生成物与源码是否一致。

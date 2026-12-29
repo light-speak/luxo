@@ -420,7 +420,7 @@ func blockGenerationModuleRead(t *testing.T) {
 	}
 }
 
-func writeGlobalGenerationProject(t *testing.T, sources map[string]string) {
+func writeGlobalGenerationProject(t testing.TB, sources map[string]string) {
 	t.Helper()
 	enterCacheGenerationScratch(t)
 	configureGeneratedModuleWorkspace(t)

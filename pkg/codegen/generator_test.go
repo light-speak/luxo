@@ -34,7 +34,7 @@ type namedTestDialect struct{ pgdialect.Dialect }
 func (namedTestDialect) Name() string { return string(DriverSQLite) }
 
 func TestCompilerUsesBoundDialectPackage(t *testing.T) {
-	c := &compiler{generator: &GeneratorContext{sqlDialect: namedTestDialect{}}}
+	c := &compiler{generator: &GeneratorContext{target: &generatorTarget{sqlDialect: namedTestDialect{}}}}
 	if got := c.dbPackage(); got != DriverSQLite.DriverPkg() {
 		t.Fatalf("generated package %q does not match the bound dialect", got)
 	}

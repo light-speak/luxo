@@ -50,7 +50,7 @@ func TestGenerateQueryMutationKeysMatchMigration(t *testing.T) {
 		t.Run(sample.name, func(t *testing.T) {
 			input := analyzePermissionFixture(t, "model Job @soft @noTime { "+sample.fields+" }")
 			generator := defaultGenerator()
-			state, err := ComputeState(input, nil, generator.sqlDialect)
+			state, err := ComputeState(input, nil, generator.outputTarget().sqlDialect)
 			if sample.ambiguous {
 				if len(input.Errors) == 0 || err == nil || state != nil {
 					t.Fatal("ambiguous primary keys must stop migration")
@@ -59,7 +59,7 @@ func TestGenerateQueryMutationKeysMatchMigration(t *testing.T) {
 				t.Fatal(err)
 			}
 			// Verify low-level behavior even for a malformed declaration.
-			model, err := computeModelState(input.Files[0].Models[0], nil, generator.sqlDialect)
+			model, err := computeModelState(input.Files[0].Models[0], nil, generator.outputTarget().sqlDialect)
 			if err != nil {
 				t.Fatal(err)
 			}

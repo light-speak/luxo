@@ -89,7 +89,7 @@ func (g *GeneratorContext) validateFieldIdentifiers(result *semantic.Result, enu
 			return err
 		}
 	}
-	if err := validateDatabaseIdentifiers(result, enums, g.sqlDialect); err != nil {
+	if err := validateDatabaseIdentifiers(result, enums, g.outputTarget().sqlDialect); err != nil {
 		return err
 	}
 	// This validated Go namespace belongs to the current compilation only.

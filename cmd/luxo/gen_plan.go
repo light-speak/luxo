@@ -27,13 +27,15 @@ type generationNotice struct {
 // Use the writer lock for preparation as well as publication. Stable IDs and
 // stale output decisions must describe the same prior generation.
 func executeGenerationPlan(ctx context.Context, prepare func(*generationPlan) error) error {
-	return executeGenerationPlanWithOutput(ctx, os.Stdout, prepare)
+	return executeGenerationPlanWithOutput(ctx, os.Stdout, func(_ *os.Root, plan *generationPlan) error {
+		return prepare(plan)
+	})
 }
 
-func executeGenerationPlanWithOutput(ctx context.Context, output io.Writer, prepare func(*generationPlan) error) error {
+func executeGenerationPlanWithOutput(ctx context.Context, output io.Writer, prepare func(*os.Root, *generationPlan) error) error {
 	var plan generationPlan
 	if err := withGenerationProject(ctx, func(root *os.Root) error {
-		if err := prepare(&plan); err != nil {
+		if err := prepare(root, &plan); err != nil {
 			return err
 		}
 		if err := checkGenerationProject(root); err != nil {

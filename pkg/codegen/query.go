@@ -17,7 +17,7 @@ func modelTableName(name string) string { return str.ToSnakeCase(name) + "s" }
 
 // SQL names are rendered once during generation, never on the request path.
 func (g *GeneratorContext) sqlIdentifier(name string) string {
-	return g.sqlDialect.QuoteIdentifier(name)
+	return g.outputTarget().sqlDialect.QuoteIdentifier(name)
 }
 func (g *GeneratorContext) sqlColumn(name string) string {
 	return g.sqlIdentifier(str.ToSnakeCase(name))

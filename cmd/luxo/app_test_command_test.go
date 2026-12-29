@@ -140,6 +140,64 @@ func TestApplicationTestCommandChecksBeforeExecution(t *testing.T) {
 	}
 }
 
+func TestApplicationTestRejectsRetiredService(t *testing.T) {
+	writeAppTestProject(t)
+	const sourcePath = "origin/retired/main.luxo"
+	writeCoverageFile(t, sourcePath, "api previousValue(): Int {return 13}")
+	if _, _, err := generateProject(t.Context(), io.Discard, generationOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	const retired = "service/retired"
+	const resolverPath = retired + "/resolver/resolver.go"
+	const testPath = retired + "/luxo/retired_test.go"
+	resolver := string(contractFile(t, resolverPath)) + "\nconst existingResolver = true\n"
+	source := strings.NewReplacer("VALUE_API", "previousValue", "LABEL_API", "", "MODE_API", "", "EXPECTED_VALUE", "13").Replace(cliGlobalAssertions)
+	writeCoverageFile(t, resolverPath, resolver)
+	writeCoverageFile(t, testPath, source)
+	if err := os.Remove(sourcePath); err != nil {
+		t.Fatal(err)
+	}
+	// Model a checkout whose previous generator refreshed the lock while leaving this package behind.
+	const saved = ".retired-service"
+	if err := os.Rename(retired, saved); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := generateProject(t.Context(), io.Discard, generationOptions{allowBreaking: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(saved, retired); err != nil {
+		t.Fatal(err)
+	}
+	assertRejected := func(t *testing.T) {
+		for _, args := range [][]string{
+			{"--json", "TestGeneratedGlobalCalls"},
+			{"--gen", "--json", "TestGeneratedGlobalCalls"},
+		} {
+			out, _, err := executeAppTests(t, args...)
+			var report appTestReport
+			if decodeErr := json.Unmarshal([]byte(out), &report); err == nil || decodeErr != nil ||
+				report.Status != "incomplete" || !strings.Contains(filepath.ToSlash(report.Error), "generated code for removed module: "+retired+"/luxo/") || len(report.Passed) != 0 {
+				t.Errorf("%q: wanted a retired service error, got %v / %s / %v", args, err, out, decodeErr)
+			}
+		}
+	}
+	t.Run("LF", assertRejected)
+
+	// A checkout can restore old generated files with CRLF line endings.
+	outputs, err := filepath.Glob(retired + "/luxo/*.gen.go")
+	if err != nil || len(outputs) == 0 {
+		t.Fatalf("cannot find retired generated files: %v", err)
+	}
+	for _, path := range outputs {
+		contents := string(contractFile(t, path))
+		writeCoverageFile(t, path, strings.ReplaceAll(contents, "\n", "\r\n"))
+	}
+	t.Run("CRLF", assertRejected)
+
+	assertPublicationContent(t, resolverPath, resolver)
+	assertPublicationContent(t, testPath, source)
+}
+
 func TestApplicationRunsGeneratedHandlersAndReportsResults(t *testing.T) {
 	writeAppTestProject(t)
 	if err := runGen(nil, nil); err != nil {
@@ -1069,8 +1127,8 @@ func testGenerationOptions() generationOptions {
 	return generationOptions{allowBreaking: allowBreaking, baseLockPath: baseLockPath}
 }
 
-func planGeneration(plan *generationPlan) (int, int, error) {
-	return planGenerationWithOptions(plan, testGenerationOptions())
+func planGeneration(root *os.Root, plan *generationPlan) (int, int, error) {
+	return planGenerationWithOptions(root, plan, testGenerationOptions())
 }
 
 func (p *generationPlan) prepareUpdatedLockFile(files []*ast.File) (*lockfile.LockFile, *codegen.WirePlan, error) {

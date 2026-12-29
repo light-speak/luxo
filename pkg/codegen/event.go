@@ -62,7 +62,7 @@ func (g *GeneratorContext) generateEventFile(result *semantic.Result, packageNam
 	}
 	sort.Strings(modNames)
 	for _, modName := range modNames {
-		fmt.Fprintf(&b, "\t%s \"%s/%s/luxo\"\n", crossModuleImports[modName], g.events.ModulePath, modName)
+		fmt.Fprintf(&b, "\t%s \"%s/%s/luxo\"\n", crossModuleImports[modName], g.events.ModulePath, g.ServiceDirectory(modName))
 	}
 	importPrefix := b.String()
 	b.Reset()

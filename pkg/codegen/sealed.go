@@ -115,7 +115,7 @@ func (g *GeneratorContext) generateSealedFile(result *semantic.Result, packageNa
 				if alias == "" {
 					alias = g.reserveSealedSymbol("_luxoSealedOwner" + strconv.Itoa(len(owners)))
 					owners[owner] = alias
-					fmt.Fprintf(&imports, "import %s %q\n", alias, g.events.ModulePath+"/"+owner+"/luxo")
+					fmt.Fprintf(&imports, "import %s %q\n", alias, g.events.ModulePath+"/"+g.ServiceDirectory(owner)+"/luxo")
 				}
 				g.writeSealedAlias(&body, declaration.Name, alias+".")
 				continue
