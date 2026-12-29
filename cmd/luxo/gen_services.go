@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	"github.com/light-speak/luxo/internal/filepublish"
 	"github.com/light-speak/luxo/pkg/ast"
@@ -63,7 +64,28 @@ func serviceDirectories(root *os.Root, directory string, modules map[string][]*a
 	return dirs, nil
 }
 
+// The service listing is sorted, but may contain duplicates if the directory
+// changed during enumeration. Use the general matcher for any uncertainty.
+func exactServiceDirectories(modules map[string][]*ast.File, entries []string) bool {
+	for name := range modules {
+		for i := range len(name) {
+			if c := name[i]; c >= 'A' && c <= 'Z' || c >= utf8.RuneSelf {
+				return false
+			}
+		}
+	}
+	for i, dir := range entries {
+		if _, ok := modules[dir]; !ok || i > 0 && entries[i-1] >= dir {
+			return false
+		}
+	}
+	return true
+}
+
 func matchServiceDirectories(root *os.Root, modules map[string][]*ast.File, entries []string) (*codegen.ServiceLayout, error) {
+	if exactServiceDirectories(modules, entries) {
+		return nil, nil
+	}
 	type service struct{ name, directory string }
 	names := make(map[string]service, len(modules))
 	for name := range modules {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/codegen"
 )
 
 func TestGenKeepsActiveServiceDirectoryLinks(t *testing.T) {
@@ -53,6 +55,34 @@ func TestGenKeepsActiveServiceDirectoryLinks(t *testing.T) {
 			}
 			assertPublicationContent(t, path, resolver)
 		})
+	}
+}
+
+func TestExactServiceDirectoriesNeedNoLayout(t *testing.T) {
+	modules := make(map[string][]*ast.File)
+	var entries []string
+	for i := range 16 {
+		name := fmt.Sprintf("worker%02d", i)
+		modules[name] = nil
+		entries = append(entries, name)
+	}
+	// Missing directories are checked separately when planning generated files.
+	for _, dirs := range [][]string{nil, entries[:15], entries} {
+		var got *codegen.ServiceLayout
+		var err error
+		allocs := testing.AllocsPerRun(20, func() { got, err = matchServiceDirectories(nil, modules, dirs) })
+		if err != nil || got != nil || allocs != 0 {
+			t.Fatalf("%d directories: layout=%+v err=%v allocs=%v", len(dirs), got, err, allocs)
+		}
+	}
+	for _, dirs := range [][]string{{entries[0], entries[0]}, {entries[0], entries[1], entries[0]}} {
+		if _, err := matchServiceDirectories(nil, modules, dirs); err == nil || !strings.Contains(err.Error(), "ambiguous service directories") {
+			t.Fatalf("missed duplicate %q: %v", dirs, err)
+		}
+	}
+	modules["Worker00"] = nil
+	if _, err := matchServiceDirectories(nil, modules, entries); err == nil || !strings.Contains(err.Error(), "differ only in case") {
+		t.Fatalf("missed source spelling conflict: %v", err)
 	}
 }
 
