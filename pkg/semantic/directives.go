@@ -658,7 +658,7 @@ func (a *Analyzer) checkModelAuthOwnership(model *ast.ModelDecl) {
 				continue // Invalid argument forms are reported by checkAuthArguments.
 			}
 			field := findModelField(model, name)
-			if field != nil && a.hasEncryptedFields && hasModelDirective(field.Directives, "encrypt") {
+			if field != nil && a.columnChecks&checkEncryptedColumns != 0 && hasModelDirective(field.Directives, "encrypt") {
 				a.addError(directive.Pos, "@auth own cannot use @encrypt field '%s' / @auth own 不能使用 @encrypt 字段 '%s'", name, name)
 				continue
 			}

@@ -147,6 +147,13 @@ type Options struct {
 	SourceRoot string
 }
 
+type columnChecks uint8
+
+const (
+	checkEncryptedColumns columnChecks = 1 << iota
+	checkInternalColumns
+)
+
 // Analyzer owns the mutable state of one semantic compilation.
 // Use Analyze or AnalyzeModules for independent concurrent compilations.
 type Analyzer struct {
@@ -169,7 +176,7 @@ type Analyzer struct {
 	inScopeWhere               bool // Scope predicates can bind claims shared by their auth subjects.
 	scopeClaims                scopeClaimKind
 	queryCaptureInTransaction  bool // The innermost query capture boundary is a transaction.
-	hasEncryptedFields         bool
+	columnChecks               columnChecks
 	awaitContext               awaitCheckContext
 	typePassDone               bool
 	scopeState                 scopeQueryState
@@ -270,11 +277,16 @@ func (a *Analyzer) analyzeInternal(files []*ast.File, root sourceRoot) *Result {
 	if len(a.errors) == 0 {
 		files = inferred.ExpandedFiles(files)
 		a.validateAllRelationKeys(files)
+		var overrides map[createHandler]bool
+		if a.columnChecks&checkInternalColumns != 0 {
+			overrides = make(map[createHandler]bool)
+			a.collectCreateHandlerOverrides(files, overrides)
+		}
 		for _, file := range files {
 			for _, model := range file.Models {
 				a.validateInheritedStoredFields(model)
-				a.validateModelIndexes(model)
-				if a.hasEncryptedFields {
+				a.validateModelConstraints(file.Name, model, overrides)
+				if a.columnChecks&checkEncryptedColumns != 0 {
 					a.validateEncryptedPrimaryKey(model)
 				}
 				if len(model.Parents) > 0 {
