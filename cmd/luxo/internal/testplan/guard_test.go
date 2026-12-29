@@ -234,7 +234,7 @@ func TestFullReasonAndUnboundCaseIndependentlyBlockReuse(t *testing.T) {
 func TestBuildWithChangesReturnsTheDiffUsedForPlanning(t *testing.T) {
 	base := sample(t, "old", sampleSource)
 	next := sample(t, "new", strings.Replace(sampleSource, ">=", ">", 1))
-	plan, changes := BuildWithChanges(base, next, passes(t, base))
+	plan, changes := BuildWithChanges(base, next, passes(t, base), &Suite{RunID: "test-run", Status: "passed"})
 	if len(changes) != 1 || changes[0].ID != rule || !slices.Equal(changes[0].Entries, []string{bulk, reserve}) {
 		t.Fatal(changes)
 	}

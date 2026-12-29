@@ -477,6 +477,148 @@ func TestAnother(t *testing.T) {}
 	}
 }
 
+func writeAppTestQualifiedPackages(t *testing.T) {
+	t.Helper()
+	writeAppTestProject(t)
+	if err := runGen(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	writeCoverageFile(t, "first/app_test.go", `package first
+import "testing"
+func TestWanted(t *testing.T) { t.Log("first selected test ran") }
+func TestOther(t *testing.T) { t.Fatal("unselected first test ran") }
+func TestShared(t *testing.T) {}
+`)
+	writeCoverageFile(t, "first/external_test.go", `package first_test
+import "testing"
+func TestWanted(t *testing.T) { t.Error("selected external assertion failed") }
+`)
+	writeCoverageFile(t, "second/app_test.go", `package second
+import ("os"; "testing")
+func TestWanted(t *testing.T) { t.Fatal("unselected second test ran") }
+func TestOther(t *testing.T) { t.Log("second selected test ran") }
+func TestShared(t *testing.T) {}
+func TestAborts(t *testing.T) {
+	t.Run("child", func(t *testing.T) { t.Error("child failed before exit") })
+	os.Exit(7)
+}
+`)
+	writeCoverageFile(t, "third/app_test.go", `package third
+import "testing"
+func TestShared(t *testing.T) {}
+func Example() {
+	// Output:
+}
+func FuzzSeed(f *testing.F) {
+	f.Add("hello")
+	f.Fuzz(func(t *testing.T, value string) {
+		if value != "hello" {
+			t.Fatal(value)
+		}
+	})
+}
+`)
+}
+
+func TestAppTestRunsQualifiedIDs(t *testing.T) {
+	writeAppTestQualifiedPackages(t)
+	const first = "example.com/generated/first/TestWanted"
+	const second = "example.com/generated/second/TestOther"
+	for _, args := range [][]string{{first}, {first, second, "TestShared"}} {
+		out, log, err := executeAppTests(t, append([]string{"--json"}, args...)...)
+		var report appTestReport
+		wantPassed := []string{first}
+		if len(args) > 1 {
+			wantPassed = []string{"example.com/generated/first/TestShared", first, second,
+				"example.com/generated/second/TestShared", "example.com/generated/third/TestShared"}
+		}
+		if decodeErr := json.Unmarshal([]byte(out), &report); err == nil || decodeErr != nil || report.Status != "failed" ||
+			!slices.Equal(report.Passed, wantPassed) || !slices.Equal(report.Failed, []string{first}) ||
+			strings.Contains(log, "unselected") || !strings.Contains(log, "selected external assertion failed") {
+			t.Errorf("%q: error %v, report %s, log %s", args, err, out, log)
+		}
+	}
+	checkInvalidAppTestIDs(t, first)
+	out, _, err := executeAppTests(t, "--json", second, first, "example.com/generated/second/TestAborts")
+	var partial appTestReport
+	if decodeErr := json.Unmarshal([]byte(out), &partial); err == nil || decodeErr != nil ||
+		partial.Status != "incomplete" || !slices.Equal(partial.Failed, []string{first}) ||
+		!slices.Equal(partial.FailedSubtests, []string{"example.com/generated/second/TestAborts/child"}) {
+		t.Fatalf("incomplete group lost an observed failure: %v / %s", err, out)
+	}
+	want := []string{"example.com/generated/third/Example", "example.com/generated/third/FuzzSeed"}
+	out, _, err = executeAppTests(t, append([]string{"--json"}, want...)...)
+	var extra appTestReport
+	if decodeErr := json.Unmarshal([]byte(out), &extra); err != nil || decodeErr != nil ||
+		extra.Status != "passed" || !slices.Equal(extra.Passed, want) {
+		t.Fatalf("could not run example and seed test by full ID: %v / %s", err, out)
+	}
+}
+
+func checkInvalidAppTestIDs(t *testing.T, first string) {
+	t.Helper()
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{first, "example.com/generated/second/TestAbsent"}, "example.com/generated/second/TestAbsent"},
+		{[]string{first, first}, "duplicate"},
+		{[]string{first, "TestWanted"}, "duplicate"},
+		{[]string{first, "example.com/generated/*/TestWanted"}, "example.com/generated/*/TestWanted"},
+	} {
+		out, log, err := executeAppTests(t, append([]string{"--json"}, tc.args...)...)
+		var report appTestReport
+		if decodeErr := json.Unmarshal([]byte(out), &report); err == nil || decodeErr != nil ||
+			report.Status != "incomplete" || !strings.Contains(report.Error, tc.want) ||
+			len(report.Passed)+len(report.Failed) != 0 || strings.Contains(log, "selected test ran") {
+			t.Errorf("%q: error %v, report %s, log %s", tc.args, err, out, log)
+		}
+	}
+}
+
+func TestAppTestGroupsStopAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	first, second := exec.Command("should-not-run"), exec.Command("should-not-run")
+	summary, readErr, waitErr := readAppTestGroups(ctx, []*exec.Cmd{first, second}, io.Discard)
+	if first.Process != nil || second.Process != nil || readErr != nil || waitErr != nil || summary.Packages != 0 {
+		t.Fatalf("canceled test run started a group: %+v / %v / %v", summary, readErr, waitErr)
+	}
+}
+
+func TestAppTestRejectsUnavailableLauncherAfterDiscovery(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Go fixture is a POSIX shell script")
+	}
+	dir := t.TempDir()
+	goTool := filepath.Join(dir, "go")
+	if err := os.WriteFile(goTool, []byte(`#!/bin/sh
+if [ "$1" = list ]; then
+	/bin/cat "$LUXO_TEST_FAKE_PACKAGE_LIST"
+else
+	exit 7
+fi
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(dir, "app_test.go")
+	writeCoverageFile(t, source, "package app\nfunc TestOne(t *testing.T){}")
+	listing, err := json.Marshal(map[string]any{
+		"Root": dir, "Dir": dir, "ImportPath": "example.com/app", "TestGoFiles": []string{filepath.Base(source)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	packageList := filepath.Join(dir, "package.json")
+	writeCoverageFile(t, packageList, string(listing))
+	t.Setenv("PATH", dir)
+	t.Setenv("LUXO_TEST_FAKE_PACKAGE_LIST", packageList)
+	_, commands, err := prepareAppTests(t.Context(), []string{"example.com/app/TestOne"}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "find Go test platform") || len(commands) != 0 {
+		t.Fatalf("bad launcher was accepted: %v / %v", err, commands)
+	}
+}
+
 func TestApplicationRunsMultipleExactTestNames(t *testing.T) {
 	writeAppTestProject(t)
 	source := strings.NewReplacer("VALUE_API", "quantity", "LABEL_API", "", "MODE_API", "", "EXPECTED_VALUE", "7",
@@ -918,11 +1060,11 @@ func TestParallel(t *testing.T) { t.Parallel() }
 	}
 	for _, names := range [][]string{{"TestSmoke"}, {"TestParallel"}, {"TestSmoke", "TestParallel"}} {
 		var log bytes.Buffer
-		selection, cmd, err := prepareAppTests(t.Context(), names, &log)
+		selection, commands, err := prepareAppTests(t.Context(), names, &log)
 		if err != nil {
 			t.Fatal(err)
 		}
-		result, readErr, waitErr := readAppGoTests(cmd, &log)
+		result, readErr, waitErr := readAppTestGroups(t.Context(), commands, &log)
 		var want []string
 		for _, name := range names {
 			id := "example.com/app/" + name
@@ -961,11 +1103,11 @@ func assertAppModuleTest(t *testing.T, name string) {
 	t.Helper()
 	var log bytes.Buffer
 	names := []string{name}
-	selection, cmd, err := prepareAppTests(t.Context(), names, &log)
+	selection, commands, err := prepareAppTests(t.Context(), names, &log)
 	if err != nil {
 		t.Fatalf("discover %s: %v / %s", name, err, &log)
 	}
-	summary, readErr, waitErr := readAppGoTests(cmd, &log)
+	summary, readErr, waitErr := readAppTestGroups(t.Context(), commands, &log)
 	if err := errors.Join(readErr, waitErr, selection.Verify(summary)); err != nil || !slices.Equal(summary.Passed, []string{"example.com/app/" + name}) {
 		t.Fatalf("run %s: %v / %+v / %s", name, err, summary, &log)
 	}
@@ -1132,16 +1274,22 @@ type appTestFrameFailure struct{}
 func (appTestFrameFailure) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
 
 func TestAppTestCommandPlatform(t *testing.T) {
+	t.Run("missing executable", func(t *testing.T) {
+		path := func() (string, error) { return "", os.ErrNotExist }
+		if _, err := appTestLauncherArgument(t.Context(), path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("lost executable discovery error: %v", err)
+		}
+	})
 	t.Run("missing go", func(t *testing.T) {
 		t.Setenv("PATH", t.TempDir())
-		_, _, err := readAppGoTests(appGoTestCommand(t.Context(), nil), io.Discard)
+		_, err := appTestLauncherArgument(t.Context(), os.Executable)
 		if err == nil || !strings.Contains(err.Error(), "find Go test platform") {
 			t.Fatalf("missing go command: %v", err)
 		}
 	})
 	t.Run("invalid target", func(t *testing.T) {
 		t.Setenv("GOOS", "invalid.name")
-		_, _, err := readAppGoTests(appGoTestCommand(t.Context(), nil), io.Discard)
+		_, err := appTestLauncherArgument(t.Context(), os.Executable)
 		if err == nil || !strings.Contains(err.Error(), "invalid go env test platform") {
 			t.Fatalf("invalid target: %v", err)
 		}
@@ -1159,7 +1307,11 @@ func TestAppTestCommandPlatform(t *testing.T) {
 		t.Setenv("GOOS", "js")
 		t.Setenv("GOARCH", "wasm")
 		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-		cmd := appGoTestCommand(t.Context(), nil)
+		launcher, err := appTestLauncherArgument(t.Context(), os.Executable)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := appGoTestCommand(t.Context(), testrun.TestGroup{}, launcher)
 		if cmd.Err != nil || !slices.ContainsFunc(cmd.Args, func(s string) bool {
 			return strings.HasPrefix(s, "-exec=") && strings.HasSuffix(s, " "+appTestExec+" "+name)
 		}) {

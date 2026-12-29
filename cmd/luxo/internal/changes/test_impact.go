@@ -35,10 +35,7 @@ type TestLocation struct {
 type testRequest struct {
 	Format   int            `json:"format"`
 	Baseline runnerEvidence `json:"baseline"`
-	Target   struct {
-		runnerEvidence
-		Suite *testplan.Suite `json:"suite,omitempty"`
-	} `json:"target"`
+	Target   runnerEvidence `json:"target"`
 }
 
 type runnerEvidence struct {
@@ -46,6 +43,7 @@ type runnerEvidence struct {
 	Cases           map[string]testplan.Case `json:"cases"`
 	Results         map[string]runnerReceipt `json:"results"`
 	ContractSources map[string]string        `json:"contractSources,omitempty"`
+	Suite           *testplan.Suite          `json:"suite,omitempty"`
 }
 
 type runnerReceipt struct {
@@ -170,7 +168,7 @@ func PlanTests(ctx context.Context, base, target Input, in io.Reader) (TestRepor
 	if err != nil {
 		return TestReport{}, err
 	}
-	plan, delta := testplan.BuildWithChanges(a.inventory, b.inventory, a.results)
+	plan, delta := testplan.BuildWithChanges(a.inventory, b.inventory, a.results, req.Baseline.Suite)
 	reasons := changedSourceReasons(&a.app, &b.app, a.result, b.result, delta)
 	plan.RequireAll(append(reasons, changedEnvironment(&a.app, &b.app)...))
 	report := TestReport{Format: 1, Baseline: a.app.revision, Target: b.app.revision, Plan: plan, Locations: locations(delta)}

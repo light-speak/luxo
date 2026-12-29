@@ -10,6 +10,14 @@ import (
 	"testing"
 )
 
+func groupPackagePaths(selection Selection) []string {
+	var packages []string
+	for _, group := range selection.Groups() {
+		packages = append(packages, group.Packages...)
+	}
+	return packages
+}
+
 func TestSelectGoFiles(t *testing.T) {
 	dir := t.TempDir()
 	files := map[string]string{
@@ -45,16 +53,27 @@ func TestTwo(t *T) {}
 	listing, _ := json.Marshal(testPackage{Root: dir, Dir: dir, ImportPath: "a", TestGoFiles: []string{"internal_test.go"}, XTestGoFiles: []string{"external_test.go"}})
 	all, err := Select(listing, nil)
 	want := []string{"a/Example", "a/ExampleTwo", "a/FuzzOne", "a/TestOne", "a/TestTwo", "a/Test二"}
-	if err != nil || !slices.Equal(all.tests, want) || !slices.Equal(all.Packages, []string{"./..."}) {
+	if err != nil || !slices.Equal(all.tests, want) || !slices.Equal(groupPackagePaths(all), []string{"./..."}) {
 		t.Fatalf("all: %+v, %v", all, err)
 	}
 	one, err := Select(listing, []string{"TestTwo"})
-	if err != nil || !slices.Equal(one.Packages, []string{"."}) || !slices.Equal(one.tests, []string{"a/TestTwo"}) {
+	if err != nil || !slices.Equal(groupPackagePaths(one), []string{"."}) || !slices.Equal(one.tests, []string{"a/TestTwo"}) {
 		t.Fatalf("one: %+v, %v", one, err)
 	}
 	many, err := Select(listing, []string{"TestTwo", "Test二", "TestOne"})
-	if err != nil || !slices.Equal(many.Packages, []string{"."}) || !slices.Equal(many.tests, []string{"a/TestOne", "a/TestTwo", "a/Test二"}) {
+	if err != nil || !slices.Equal(groupPackagePaths(many), []string{"."}) || !slices.Equal(many.tests, []string{"a/TestOne", "a/TestTwo", "a/Test二"}) {
 		t.Fatalf("many: %+v, %v", many, err)
+	}
+	fullIDs, err := Select(listing, []string{"a/FuzzOne", "a/Example", "a/ExampleTwo"})
+	if err != nil || !slices.Equal(fullIDs.tests, []string{"a/Example", "a/ExampleTwo", "a/FuzzOne"}) {
+		t.Fatalf("full report IDs: %+v, %v", fullIDs, err)
+	}
+	singleExample, err := Select(listing, []string{"a/Example"})
+	if err != nil || !slices.Equal(singleExample.tests, []string{"a/Example"}) {
+		t.Fatalf("unrequested example selected: %+v, %v", singleExample, err)
+	}
+	if _, err := Select(listing, []string{"a/ExampleNoOutput"}); err == nil || !strings.Contains(err.Error(), "a/ExampleNoOutput") {
+		t.Fatalf("example that Go does not run was accepted: %v", err)
 	}
 	if _, err := Select(listing, []string{"TestFirstMissing", "TestTwo", "TestMain", "TestMethod"}); err == nil ||
 		!strings.Contains(err.Error(), "no Go tests named TestFirstMissing, TestMain, TestMethod in this module") {
@@ -62,6 +81,70 @@ func TestTwo(t *T) {}
 	}
 	if err := all.Verify(Summary{Passed: want[1:4], Failed: want[4:], Skipped: want[:1]}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSelectQualifiedIDs(t *testing.T) {
+	root := t.TempDir()
+	var listing bytes.Buffer
+	encoder := json.NewEncoder(&listing)
+	for _, name := range []string{"first", "second", "third", "broken"} {
+		dir := filepath.Join(root, name)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		source := "package " + name + "\nfunc TestOne(t *testing.T) {}\nfunc TestTwo(t *testing.T) {}\nfunc TestCommon(t *testing.T) {}\n"
+		pkg := testPackage{Root: root, Dir: dir, ImportPath: "example.com/app/" + name, TestGoFiles: []string{"app_test.go"}}
+		if err := os.WriteFile(filepath.Join(dir, "app_test.go"), []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if name == "first" {
+			pkg.XTestGoFiles = []string{"external_test.go"}
+			if err := os.WriteFile(filepath.Join(dir, "external_test.go"), []byte("package first_test\nfunc TestOne(t *testing.T) {}\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if name == "broken" {
+			pkg.Error = &struct{ Err string }{"broken package"}
+			if err := os.WriteFile(filepath.Join(dir, "app_test.go"), []byte("package broken\nfunc TestOne(t *testing.T) {}\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := encoder.Encode(pkg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const first = "example.com/app/first/TestOne"
+	const second = "example.com/app/second/TestTwo"
+	const third = "example.com/app/third/TestOne"
+	selection, err := Select(listing.Bytes(), []string{first, second, third, "TestCommon"})
+	want := []string{"example.com/app/first/TestCommon", first, first, "example.com/app/second/TestCommon",
+		second, "example.com/app/third/TestCommon", third}
+	if err != nil || !slices.Equal(selection.tests, want) || len(selection.Groups()) != 2 {
+		t.Fatalf("selected %+v, want %v, error %v", selection, want, err)
+	}
+	for i, group := range []TestGroup{
+		{Names: []string{"TestCommon", "TestOne"}, Packages: []string{"./first", "./third"}},
+		{Names: []string{"TestCommon", "TestTwo"}, Packages: []string{"./second"}},
+	} {
+		got := selection.Groups()[i]
+		if !slices.Equal(got.Names, group.Names) || !slices.Equal(got.Packages, group.Packages) {
+			t.Errorf("group %d: got %+v, want %+v", i, got, group)
+		}
+	}
+	for _, tc := range []struct {
+		names []string
+		want  string
+	}{
+		{[]string{first, "example.com/app/not-found/TestOne"}, "example.com/app/not-found/TestOne"},
+		{[]string{first, first}, "duplicate"},
+		{[]string{second, "TestTwo"}, "duplicate"},
+		{[]string{"example.com/app/broken/TestOne"}, "broken package"},
+		{[]string{"TestOne"}, "broken package"},
+	} {
+		if _, err := Select(listing.Bytes(), tc.names); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("selection %q: got %v, want %q", tc.names, err, tc.want)
+		}
 	}
 }
 
@@ -155,11 +238,11 @@ func TestSelectCannotExpandDirectoryPatterns(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, _ := json.Marshal(testPackage{Root: root, Dir: dir, ImportPath: "app/source...go", TestGoFiles: []string{"app_test.go"}})
-	if found, err := Select(data, []string{"TestSave"}); err == nil || len(found.Packages) != 0 || !strings.Contains(err.Error(), "app/source...go") {
+	if found, err := Select(data, []string{"TestSave"}); err == nil || len(found.Groups()) != 0 || !strings.Contains(err.Error(), "app/source...go") {
 		t.Fatalf("ambiguous focused run: %+v / %v", found, err)
 	}
 	all, err := Select(data, nil)
-	if err != nil || !slices.Equal(all.Packages, []string{"./..."}) || !slices.Equal(all.tests, []string{"app/source...go/TestSave"}) {
+	if err != nil || !slices.Equal(groupPackagePaths(all), []string{"./..."}) || !slices.Equal(all.tests, []string{"app/source...go/TestSave"}) {
 		t.Fatalf("full application run: %+v / %v", all, err)
 	}
 }
@@ -202,15 +285,55 @@ func TestSelectSupplementalListings(t *testing.T) {
 	}
 	wantIDs := []string{module + "/TestBoth", extra.ImportPath + "/TestBoth"}
 	all, err := Select(list(main), nil, list(main, extra, library), list(extra))
-	if err != nil || !slices.Equal(all.Packages, []string{"./...", "./service/_shop", "./service/_shop/policy"}) || !slices.Equal(all.tests, wantIDs) {
+	if err != nil || !slices.Equal(groupPackagePaths(all), []string{"./...", "./service/_shop", "./service/_shop/policy"}) || !slices.Equal(all.tests, wantIDs) {
 		t.Fatalf("full selection = %+v, %v", all, err)
 	}
 	named, err := Select(list(main), []string{"TestBoth"}, list(main, extra, library), list(extra))
-	if err != nil || !slices.Equal(named.Packages, []string{".", "./service/_shop"}) || !slices.Equal(named.tests, wantIDs) {
+	if err != nil || !slices.Equal(groupPackagePaths(named), []string{".", "./service/_shop"}) || !slices.Equal(named.tests, wantIDs) {
 		t.Fatalf("named selection = %+v, %v", named, err)
+	}
+	qualified, err := Select(list(main), []string{extra.ImportPath + "/TestBoth"}, list(main, extra, library), list(extra))
+	if err != nil || !slices.Equal(groupPackagePaths(qualified), []string{"./service/_shop"}) ||
+		!slices.Equal(qualified.tests, wantIDs[1:]) {
+		t.Fatalf("qualified supplemental selection = %+v, %v", qualified, err)
 	}
 	library.Error = &struct{ Err string }{"broken library"}
 	if _, err := Select(list(main), nil, list(library)); err == nil || !strings.Contains(err.Error(), "broken library") {
 		t.Fatalf("suppressed supplemental listing error: %v", err)
+	}
+}
+
+func TestIsTestSelector(t *testing.T) {
+	for _, valid := range []string{
+		"TestCheck", "app/TestCheck", "app/checks/Test语言", "app/Example",
+		"app/ExamplePackage_case", "app/checks/FuzzSeed", "app/_shop/TestQuery",
+	} {
+		if !IsTestSelector(valid) {
+			t.Errorf("rejected %q", valid)
+		}
+	}
+	for _, invalid := range []string{
+		"Example", "TestCheck/case", "FuzzSeed", "/TestCheck", "app//TestCheck",
+		"app/foo//bar/TestCheck", "./app/TestCheck", "../app/TestCheck", "app/../other/TestCheck",
+		"app/Examplelowercase", "app/Fuzzseed", "app/BenchmarkLoad", "app/*.Test",
+	} {
+		if IsTestSelector(invalid) {
+			t.Errorf("accepted %q", invalid)
+		}
+	}
+}
+
+func TestMergeSummariesPreservesMultiplicityAndUnfinishedTests(t *testing.T) {
+	a := Summary{Packages: 1, Passed: []string{"z/TestA", "z/TestA"}, Skipped: []string{"z/TestB"},
+		FailedSubtests: []string{"z/TestC/sub"}, PackageFailures: []string{"z"}, BuildFailures: []string{"common/dependency"}}
+	b := Summary{Packages: 1, Passed: []string{"a/TestX"}, Failed: []string{"a/TestY"},
+		BuildFailures: []string{"common/dependency", "a/dependency"}, unverified: []string{"a/TestZ"}}
+	got := MergeSummaries([]Summary{a, b})
+	if got.Packages != 2 || !slices.Equal(got.Passed, []string{"a/TestX", "z/TestA", "z/TestA"}) ||
+		!slices.Equal(got.Failed, b.Failed) || !slices.Equal(got.Skipped, a.Skipped) ||
+		!slices.Equal(got.FailedSubtests, a.FailedSubtests) || !slices.Equal(got.PackageFailures, a.PackageFailures) ||
+		!slices.Equal(got.unverified, b.unverified) ||
+		!slices.Equal(got.BuildFailures, []string{"a/dependency", "common/dependency"}) {
+		t.Fatalf("combined results lost or duplicated observations: %+v", got)
 	}
 }

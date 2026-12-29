@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -13,7 +14,19 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	status := m.Run()
+	peer := os.Getenv("LUXO_SHADOW_PEER")
+	if peer == "peer-only" || peer == "peer-and-main" {
+		cmd := exec.Command("go", "test", "-v", "-count=1", "./testdata/peer")
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
+	status := 0
+	if peer != "peer-only" {
+		status = m.Run()
+	}
 	switch os.Getenv("LUXO_SHADOW_SUITE_FAILURE") {
 	case "1":
 		os.Exit(1)

@@ -12,6 +12,41 @@ type Suite struct {
 	Status string `json:"status"`
 }
 
+func baselineSuiteIssue(base Snapshot, receipts map[string]Receipt, runs map[string]struct{}, suite *Suite) string {
+	if suite == nil {
+		return "missing"
+	}
+	if len(runs) > 1 {
+		return "mixed-runs"
+	}
+	var runID string
+	for id := range runs {
+		runID = id
+	}
+	valid := strings.TrimSpace(base.Revision) != "" && len(base.Cases) != 0 && len(base.Cases) == len(receipts)
+	failed := false
+	for id, receipt := range receipts {
+		failed = failed || !receipt.Passed
+		test, exists := base.Cases[id]
+		if !valid || !exists || receipt.Revision != base.Revision || receipt.TestID != id || receipt.RunID != suite.RunID {
+			valid = false
+			continue
+		}
+		key, err := test.Inputs.Key(id)
+		valid = err == nil && receipt.Key == key
+	}
+	if issue := suite.issue(runID, failed); issue != "" {
+		return issue
+	}
+	if failed {
+		return "failed"
+	}
+	if !valid {
+		return "invalid-receipts"
+	}
+	return ""
+}
+
 // Comparison keeps an inconclusive trial separate from a demonstrated miss.
 // A green control run cannot prove that every recommended rerun was necessary.
 type Comparison struct {

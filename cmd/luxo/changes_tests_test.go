@@ -20,7 +20,7 @@ func TestChangesTestsHelpExplainsComparisonInputsAndOutcome(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"target.results", "target.suite", "comparison.passed"} {
+	for _, field := range []string{"baseline.results", "baseline.suite", "target.results", "target.suite", "comparison.passed"} {
 		if !strings.Contains(out.String(), field) {
 			t.Errorf("missing %s in comparison instructions", field)
 		}
@@ -86,6 +86,16 @@ func TestChangesTestsPreservesFullRunAttribution(t *testing.T) {
 		r.RunID = "full-run"
 		r.Passed = d.ID == "other-shard"
 		target.Results[d.ID] = r
+	}
+	// A collection of separate baseline successes cannot authorize reuse.
+	mixed, _ := plan()
+	if got := mixed.Comparison; got == nil || got.WouldReuse != 0 || got.WouldRun != len(cases) {
+		t.Fatalf("mixed baseline runs: %+v", got)
+	}
+	baseline.Suite = &testplan.Suite{RunID: "base-run", Status: "passed"}
+	for id, r := range baseline.Results {
+		r.RunID = baseline.Suite.RunID
+		baseline.Results[id] = r
 	}
 	wrong := target.Results["wrong-key"]
 	target.Results["wrong-key"] = testplan.Receipt{

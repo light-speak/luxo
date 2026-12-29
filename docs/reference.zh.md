@@ -741,12 +741,13 @@ luxo context --behavior field:main/Account.teams --base-dir editors/vscode/examp
 luxo test --gen TestGreeting     # 生成代码后，精确运行指定测试
 luxo test TestGreeting --json    # 核对生成物，再运行指定测试
 luxo test TestGreeting TestStatus # 核对一次生成物，再运行两项测试
+luxo test example.com/luxo-shadow/checks/TestGreeting # 只运行该包中的测试
 luxo test                        # 核对生成物，运行当前模块的全部测试
 ```
 
 生成物过期时默认停止。指定 `--gen` 会先生成代码，保留正常的锁文件检查。两种方式都不会运行 `go mod tidy`。在应用 `go.mod` 所在目录执行。测试忽略外层工作区，按 Go 默认规则选用 vendor，保留私有模块配置。每个嵌套的 Luxo 应用分别运行 `luxo test`。纯 Go 的嵌套模块在自身 `go.mod` 所在目录执行 `GOWORK=off go test ./...`。
 
-Luxo 调用 `go list` 查找当前模块中生效的测试。可以传入一个或多个互不重复的精确顶层测试名，找齐所有名称后运行匹配的包。省略名称时运行当前模块的全部测试。两种方式都调用一次 `go test`，执行顺序由 Go 决定。如果必须显式传入的包目录含有字面量 `...`，Luxo 会报告该目录，因为 Go 会把它展开为通配符。
+Luxo 调用 `go list` 查找当前模块中生效的测试。仅传顶层测试名时，运行所有声明该名称的包。从 `--json` 复制完整 ID，例如 `example.com/luxo-shadow/checks/TestGreeting`，即可仅运行该包中的测试。名称与完整 ID 可以混用。Luxo 找齐所有用例并检查重复后才启动测试，所选名称相同的包可以共用一次 `go test`。不指定测试时运行当前模块的全部测试。如果必须显式传入的包目录含有字面量 `...`，Luxo 会报告该目录，因为 Go 会把它展开为通配符。
 
 Go 扫描 `./...` 时会跳过 `_shop`、`.hidden` 和 `testdata` 等目录。对于以这些名字生成的 Luxo 模块，Luxo 还会从服务和启动入口目录运行 `go list`，一并查找手写子包和解析器。这些目录仍遵循 Go 构建约束和 `go.mod` 的 `ignore` 指令。嵌套 Go 模块、无关夹具和依赖包的测试不计入应用结果。
 
@@ -758,7 +759,7 @@ Go 扫描 `./...` 时会跳过 `_shop`、`.hidden` 和 `testdata` 等目录。�
 
 按包路径和顶层测试名核对实际执行次数。同一目录下，包内测试和外部测试同名时，两项都必须运行。Go 报告子测试跳过时，整次检查不能通过。同名测试并行运行且无法判断跳过属于哪一项时，结果为 `incomplete`，已观察到的失败仍会列出。测试代码没有创建的动态子测试，包括 `TestMain` 自行筛掉的子测试，无法通过执行记录发现。
 
-`--json` 在命令选项解析成功后向标准输出写一份结果。日志和选项解析错误发往标准错误。指定一个名称时显示在 `test`。指定多个名称时 `test` 为空，`tests` 按参数顺序列出名称。测试结果为 `passed` 时退出码为 0。测试断言失败记为 `failed`。测试参数无效、没跑到用例、跳过测试或子测试、构建失败、执行不完整都记为 `incomplete`。`passed`、`failed` 和 `skipped` 列表按包路径和顶层测试名标识用例。缺少顶层结果时，`failed_subtests` 列出该名称下已失败的子测试全名。同名测试并行时，Go 无法区分失败属于哪一次执行。只要还有顶层结果缺失，就保留这组测试中所有已知失败路径并去重。指定测试通过只能证明该次选择的结果。
+`--json` 在命令选项解析成功后向标准输出写一份结果。日志和选项解析错误发往标准错误。指定一个名称或完整 ID 时显示在 `test`。指定多个用例时 `test` 为空，`tests` 按输入顺序保留原参数。测试结果为 `passed` 时退出码为 0。全部执行完且有断言失败时记为 `failed`。测试参数无效、没跑到用例、跳过测试或子测试、构建失败、执行不完整都记为 `incomplete`。`passed`、`failed` 和 `skipped` 列表按包路径和顶层测试名标识用例。缺少顶层结果时，`failed_subtests` 列出该名称下已失败的子测试全名。同名测试并行时，Go 无法区分失败属于哪一次执行。只要还有顶层结果缺失，就保留这组测试中所有已知失败路径并去重。指定测试通过只能证明该次选择的结果。做影子对照时须保留完整清单，独立核对准备和收尾。不能用选测报告代替整轮回执。
 
 Luxo 通过 Go 1.27 的 `-exec` 在测试包初始化前开启测试事件标记。子进程 `go test -v` 的日志仍写入标准错误，即使内外两个包的测试同名，也不会把子进程的结果算给外层。此检查用于可信的应用项目，无法认证测试程序自己发出的事件。
 
@@ -787,11 +788,11 @@ luxo changes --base-dir . |
 
 执行器在运行基线或目标测试前，要在对应快照目录运行 `luxo gen --check`，确认生成产物与源码一致。每轮测试**开始前**固定清单并取得各用例的 `inputKey`，随结果一起保存。执行期间目标版的输入发生变化时，用更新后的清单和键重新全量测试。
 
-确认基线整轮测试通过，包括准备与收尾，再将本轮记录按测试 ID 填入 `baseline.results`。每条记录包含 `revision`、`testId`、`runId`、`key` 和布尔值 `passed`。`key` 取该用例决策中的 `inputKey`。先在两侧使用同一份基线清单比较基线本身，即可取得基线的 `key`。只有通过且匹配的基线记录、未变的输入和入口行为才可能得到 `reuse-candidate`。用例绑定的入口涉及未知行为、时钟、随机数或依赖调度与消息传递的操作时，计划建议 `run`。`async-entry` 会指出启动独立 `async`、运行可能失败或产生副作用的并行 `await` 任务、在多个通道间选择接收、发布事件或订阅事件的入口。多个通道同时就绪时，同样的输入可能走不同分支。内存队列满或消息代理不可用时，发布会失败。订阅者的队列满时，流可能收不到事件。原生流仍会报告 `opaque-entry`。
+基线整轮结束后，将每个基线测试的回执按测试 ID 填入 `baseline.results`，将整轮结果填入 `baseline.suite`。准备、测试和收尾均通过时，填入 `"suite": {"runId": "baseline-a", "status": "passed"}`，每条回执使用同一个运行 ID。每条回执包含 `revision`、`testId`、`runId`、`key` 和布尔值 `passed`。`key` 取该用例决策中的 `inputKey`。先在两侧使用同一份基线清单比较基线本身，即可取得基线的 `key`。整轮凭据缺失或无效时，计划要求重跑并给出 `baseline-suite-*` 理由。基线完整通过且用例的输入和入口行为均未改变时，才可能得到 `reuse-candidate`。用例绑定的入口涉及未知行为、时钟、随机数或依赖调度与消息传递的操作时，计划建议 `run`。`async-entry` 会指出启动独立 `async`、运行可能失败或产生副作用的并行 `await` 任务、在多个通道间选择接收、发布事件或订阅事件的入口。多个通道同时就绪时，同样的输入可能走不同分支。内存队列满或消息代理不可用时，发布会失败。订阅者的队列满时，流可能收不到事件。原生流仍会报告 `opaque-entry`。
 
 独立运行目标版全量测试，包括标为 `reuse-candidate` 的用例。所有目标分片和每条回执共用一个基线中未出现的新 `runId`。将回执填入 `target.results`。等所有进程退出后，再填入整轮结果，例如 `"suite": {"runId": "target-c", "status": "passed"}`，与 `results` 同级。
 
-只有整轮成功才能填 `passed`。全部执行完且有用例失败时填 `failed`。构建、准备、收尾或分片执行不完整时填 `incomplete`。缺少整轮结果、轮次不匹配或结果相互矛盾时，`comparison.suiteIssue` 会说明原因，并阻止复用。
+只有整轮成功才能填 `passed`。全部执行完且有用例失败时填 `failed`。构建、准备、收尾或分片执行不完整时填 `incomplete`。目标版缺少整轮结果、轮次不匹配或结果相互矛盾时，`comparison.suiteIssue` 会说明原因，并阻止复用。基线整轮验证失败时，计划会列出以 `baseline-suite-` 开头的原因。
 
 `plan.fullReasons` 说明为什么要全部重跑。例如新增顶层函数，可能让原有调用改为指向新函数。`plan.uncovered` 列出清单中未绑定测试的受影响入口。只登记公共 API 时，经原生适配器转发的内部服务可能被列在这里，即使它实际收到了请求。
 
@@ -803,6 +804,8 @@ luxo changes --base-dir . |
 
 示例在临时目录生成服务，向两个处理器发请求并核对两轮 Go 测试。追加 `fail` 可观察一条断言失败，`skip` 会跳过一条测试，`suite` 会让两个用例都通过再让测试进程退出失败。`fail-suite` 同时触发断言失败和收尾失败，报告保留失败用例并阻止复用。`suite-early-exit` 中两个用例通过，进程在记录收尾完成前以状态 0 退出，对照报告整轮执行不完整。这五种情况脚本都返回 1。
 
+追加 `peer-only` 时，测试进程先运行有同名用例的嵌套 Go 包，随后在应用测试开始前退出。嵌套输出不会生成应用回执，对照判为不完整，脚本返回 1。`peer-and-main` 会运行两边的用例，只有应用用例生成回执。参考 runner 会在测试二进制启动前启用 Go 的 JSON 输出分帧，使嵌套测试的详细输出只作为诊断文本处理。
+
 ```sh
 mkdir -p .tmp
 go build -o .tmp/luxo ./cmd/luxo
@@ -813,7 +816,11 @@ bash tests/shadow-test-plan/verify.sh .tmp/luxo
 
 示例为 `go list -deps -test` 选出的 Go 构建文件和嵌入数据计算摘要，包含应用内导入与本地替换模块。行为计划追踪这个示例中已核实的 Luxo 生成物。若执行器无法核对其他输入，例如运行时读取的文件或包目录外的 C 头文件，运行全套测试并省略对应摘要。运行 `bash tests/shadow-test-plan/verify_dependencies.sh` 可核对 Go 输入选择，无需编译服务。
 
-运行 `bash tests/shadow-test-plan/verify_receipts.sh` 可核对跳过、缓存和收尾失败，无需编译服务。即使启用了覆盖率，重放 Go 缓存的包也不会获得新回执。
+示例为内置工程固定 `GOFLAGS=-mod=readonly`，避免本机过滤选项静默跳过子测试。运行 `GOFLAGS=-skip=TestGreeting/request bash tests/shadow-test-plan/verify.sh .tmp/luxo fail`，应以非零状态退出，并在 `comparison.failed` 中列出 `TestGreeting`。
+
+示例按 Go 包导入路径和顶层测试名登记用例，将各级子测试计入父项结果。子测试跳过或未结束时，父项不会得到通过回执。顶层结果缺失或同名顶层测试重复执行时，整轮结果为不完整。只有已观察到的顶层失败会得到失败回执。
+
+运行 `bash tests/shadow-test-plan/verify_receipts.sh` 可核对子测试、结果缺失、缓存和收尾失败，无需编译服务。即使启用了覆盖率，重放 Go 缓存的包也不会获得新回执。
 
 ### 字段加密
 

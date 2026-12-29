@@ -38,12 +38,12 @@ type appTestReport struct {
 func newAppTestCommand() *cobra.Command {
 	var generate, asJSON bool
 	cmd := &cobra.Command{
-		Use:   "test [TestName...]",
+		Use:   "test [TestName|TestID]...",
 		Short: "Run the application's Go tests / 运行应用的 Go 测试",
 		Long: `Check that generated files match the source, then run the application's Go tests.
-Specify exact top-level test names to focus the run.
+Specify exact top-level test names or package-qualified IDs from the JSON report.
 
-先核对生成产物与源码，再运行应用的 Go 测试。可指定一个或多个精确的顶层测试名。`,
+先核对生成产物与源码，再运行应用的 Go 测试。可指定精确的顶层测试名或 JSON 报告中的完整测试 ID。`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args: func(cmd *cobra.Command, names []string) error {
@@ -70,8 +70,8 @@ Specify exact top-level test names to focus the run.
 func checkAppTestNames(names []string) error {
 	seen := make(map[string]struct{}, len(names))
 	for _, name := range names {
-		if !testrun.IsTestName(name) {
-			return fmt.Errorf("%q is not a top-level Go test name / 请输入顶层 Go 测试名", name)
+		if !testrun.IsTestSelector(name) {
+			return fmt.Errorf("%q is not a top-level Go test name or full test ID / 请输入顶层 Go 测试名或完整测试 ID", name)
 		}
 		if _, duplicate := seen[name]; duplicate {
 			return fmt.Errorf("duplicate Go test name %q / Go 测试名重复", name)
@@ -113,11 +113,11 @@ func runAppTests(ctx context.Context, names []string, generate bool, log io.Writ
 	} else if err := checkGeneratedFilesWithOptions(ctx, options); err != nil {
 		return report, fmt.Errorf("check generated application (use luxo test --gen to refresh): %w", err)
 	}
-	selection, goTest, err := prepareAppTests(ctx, names, log, packages...)
+	selection, commands, err := prepareAppTests(ctx, names, log, packages...)
 	if err != nil {
 		return report, err
 	}
-	summary, readErr, waitErr := readAppGoTests(goTest, log)
+	summary, readErr, waitErr := readAppTestGroups(ctx, commands, log)
 	readErr = errors.Join(readErr, selection.Verify(summary))
 	report.Passed, report.Failed, report.Skipped = summary.Passed, summary.Failed, summary.Skipped
 	report.FailedSubtests = summary.FailedSubtests
@@ -228,17 +228,25 @@ candidate:
 }
 
 // Resolve the platform while go list discovers the active test packages.
-func prepareAppTests(ctx context.Context, names []string, log io.Writer, extra ...string) (testrun.Selection, *exec.Cmd, error) {
-	var cmd *exec.Cmd
+func prepareAppTests(ctx context.Context, names []string, log io.Writer, extra ...string) (testrun.Selection, []*exec.Cmd, error) {
+	var launcher string
+	var launcherErr error
 	var prepare sync.WaitGroup
-	prepare.Go(func() { cmd = appGoTestCommand(ctx, names) })
+	prepare.Go(func() { launcher, launcherErr = appTestLauncherArgument(ctx, os.Executable) })
 	selection, err := appTestSelection(ctx, names, log, extra...)
 	prepare.Wait()
 	if err != nil {
 		return selection, nil, err
 	}
-	cmd.Args = append(cmd.Args, selection.Packages...)
-	return selection, cmd, nil
+	if launcherErr != nil {
+		return selection, nil, fmt.Errorf("start go test: %w", launcherErr)
+	}
+	groups := selection.Groups()
+	commands := make([]*exec.Cmd, 0, len(groups))
+	for _, group := range groups {
+		commands = append(commands, appGoTestCommand(ctx, group, launcher))
+	}
+	return selection, commands, nil
 }
 
 func appTestSelection(ctx context.Context, names []string, log io.Writer, generated ...string) (testrun.Selection, error) {
@@ -287,7 +295,8 @@ func listAppTestPackages(ctx context.Context, log io.Writer, directory string, a
 	return list, nil
 }
 
-func appGoTestCommand(ctx context.Context, names []string) *exec.Cmd {
+func appGoTestCommand(ctx context.Context, group testrun.TestGroup, launcher string) *exec.Cmd {
+	names := group.Names
 	pattern := "."
 	if len(names) == 1 {
 		pattern = "^" + regexp.QuoteMeta(names[0]) + "$"
@@ -298,23 +307,27 @@ func appGoTestCommand(ctx context.Context, names []string) *exec.Cmd {
 		}
 		pattern = "^(" + strings.Join(terms, "|") + ")$"
 	}
-	arg, err := appTestExecArg(os.Executable())
+	flags := []string{"-json", "-count=1", "-run=" + pattern, launcher}
+	return appGoCommand(ctx, "test", append(flags, group.Packages...)...)
+}
+
+func appTestLauncherArgument(ctx context.Context, executable func() (string, error)) (string, error) {
+	arg, err := appTestExecArg(executable())
 	if err != nil {
-		return &exec.Cmd{Err: err}
+		return "", err
 	}
 	platform, err := appGoCommand(ctx, "env", "GOOS", "GOARCH", "GOHOSTOS", "GOHOSTARCH").Output()
 	if err != nil {
-		return &exec.Cmd{Err: fmt.Errorf("find Go test platform: %w", err)}
+		return "", fmt.Errorf("find Go test platform: %w", err)
 	}
 	runner, err := appTestCrossRunner(platform)
 	if err != nil {
-		return &exec.Cmd{Err: err}
+		return "", err
 	}
 	if runner != "" {
 		arg += " " + runner
 	}
-	flags := []string{"-json", "-count=1", "-run=" + pattern, arg}
-	return appGoCommand(ctx, "test", flags...)
+	return arg, nil
 }
 
 func appGoCommand(ctx context.Context, subcommand string, args ...string) *exec.Cmd {
@@ -400,6 +413,29 @@ func appTestStatus(ctxErr, readErr, waitErr error, failed int) (string, error) {
 		return "incomplete", waitErr
 	}
 	return "passed", nil
+}
+
+func readAppTestGroups(ctx context.Context, commands []*exec.Cmd, log io.Writer) (testrun.Summary, error, error) {
+	if len(commands) == 1 {
+		return readAppGoTests(commands[0], log)
+	}
+	var readErr, waitErr error
+	groups := make([]testrun.Summary, 0, len(commands))
+	for _, cmd := range commands {
+		if ctx.Err() != nil {
+			break
+		}
+		summary, groupReadErr, groupWaitErr := readAppGoTests(cmd, log)
+		groups = append(groups, summary)
+		readErr = errors.Join(readErr, groupReadErr)
+		if len(summary.Failed) == 0 {
+			// A failure in another group cannot explain this process exit.
+			readErr = errors.Join(readErr, groupWaitErr)
+		} else {
+			waitErr = errors.Join(waitErr, groupWaitErr)
+		}
+	}
+	return testrun.MergeSummaries(groups), readErr, waitErr
 }
 
 func readAppGoTests(cmd *exec.Cmd, log io.Writer) (testrun.Summary, error, error) {

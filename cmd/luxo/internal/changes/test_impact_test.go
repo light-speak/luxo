@@ -66,12 +66,17 @@ func testResults(r TestReport, runID, failure string) map[string]map[string]any 
 	return out
 }
 
+func addPassingBaseline(inventory map[string]any, report TestReport, runID string) {
+	inventory["results"] = testResults(report, runID, "")
+	inventory["suite"] = testplan.Suite{RunID: runID, Status: "passed"}
+}
+
 func TestImpactRunsAffectedCasesBeforeSeeingFullEvidence(t *testing.T) {
 	left := compiledProject(t, behaviorSource)
 	right := compiledProject(t, strings.Replace(behaviorSource, ">=", ">", 1))
 	a, b := testInventory(t, left), testInventory(t, right)
 	warm := makePlan(t, left, left, a, a)
-	a["results"] = testResults(warm, "baseline", "")
+	addPassingBaseline(a, warm, "baseline")
 	r := makePlan(t, left, right, a, b)
 	if r.Comparison != nil || len(r.Plan.FullReasons) != 0 || len(r.Plan.Decisions) != 2 {
 		t.Fatal(r)
@@ -108,7 +113,7 @@ func TestImpactNeedsTheOutcomeOfTheWholeRun(t *testing.T) {
 	dir := compiledProject(t, behaviorSource)
 	a, b := testInventory(t, dir), testInventory(t, dir)
 	warm := makePlan(t, dir, dir, a, a)
-	a["results"] = testResults(warm, "baseline", "")
+	addPassingBaseline(a, warm, "baseline")
 	plan := makePlan(t, dir, dir, a, b)
 	b["results"] = testResults(plan, "target", "")
 	missing := makePlan(t, dir, dir, a, b).Comparison
@@ -138,10 +143,104 @@ func TestImpactNeedsTheOutcomeOfTheWholeRun(t *testing.T) {
 	}
 }
 
+func TestImpactRequiresOneCompletePassingBaseline(t *testing.T) {
+	dir := compiledProject(t, behaviorSource)
+	a, b := testInventory(t, dir), testInventory(t, dir)
+	warm := makePlan(t, dir, dir, a, b)
+	b["results"] = testResults(warm, "target", "")
+	b["suite"] = testplan.Suite{RunID: "target", Status: "passed"}
+
+	for _, tc := range []struct {
+		name, run, status, failure, issue string
+		mixed, missing, staleKey          bool
+		reuse                             bool
+	}{
+		{name: "single passing run", run: "baseline", status: "passed", reuse: true},
+		{name: "missing suite", issue: "missing"},
+		{name: "partial runs without suite", mixed: true, issue: "missing"},
+		{name: "partial runs with suite", run: "baseline", status: "passed", mixed: true, issue: "mixed-runs"},
+		{name: "missing baseline case", run: "baseline", status: "passed", missing: true, issue: "invalid-receipts"},
+		{name: "stale baseline key", run: "baseline", status: "passed", staleKey: true, issue: "invalid-receipts"},
+		{name: "suite for another run", run: "unrelated-run", status: "passed", issue: "run-mismatch"},
+		{name: "setup or teardown incomplete", run: "baseline", status: "incomplete", issue: "incomplete"},
+		{name: "failed suite", run: "baseline", status: "failed", failure: "join", issue: "failed"},
+		{name: "suite claims success despite case failure", run: "baseline", status: "passed", failure: "join", issue: "inconsistent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			receipts := testResults(warm, "baseline", tc.failure)
+			if tc.mixed {
+				receipts["other"]["runId"] = "another-shard"
+			}
+			if tc.missing {
+				delete(receipts, "join")
+			}
+			if tc.staleKey {
+				receipts["join"]["key"] = receipts["other"]["key"]
+			}
+			a["results"] = receipts
+			delete(a, "suite")
+			if tc.status != "" {
+				a["suite"] = testplan.Suite{RunID: tc.run, Status: tc.status}
+			}
+			report := makePlan(t, dir, dir, a, b)
+			wantAction := "run"
+			if tc.reuse {
+				wantAction = "reuse-candidate"
+			}
+			if len(report.Plan.Decisions) != 2 {
+				t.Fatal(report.Plan)
+			}
+			for _, d := range report.Plan.Decisions {
+				if d.Action != wantAction {
+					t.Errorf("decision for %q: got %+v, want %s", d.ID, d, wantAction)
+				}
+				if tc.issue != "" && !slices.Contains(d.Reasons, testplan.Reason{Code: "baseline-suite-" + tc.issue}) {
+					t.Errorf("missing suite issue %q: %+v", tc.issue, d)
+				}
+				if d.ID == tc.failure && !slices.Contains(d.Reasons, testplan.Reason{Code: "receipt-not-passed"}) {
+					t.Errorf("lost failing case reason: %+v", d)
+				}
+			}
+			// A fresh complete target run is still auditable with an unusable baseline.
+			if report.Comparison == nil || !report.Comparison.Complete || !report.Comparison.Passed {
+				t.Fatalf("target run: %+v", report.Comparison)
+			}
+		})
+	}
+}
+
+func TestImpactDoesNotReuseBaselineRunForTargetComparison(t *testing.T) {
+	dir := compiledProject(t, behaviorSource)
+	a, b := testInventory(t, dir), testInventory(t, dir)
+	warm := makePlan(t, dir, dir, a, b)
+	receipts := testResults(warm, "baseline", "")
+	receipts["other"]["runId"] = "another-shard"
+	a["results"] = receipts
+	a["suite"] = testplan.Suite{RunID: "suite-only", Status: "incomplete"}
+
+	for _, run := range []string{"baseline", "another-shard", "suite-only", "padded-suite"} {
+		t.Run(run, func(t *testing.T) {
+			if run == "suite-only" || run == "padded-suite" {
+				delete(a, "results")
+			}
+			if run == "padded-suite" {
+				a["suite"] = testplan.Suite{RunID: " padded-suite ", Status: "incomplete"}
+			}
+			b["results"] = testResults(warm, run, "")
+			b["suite"] = testplan.Suite{RunID: run, Status: "passed"}
+			report := makePlan(t, dir, dir, a, b).Comparison
+			if report == nil || report.Complete || report.Passed || !report.BlockReuse ||
+				!slices.Equal(report.Invalid, []string{"join", "other"}) {
+				t.Fatalf("accepted baseline run for full target comparison: %+v", report)
+			}
+		})
+	}
+}
+
 func TestImpactWholeSnapshotGuard(t *testing.T) {
 	left := compiledProject(t, behaviorSource)
 	a := testInventory(t, left)
-	a["results"] = testResults(makePlan(t, left, left, a, a), "first", "")
+	addPassingBaseline(a, makePlan(t, left, left, a, a), "first")
 	for _, tc := range []struct{ name, path, reason string }{
 		{"migration", "migrations/1.sql", "migrations-changed"},
 		{"module", "go.mod", "dependencies-changed"},
@@ -183,7 +282,7 @@ func TestImpactAccountsForEveryChangedDeclaration(t *testing.T) {
 			left := compiledProject(t, tc.base+"\n"+behaviorSource)
 			right := compiledProject(t, tc.next+"\n"+strings.Replace(behaviorSource, ">=", ">", 1))
 			a, b := testInventory(t, left), testInventory(t, right)
-			a["results"] = testResults(makePlan(t, left, left, a, a), "first", "")
+			addPassingBaseline(a, makePlan(t, left, left, a, a), "first")
 			r := makePlan(t, left, right, a, b)
 			if tc.want != "" {
 				if !slices.ContainsFunc(r.Plan.FullReasons, func(x testplan.Reason) bool { return x.Code == tc.want }) {
@@ -296,7 +395,7 @@ func TestChangesPlanUsesGitWithoutTouchingWorktree(t *testing.T) {
 	gitTest(t, dir, "init", "-q")
 	base := gitSnapshot(t, dir)
 	a := testInventory(t, dir)
-	a["results"] = testResults(makePlan(t, dir, dir, a, a), "first", "")
+	addPassingBaseline(a, makePlan(t, dir, dir, a, a), "first")
 	writeArtifact(t, dir, "origin/shop.luxo", strings.Replace(behaviorSource, ">=", ">", 1))
 	next := gitSnapshot(t, dir)
 	b := testInventory(t, dir)
@@ -317,7 +416,7 @@ func TestHiddenRelationKeyChangeSeparatesImpactFromDeclarationFallback(t *testin
 	source := strings.Replace(hiddenOwnerSource, "api score(", "api enroll(", 1) + "\napi unrelated(): Int { return 7 }"
 	base, target := hiddenOwnerProjects(t, source)
 	a, b := testInventory(t, base), testInventory(t, target)
-	a["results"] = testResults(makePlan(t, base, base, a, a), "baseline", "")
+	addPassingBaseline(a, makePlan(t, base, base, a, a), "baseline")
 	b["results"] = testResults(makePlan(t, base, target, a, b), "full", "join")
 	b["suite"] = map[string]string{"runId": "full", "status": "failed"}
 
@@ -357,7 +456,7 @@ func assertHiddenRelationBehaviorImpact(t *testing.T, base, target string, reque
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, delta := testplan.BuildWithChanges(before.inventory, after.inventory, before.results)
+	plan, delta := testplan.BuildWithChanges(before.inventory, after.inventory, before.results, req.Baseline.Suite)
 	comparison := testplan.CompareFull(plan, after.inventory, after.results, req.Target.Suite)
 	if len(plan.FullReasons) != 0 || len(plan.Uncovered) != 0 || len(delta) != 1 ||
 		len(plan.Decisions) != 2 || !comparison.Complete || comparison.Passed ||

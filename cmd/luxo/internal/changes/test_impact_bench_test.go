@@ -22,7 +22,7 @@ func BenchmarkChangesTestPlan(b *testing.B) {
 					tests["primary"+n], tests["independent"+n] = tests["join"], tests["other"]
 				}
 			}
-			left["results"] = testResults(makePlan(b, base, base, left, left), "old-run", "")
+			addPassingBaseline(left, makePlan(b, base, base, left, left), "old-run")
 			request := selectionJSON(b, left, right)
 			before, after := Input{Directory: base}, Input{Directory: next}
 			b.ReportAllocs()

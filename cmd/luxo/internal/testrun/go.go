@@ -24,6 +24,29 @@ type Summary struct {
 	unverified      []string
 }
 
+// MergeSummaries combines observations from disjoint Go test package groups.
+func MergeSummaries(groups []Summary) Summary {
+	var result Summary
+	for _, group := range groups {
+		result.Passed = append(result.Passed, group.Passed...)
+		result.Failed = append(result.Failed, group.Failed...)
+		result.Skipped = append(result.Skipped, group.Skipped...)
+		result.FailedSubtests = append(result.FailedSubtests, group.FailedSubtests...)
+		result.PackageFailures = append(result.PackageFailures, group.PackageFailures...)
+		result.BuildFailures = append(result.BuildFailures, group.BuildFailures...)
+		result.Packages += group.Packages
+		result.unverified = append(result.unverified, group.unverified...)
+	}
+	slices.Sort(result.Passed)
+	slices.Sort(result.Failed)
+	slices.Sort(result.Skipped)
+	slices.Sort(result.FailedSubtests)
+	slices.Sort(result.PackageFailures)
+	slices.Sort(result.BuildFailures)
+	result.BuildFailures = slices.Compact(result.BuildFailures)
+	return result
+}
+
 type goEvent struct {
 	Action      string
 	Package     string
