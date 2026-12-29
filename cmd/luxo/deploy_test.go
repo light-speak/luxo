@@ -39,6 +39,7 @@ func TestDeployEmptyModulesRejectExistingGeneratedArtifacts(t *testing.T) {
 			if tc.customizeChart {
 				writeCoverageFile(t, "deploy/helm/Chart.yaml", "apiVersion: v2\nname: customized\nversion: 0.1.0\n")
 				writeCoverageFile(t, "deploy/helm/values.yaml", "# deployment-specific values\n")
+				writeCoverageFile(t, "deploy/helm/values.schema.json", "{}\n")
 			}
 			before := addProjectSnapshot(t)
 			output, err := captureCLIResponse(t, func() error { return runDeploy(nil, []string{tc.target}) })
@@ -57,6 +58,7 @@ func TestDeployEmptyModulesKeepsHandwrittenArtifacts(t *testing.T) {
 	writeCoverageFile(t, "docker-compose.yml", "services: {}\n")
 	writeCoverageFile(t, "deploy/helm/Chart.yaml", "apiVersion: v2\nname: handwritten\nversion: 0.1.0\n")
 	writeCoverageFile(t, "deploy/helm/values.yaml", "retries: 3\n")
+	writeCoverageFile(t, "deploy/helm/values.schema.json", "{}\n")
 	const marker = codegen.HelmGeneratedFileComment + "\n"
 	writeCoverageFile(t, "deploy/helm/templates/other.yaml", marker)
 	writeCoverageFile(t, "deploy/helm/templates/module-custom-job.yaml", marker)
@@ -1460,11 +1462,13 @@ func TestDeployHelmFilesystemPermissionFailuresKeepPreviousChart(t *testing.T) {
 		{"read-only chart", chart, 0400},
 		{"unreadable templates directory", templates, 0100},
 		{"unreadable retired template", stale, 0000},
+		{"unreadable module settings schema", "deploy/helm/values.schema.json", 0000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prepareDeployProject(t, "example.com/deploy-probe")
 			writeCoverageFile(t, chart, "apiVersion: v2\nname: original\n")
 			writeCoverageFile(t, stale, codegen.HelmGeneratedFileComment+"\nkind: Service\n")
+			writeCoverageFile(t, "deploy/helm/values.schema.json", codegen.HelmValuesSchemaHeader+"\n\"type\":\"object\"}\n")
 			before := addProjectSnapshot(t)
 			if !t.Run("blocked", func(t *testing.T) {
 				restrictCoveragePath(t, filepath.FromSlash(tc.path), tc.mode)
@@ -2087,4 +2091,70 @@ func TestDeployCaseCollisionPreservesProject(t *testing.T) {
 			assertAddProjectSnapshot(t, before)
 		})
 	}
+}
+
+func TestDeployHelmDoesNotOverwriteCustomValuesSchema(t *testing.T) {
+	prepareDeployProject(t, "example.com/deploy-probe")
+	const file = "deploy/helm/values.schema.json"
+	writeCoverageFile(t, file, "{\"type\":\"object\",\"title\":\"my project's extra settings\"}\n")
+	before := addProjectSnapshot(t)
+	output, err := captureCLIResponse(t, func() error { return runDeployHelm(t.Context()) })
+	if err == nil || !strings.Contains(err.Error(), "values.schema.json") || output != "" {
+		t.Fatalf("custom schema must block regeneration before publishing: %v, output=%q", err, output)
+	}
+	assertAddProjectSnapshot(t, before)
+}
+
+func TestDeployHelmSynchronizesValuesSchema(t *testing.T) {
+	prepareDeployProject(t, "example.com/deploy-probe")
+	const path = "deploy/helm/values.schema.json"
+	verify := func(names ...string) {
+		t.Helper()
+		if err := runDeployHelm(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			Properties map[string]struct{ Required []string }
+		}
+		if err := json.Unmarshal(data, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if got := doc.Properties["modules"].Required; !slices.Equal(got, names) {
+			t.Fatalf("schema has %q, want current modules %q", got, names)
+		}
+	}
+	verify("post", "user")
+	verify("post", "user")
+	if err := os.Rename("origin/post.luxo", "origin/Post.luxo"); err != nil {
+		t.Fatal(err)
+	}
+	verify("Post", "user")
+	if err := os.Remove("origin/Post.luxo"); err != nil {
+		t.Fatal(err)
+	}
+	verify("user")
+	if err := os.Remove("origin/user.luxo"); err != nil {
+		t.Fatal(err)
+	}
+	writeCoverageFile(t, "origin/common.luxo", "type Payload { value: String }")
+	if err := os.Remove("deploy/helm/Chart.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove("deploy/helm/values.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	// Move the test templates aside to isolate a leftover generated schema.
+	if err := os.Rename("deploy/helm/templates", "deploy/prior-templates"); err != nil {
+		t.Fatal(err)
+	}
+	before := addProjectSnapshot(t)
+	output, err := captureCLIResponse(t, func() error { return runDeployHelm(t.Context()) })
+	if err == nil || !strings.Contains(err.Error(), path) || output != "" {
+		t.Fatalf("leftover schema must be reported as stale: %v, output=%q", err, output)
+	}
+	assertAddProjectSnapshot(t, before)
 }

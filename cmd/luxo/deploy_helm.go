@@ -18,6 +18,7 @@ import (
 )
 
 const helmChartDirectory = "deploy/helm"
+const helmValuesSchema = "values.schema.json"
 
 type helmChartChange struct {
 	path      string
@@ -39,7 +40,7 @@ func findGeneratedHelmArtifact(root *os.Root) (path string, err error) {
 		return "", err
 	}
 	defer func() { err = errors.Join(err, chart.Close()) }()
-	if name, err := findGeneratedDeploymentFile(chart, "Chart.yaml", "values.yaml"); err != nil || name != "" {
+	if name, err := findGeneratedDeploymentFile(chart, "Chart.yaml", "values.yaml", helmValuesSchema); err != nil || name != "" {
 		return filepath.Join(helmChartDirectory, name), err
 	}
 	templates, err := openExistingDeploymentRoot(chart, "templates")
@@ -263,6 +264,15 @@ func helmTargetFile(root *os.Root, path string, data []byte) (fs.FileInfo, bool,
 			return info, true, nil
 		}
 	}
+	if path == helmValuesSchema {
+		owned, err := observeDeploymentFile(root, path, info)
+		if err != nil {
+			return nil, false, err
+		}
+		if !owned {
+			return nil, false, fmt.Errorf("refusing to replace a custom %s: preserve your validation rules before regenerating the chart", filepath.Join(helmChartDirectory, path))
+		}
+	}
 	file, err := root.OpenFile(path, os.O_WRONLY, 0)
 	if err != nil {
 		return nil, false, fmt.Errorf("write %s: %w", path, err)
@@ -322,17 +332,17 @@ func isOwnedHelmTemplate(root *os.Root, path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return readDeploymentMarker(file)
+	return readDeploymentMarker(file, codegen.HelmGeneratedFileComment)
 }
 
-func readDeploymentMarker(file *os.File) (bool, error) {
-	var header [len(codegen.HelmGeneratedFileComment) + 2]byte
+func readDeploymentMarker(file *os.File, expected string) (bool, error) {
+	var header [max(len(codegen.HelmGeneratedFileComment), len(codegen.HelmValuesSchemaHeader)) + 2]byte
 	n, readErr := io.ReadFull(file, header[:])
 	if readErr == io.EOF || readErr == io.ErrUnexpectedEOF {
 		readErr = nil
 	}
 	line, _, ok := bytes.Cut(header[:n], []byte{'\n'})
-	return ok && string(bytes.TrimSuffix(line, []byte{'\r'})) == codegen.HelmGeneratedFileComment,
+	return ok && string(bytes.TrimSuffix(line, []byte{'\r'})) == expected,
 		errors.Join(readErr, file.Close())
 }
 

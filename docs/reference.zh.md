@@ -920,6 +920,10 @@ PostgreSQL 的独立事务外语句和迁移历史分开提交。失败可能发
 
 只改模块名大小写后，在同一份工作区重新生成应用和部署文件。Docker 按磁盘上的实际目录名构建。例如模块名为 `Post` 时，Compose 的服务名为 `post`，构建目标为 `post-run`。Helm 使用镜像路径 `post`，保留配置键 `modules.Post`。与保留名称冲突时可能会分配别名。RPC 契约仍使用 `Post`。部署前检查服务名覆盖配置和已推送的镜像名。
 
+Helm 配置键区分大小写。将 `post` 改为 `Post` 时，同步把覆盖文件和 `--set` 中的 `modules.post` 改为 `modules.Post`。YAML 中的 `"on"`、`"null"` 等模块键要加引号。Helm 先解析 YAML，再用生成的 `values.schema.json` 拒绝未知模块键。目录中已有手写 Schema 时，Luxo 会停止并保留原文件。
+
+升级前保持 Schema 校验开启，运行 `helm lint --strict deploy/helm -f production.yaml` 和 `helm template demo deploy/helm -f production.yaml`。核对副本数、服务地址、端口和资源限制。名字过长或归一化后重名的模块还要比对资源名。改名或删除模块后，先对照新默认值整理上次发布的配置，再传入核对过的覆盖文件，避免沿用旧键。
+
 模块名以 `_` 开头、结尾，或包含连续三个及以上的 `_` 时，Luxo 会生成 Docker 可用的别名，由可读前缀和固定的 16 位十六进制后缀组成。发布镜像时使用生成的构建目标和镜像路径。单词之间的单下划线和双下划线会保留。
 
 项目中各模块的服务地址变量必须互不相同。例如 `Post` 和 `post` 都会读取 `POST_SERVICE_ADDR`，需要先改掉其中一个模块名才能生成项目。

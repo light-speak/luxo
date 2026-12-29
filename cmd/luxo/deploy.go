@@ -625,5 +625,8 @@ func observeDeploymentFile(root *os.Root, name string, info os.FileInfo) (bool, 
 	if err != nil {
 		return false, err
 	}
-	return readDeploymentMarker(file)
+	if name == helmValuesSchema {
+		return readDeploymentMarker(file, codegen.HelmValuesSchemaHeader)
+	}
+	return readDeploymentMarker(file, codegen.HelmGeneratedFileComment)
 }

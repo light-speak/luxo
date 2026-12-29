@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"bytes"
+	"encoding/json"
 	"maps"
 	"os"
 	"os/exec"
@@ -195,6 +196,7 @@ func TestHelmGenerateFiles_Basic(t *testing.T) {
 	expectedFiles := []string{
 		"Chart.yaml",
 		"values.yaml",
+		"values.schema.json",
 		".helmignore",
 		"templates/_helpers.tpl",
 		"templates/configmap.yaml",
@@ -306,9 +308,9 @@ func TestHelmValuesYAML_AllModulesListed(t *testing.T) {
 		`projectName: "myapp"`,
 		"gateway:",
 		"modules:",
-		"  user:",
-		"  post:",
-		"  comment:",
+		"  \"user\":",
+		"  \"post\":",
+		"  \"comment\":",
 		"database:",
 		"user: postgres",
 		"password: postgres",
@@ -436,7 +438,7 @@ func helmDeploymentRenderer(t *testing.T) func(string, ...string) ([]byte, error
 	return renderHelmDeployment(t, chart)
 }
 
-func renderHelmDeployment(t *testing.T, chart *HelmFiles) func(string, ...string) ([]byte, error) {
+func stageHelmChart(t *testing.T, chart *HelmFiles) (string, string) {
 	t.Helper()
 	helm, err := exec.LookPath("helm")
 	if err != nil {
@@ -451,6 +453,12 @@ func renderHelmDeployment(t *testing.T, chart *HelmFiles) func(string, ...string
 			t.Fatal(err)
 		}
 	}
+	return helm, dir
+}
+
+func renderHelmDeployment(t *testing.T, chart *HelmFiles) func(string, ...string) ([]byte, error) {
+	t.Helper()
+	helm, dir := stageHelmChart(t, chart)
 	return func(name string, options ...string) ([]byte, error) {
 		args := []string{"template", "demo", dir, "--show-only", "templates/" + name + "-deployment.yaml"}
 		return exec.CommandContext(t.Context(), helm, append(args, options...)...).CombinedOutput()
@@ -927,7 +935,7 @@ func TestHelmGatewayModuleHasDistinctDeploymentIdentity(t *testing.T) {
 		"templates/module-builder-service.yaml":    {`name: {{ include "luxo.resourceName" (list . "builder") }}`},
 		"templates/hpa.yaml":                       {`name: {{ include "luxo.resourceName" (list . "module-gateway") }}`, ".Values.modules.gateway.autoscaling.enabled"},
 		"templates/_helpers.tpl":                   {`GATEWAY_SERVICE_ADDR: {{ include "luxo.resourceName" (list . "module-gateway") }}:{{ .Values.modules.gateway.rpcPort }}`},
-		"values.yaml":                              {"modules:\n  gateway:\n"},
+		"values.yaml":                              {"modules:\n  \"gateway\":\n"},
 	}
 	for path, expected := range checks {
 		for _, pattern := range expected {
@@ -955,7 +963,7 @@ func TestHelmModuleNamesPreserveExternalReferences(t *testing.T) {
 		"templates/_helpers.tpl":                       {`ORDER_ITEMS_SERVICE_ADDR: {{ include "luxo.resourceName" (list . "order-items") }}:{{ .Values.modules.order_items.rpcPort }}`, `ORDER__ITEMS_SERVICE_ADDR: {{ include "luxo.resourceName" (list . "order-items-2") }}:{{ .Values.modules.order__items.rpcPort }}`},
 		"templates/hpa.yaml":                           {`name: {{ include "luxo.resourceName" (list . "order-items") }}`, ".Values.modules.order_items.autoscaling.enabled"},
 		"templates/configmap.yaml":                     {`list "gateway" "order-items" "order-items-2" "module-gateway" "user"`, `if hasKey $seen $name`, `fail (printf`},
-		"values.yaml":                                  {"  order_items:\n", "  order__items:\n"},
+		"values.yaml":                                  {"  \"order_items\":\n", "  \"order__items\":\n"},
 	}
 	for path, patterns := range checks {
 		for _, pattern := range patterns {
@@ -1230,12 +1238,12 @@ func TestHelmFileCount(t *testing.T) {
 	result := makeHelmResult("user", "post", "comment")
 	helm := GenerateHelmFiles(result, "myapp")
 
-	// Base files: Chart.yaml, values.yaml, .helmignore = 3
+	// Base files: Chart.yaml, values.yaml, values.schema.json, .helmignore = 4
 	// Template files: _helpers.tpl, configmap, secret, serviceaccount,
 	//   gateway-deployment, gateway-service, ingress, hpa = 8
 	// Per-module: 3 modules * 2 (deployment + service) = 6
-	// Total: 3 + 8 + 6 = 17
-	expected := 17
+	// Total: 4 + 8 + 6 = 18
+	expected := 18
 	if len(helm.Files) != expected {
 		t.Errorf("expected %d files, got %d", expected, len(helm.Files))
 	}
@@ -1279,5 +1287,139 @@ func TestGenerateHPAOutputOwnership(t *testing.T) {
 		if !bytes.Contains(second, []byte(names.name(name))) {
 			t.Fatal("resource name disappeared")
 		}
+	}
+}
+
+func TestHelmValuesSchemaTracksSourceKeys(t *testing.T) {
+	names := []string{"Post", "order_items", "order__items", "gateway", "on", "n", "null", "FALSE"}
+	chart := GenerateHelmFiles(makeHelmResult(names...), "demo")
+	var rule struct {
+		Properties map[string]struct {
+			AdditionalProperties *bool
+			Required             []string
+			Properties           map[string]struct{ Type string }
+		}
+	}
+	if err := json.Unmarshal(chart.Files["values.schema.json"], &rule); err != nil {
+		t.Fatal(err)
+	}
+	modules := rule.Properties["modules"]
+	if modules.AdditionalProperties == nil || *modules.AdditionalProperties {
+		t.Fatal("chart accepts overrides for unknown modules")
+	}
+	if len(modules.Properties) != len(names) || !slices.Equal(modules.Required, names) {
+		t.Fatalf("schema keys = %v, required = %v, want %v", modules.Properties, modules.Required, names)
+	}
+	for _, name := range names {
+		if modules.Properties[name].Type != "object" {
+			t.Errorf("missing object constraint on modules.%s", name)
+		}
+	}
+}
+
+func TestHelmModuleOverridesAfterRename(t *testing.T) {
+	before := GenerateHelmFiles(makeHelmResult("post", "user"), "demo")
+	after := GenerateHelmFiles(makeHelmResult("Post", "user"), "demo")
+	helm, oldDir := stageHelmChart(t, before)
+	_, newDir := stageHelmChart(t, after)
+	overrides := func(name string) string {
+		f := filepath.Join(t.TempDir(), "production.yaml")
+		data := "modules:\n  " + name + ":\n    replicas: 3\n    rpcPort: 9101\n    resources:\n      limits:\n        memory: 789Mi\n"
+		if err := os.WriteFile(f, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	previous := overrides("post")
+	updated := overrides("Post")
+	for _, sample := range []struct{ dir, values string }{{oldDir, previous}, {newDir, updated}} {
+		output, err := exec.CommandContext(t.Context(), helm, "template", "demo", sample.dir, "-f", sample.values).CombinedOutput()
+		if err != nil {
+			t.Fatalf("valid overrides: %v\n%s", err, output)
+		}
+		for _, part := range []string{"replicas: 3\n", "port: 9101\n", "containerPort: 9101\n", "value: \"9101\"", "-post:9101", "memory: 789Mi"} {
+			if !bytes.Contains(output, []byte(part)) {
+				t.Errorf("missing module override %q in %s", part, sample.dir)
+			}
+		}
+		if out, err := exec.CommandContext(t.Context(), helm, "lint", "--strict", sample.dir, "-f", sample.values).CombinedOutput(); err != nil {
+			t.Fatalf("valid chart: %v\n%s", err, out)
+		}
+	}
+	for _, args := range [][]string{{"template", "demo", newDir, "-f", previous}, {"lint", "--strict", newDir, "-f", previous},
+		{"template", "demo", newDir, "--set", "modules.post.replicas=3,modules.Post.replicas=4"},
+		{"template", "demo", newDir, "--set", "modules.post.rpcPort=9101"},
+		{"template", "demo", newDir, "--set", "modules.posts.replicas=3"}} {
+		out, err := exec.CommandContext(t.Context(), helm, args...).CombinedOutput()
+		if err == nil {
+			t.Errorf("helm %v accepted stale module settings", args)
+			continue
+		}
+		if !bytes.Contains(out, []byte("modules")) || !bytes.Contains(out, []byte("post")) {
+			t.Errorf("helm %v did not identify the unknown key: %s", args, out)
+		}
+	}
+}
+
+func TestHelmYAMLScalarModuleKeys(t *testing.T) {
+	chart := GenerateHelmFiles(makeHelmResult("on", "off", "YES", "n", "null", "true"), "demo")
+	render := renderHelmDeployment(t, chart)
+	overrides := filepath.Join(t.TempDir(), "overrides.yaml")
+	if err := os.WriteFile(overrides, []byte("modules:\n  \"on\":\n    replicas: 7\n  \"true\":\n    replicas: 4\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, sample := range []struct {
+		name, replicas string
+		flags          []string
+	}{
+		{"null", "2", nil},
+		{"on", "7", []string{"-f", overrides}},
+		{"true", "4", []string{"-f", overrides}},
+		{"on", "6", []string{"--set", "modules.on.replicas=6"}},
+	} {
+		out, err := render("module-"+sample.name, sample.flags...)
+		if err != nil || !bytes.Contains(out, []byte("  replicas: "+sample.replicas+"\n")) {
+			t.Fatalf("overrides for %s: %v\n%s", sample.name, err, out)
+		}
+	}
+}
+
+func TestHelmCaseRenameMaintainsResourceOwnership(t *testing.T) {
+	long := strings.Repeat("s", 67)
+	for _, sample := range []struct{ before, after, sibling string }{
+		{"a_b_", "A_b_", "a__b"},
+		{long, strings.ToUpper(long), "user"},
+	} {
+		render := func(name string) deploymentAliases {
+			modules := []moduleInfo{{name: name}, {name: sample.sibling}}
+			return planHelmResourceNames(modules, planDeploymentAliases(modules, "", "gateway"))
+		}
+		first, second := render(sample.before), render(sample.after)
+		if first.name(sample.before) != second.name(sample.after) || first.name(sample.sibling) != second.name(sample.sibling) {
+			t.Errorf("resource identity changed: %q -> %q", first, second)
+		}
+	}
+}
+
+func TestHelmModuleServiceOutputAllocation(t *testing.T) {
+	for _, tc := range []struct{ key, resource string }{
+		{"Post", "post"}, {"order__items", "order-items-2"}, {"gateway", "module-gateway"},
+	} {
+		m := moduleInfo{name: tc.key}
+		var data []byte
+		count := testing.AllocsPerRun(20, func() {
+			data = generateModuleService(m, tc.resource)
+		})
+		if count != 1 || len(data) != cap(data) {
+			t.Fatalf("Service for %s: %g allocations and %d/%d bytes, want one exact-size buffer", tc.key, count, len(data), cap(data))
+		}
+	}
+}
+
+func TestHelmLargeValuesSchema(t *testing.T) {
+	modules := makeDeployRenderModules(1536, false)
+	data := generateHelmValuesSchema(modules)
+	if len(data) <= deployBufferHintLimit || !json.Valid(data) || !bytes.Contains(data, []byte("\"sample1535\": {\"type\": \"object\"}")) {
+		t.Fatalf("large chart omitted a module or emitted invalid JSON (%d bytes)", len(data))
 	}
 }
