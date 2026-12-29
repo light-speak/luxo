@@ -628,6 +628,9 @@ func TestBehaviorAggregateSnapshotPartialInputs(t *testing.T) {
 	if got := AggregateSnapshotPaths(&ast.Block{}, models); len(got) != 0 {
 		t.Fatalf("empty body yielded snapshot paths: %q", got)
 	}
+	if got := countStatementReturns(nil); got != 0 {
+		t.Fatalf("missing body yielded %d statement returns, want 0", got)
+	}
 
 	ledger := &ast.ObjectExpr{TypeName: "Ledger", Fields: []*ast.NamedArg{
 		{Name: "balance", Value: &ast.Literal{Kind: token.Int, Value: "42"}},
