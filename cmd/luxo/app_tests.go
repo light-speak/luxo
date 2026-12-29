@@ -9,7 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -102,14 +104,16 @@ func runAppTests(ctx context.Context, names []string, generate bool, log io.Writ
 	if _, err := readModulePath(); err != nil {
 		return report, fmt.Errorf("read application go.mod: %w", err)
 	}
+	var packages appTestPackages
+	options := generationOptions{observePlan: packages.collect}
 	if generate {
-		if _, _, err := generateProject(ctx, log, generationOptions{}); err != nil {
+		if _, _, err := generateProject(ctx, log, options); err != nil {
 			return report, fmt.Errorf("generate application: %w", err)
 		}
-	} else if err := checkGeneratedFilesWithOptions(ctx, generationOptions{}); err != nil {
+	} else if err := checkGeneratedFilesWithOptions(ctx, options); err != nil {
 		return report, fmt.Errorf("check generated application (use luxo test --gen to refresh): %w", err)
 	}
-	selection, goTest, err := prepareAppTests(ctx, names, log)
+	selection, goTest, err := prepareAppTests(ctx, names, log, packages...)
 	if err != nil {
 		return report, err
 	}
@@ -122,12 +126,113 @@ func runAppTests(ctx context.Context, names []string, generate bool, log io.Writ
 	return report, err
 }
 
+// Go skips testdata and dot- or underscore-prefixed directories even when they
+// start a recursive pattern. Only supplement roots owned by the current plan.
+type appTestPackages []string
+
+func hiddenAppTestRoot(name string) bool {
+	return strings.HasPrefix(name, "_") || strings.HasPrefix(name, ".") || strings.EqualFold(name, "testdata")
+}
+
+func (roots *appTestPackages) collect(plan *generationPlan) {
+	for name := range plan.modules {
+		if hiddenAppTestRoot(name) {
+			roots.collectPlannedRoots(plan.files)
+			return
+		}
+	}
+}
+
+// The service may retain a resolver's original directory spelling after
+// a rename. Each module writes one model file, including data-only modules.
+func (roots *appTestPackages) collectPlannedRoots(files []generationFile) {
+	const sep = string(filepath.Separator)
+	for _, file := range files {
+		if file.action == removeGeneratedFile {
+			continue
+		}
+		var dir string
+		switch {
+		case strings.HasSuffix(file.path, sep+"model.gen.go") && strings.HasPrefix(file.path, "service"+sep):
+			dir = filepath.Dir(filepath.Dir(file.path))
+		case strings.HasSuffix(file.path, sep+"main.gen.go") && strings.HasPrefix(file.path, "lucis"+sep):
+			dir = filepath.Dir(file.path)
+		default:
+			continue
+		}
+		name := filepath.Base(dir)
+		if hiddenAppTestRoot(name) {
+			*roots = append(*roots, dir)
+		}
+	}
+}
+
+// A case-only rename may leave Testdata on disk. Go's wildcard matches
+// that spelling. Adding its lowercase alias would list the same package twice.
+func wildcardSkipsAppRoot(root string) (bool, error) {
+	parent, name := filepath.Split(root)
+	if strings.HasPrefix(name, "_") || strings.HasPrefix(name, ".") {
+		return true, nil
+	}
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() && entry.Name() == "testdata" {
+			return matchesEntryDirectory(filepath.Join(parent, entry.Name()), []string{root}, entry)
+		}
+	}
+	return false, nil
+}
+
+func nestedAppTestModule(dir string) (bool, error) {
+	info, err := os.Stat(filepath.Join(dir, "go.mod"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("check test module boundary: %w", err)
+	}
+	return !info.IsDir(), nil
+}
+
+func (roots appTestPackages) inModule() ([]string, error) {
+	var directories []string
+candidate:
+	for _, root := range roots {
+		if !filepath.IsLocal(root) || strings.Contains(root, "...") {
+			return nil, fmt.Errorf("invalid test module path %q", root)
+		}
+		skipped, err := wildcardSkipsAppRoot(root)
+		if err != nil {
+			return nil, fmt.Errorf("locate test module %s: %w", root, err)
+		}
+		if !skipped {
+			continue
+		}
+		// Starting go list here would otherwise select an enclosing nested module.
+		for dir := root; dir != "."; dir = filepath.Dir(dir) {
+			nested, err := nestedAppTestModule(dir)
+			if err != nil {
+				return nil, err
+			}
+			if nested {
+				continue candidate
+			}
+		}
+		directories = append(directories, root)
+	}
+	slices.Sort(directories)
+	return slices.Compact(directories), nil
+}
+
 // Resolve the platform while go list discovers the active test packages.
-func prepareAppTests(ctx context.Context, names []string, log io.Writer) (testrun.Selection, *exec.Cmd, error) {
+func prepareAppTests(ctx context.Context, names []string, log io.Writer, extra ...string) (testrun.Selection, *exec.Cmd, error) {
 	var cmd *exec.Cmd
 	var prepare sync.WaitGroup
 	prepare.Go(func() { cmd = appGoTestCommand(ctx, names) })
-	selection, err := appTestSelection(ctx, names, log)
+	selection, err := appTestSelection(ctx, names, log, extra...)
 	prepare.Wait()
 	if err != nil {
 		return selection, nil, err
@@ -136,23 +241,50 @@ func prepareAppTests(ctx context.Context, names []string, log io.Writer) (testru
 	return selection, cmd, nil
 }
 
-func appTestSelection(ctx context.Context, names []string, log io.Writer) (testrun.Selection, error) {
+func appTestSelection(ctx context.Context, names []string, log io.Writer, generated ...string) (testrun.Selection, error) {
+	roots, err := appTestPackages(generated).inModule()
+	if err != nil {
+		return testrun.Selection{}, err
+	}
 	const fields = "-json=Dir,ImportPath,TestGoFiles,XTestGoFiles,IgnoredGoFiles,Error"
 	args := []string{fields, "./..."}
 	if len(names) > 0 {
 		args = []string{"-e", fields + ",Root", "./..."}
 	}
-	cmd := appGoCommand(ctx, "list", args...)
-	cmd.Stderr = log
-	listing, err := cmd.Output()
+	listing, err := listAppTestPackages(ctx, log, "", args)
 	if err != nil {
-		return testrun.Selection{}, fmt.Errorf("start go test discovery: %w", err)
+		return testrun.Selection{}, err
 	}
-	selection, err := testrun.Select(listing, names)
+	var supplements [][]byte
+	for _, root := range roots {
+		// Starting at "." admits this root while Go still applies its normal
+		// rules for build constraints, ignore directives and descendants.
+		list, err := listAppTestPackages(ctx, log, root, []string{"-e", fields + ",Root", "./..."})
+		if err != nil {
+			return testrun.Selection{}, err
+		}
+		if len(list) != 0 {
+			supplements = append(supplements, list)
+		}
+	}
+	selection, err := testrun.Select(listing, names, supplements...)
 	if err != nil {
 		_, _ = fmt.Fprintln(log, err)
 	}
 	return selection, err
+}
+
+func listAppTestPackages(ctx context.Context, log io.Writer, directory string, args []string) ([]byte, error) {
+	cmd := appGoCommand(ctx, "list", args...)
+	cmd.Dir, cmd.Stderr = directory, log
+	list, err := cmd.Output()
+	if err != nil {
+		if directory != "" {
+			return nil, fmt.Errorf("start go test discovery in test module directory %s: %w", directory, err)
+		}
+		return nil, fmt.Errorf("start go test discovery: %w", err)
+	}
+	return list, nil
 }
 
 func appGoTestCommand(ctx context.Context, names []string) *exec.Cmd {

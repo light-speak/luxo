@@ -39,50 +39,72 @@ type requestedTests map[string]bool
 
 // Select uses the active files reported by go list so build tags, platforms and
 // nested modules agree with go test without executing TestMain for discovery.
-func Select(listing []byte, names []string) (Selection, error) {
+func Select(listing []byte, names []string, supplemental ...[]byte) (Selection, error) {
 	requested := make(requestedTests, len(names))
 	for _, name := range names {
 		requested[name] = false
 	}
 	var selection Selection
+	if len(requested) == 0 {
+		// Cover compilation as well as tests in the unfiltered module check.
+		selection.Packages = []string{"./..."}
+	}
+	var seen map[string]bool
+	if len(supplemental) > 0 {
+		seen = make(map[string]bool)
+	}
+	if err := selection.readListing(listing, requested, seen, false); err != nil {
+		return Selection{}, err
+	}
+	for _, extra := range supplemental {
+		if err := selection.readListing(extra, requested, seen, true); err != nil {
+			return Selection{}, err
+		}
+	}
+	if err := requested.verifyNames(names); err != nil {
+		return Selection{}, err
+	}
+	slices.Sort(selection.tests)
+	return selection, nil
+}
+
+func (s *Selection) readListing(listing []byte, requested requestedTests, seen map[string]bool, supplemental bool) error {
 	decoder := json.NewDecoder(bytes.NewReader(listing))
 	for {
 		var pkg testPackage
 		err := decoder.Decode(&pkg)
 		if err == io.EOF {
-			break
+			return nil
 		}
 		if err != nil {
-			return Selection{}, fmt.Errorf("read Go package list: %w", err)
+			return fmt.Errorf("read Go package list: %w", err)
 		}
 		if pkg.Error != nil {
 			if pkg.excludesTests(requested) {
 				continue
 			}
-			return Selection{}, fmt.Errorf("list Go package %s: %s", pkg.ImportPath, pkg.Error.Err)
+			return fmt.Errorf("list Go package %s: %s", pkg.ImportPath, pkg.Error.Err)
 		}
-		before := len(selection.tests)
+		if seen != nil {
+			if seen[pkg.ImportPath] {
+				continue
+			}
+			seen[pkg.ImportPath] = true
+		}
+		before := len(s.tests)
 		for _, file := range append(pkg.TestGoFiles, pkg.XTestGoFiles...) {
-			if err := selection.addFile(pkg, file, requested); err != nil {
-				return Selection{}, err
+			if err := s.addFile(pkg, file, requested); err != nil {
+				return err
 			}
 		}
-		if len(requested) > 0 && len(selection.tests) != before {
+		if len(requested) > 0 && len(s.tests) != before || len(requested) == 0 && supplemental {
 			pattern, err := pkg.localArgument()
 			if err != nil {
-				return Selection{}, err
+				return err
 			}
-			selection.Packages = append(selection.Packages, pattern)
+			s.Packages = append(s.Packages, pattern)
 		}
 	}
-	if len(requested) == 0 {
-		// Cover compilation as well as tests in the unfiltered module check.
-		selection.Packages = []string{"./..."}
-	} else if err := requested.verifyNames(names); err != nil {
-		return Selection{}, err
-	}
-	slices.Sort(selection.tests)
-	return selection, nil
 }
 
 func (requested requestedTests) verifyNames(names []string) error {

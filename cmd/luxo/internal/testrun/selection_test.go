@@ -1,6 +1,7 @@
 package testrun
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -169,5 +170,47 @@ func TestSelectionMissingResultForRepeatedDeclaration(t *testing.T) {
 	err := selection.Verify(Summary{Failed: []string{id}, FailedSubtests: []string{id + "/external"}})
 	if err == nil || !strings.Contains(err.Error(), "missing completed result for "+id) {
 		t.Fatalf("a missing result does not imply a test never started: %v", err)
+	}
+}
+
+func TestSelectSupplementalListings(t *testing.T) {
+	root := t.TempDir()
+	hidden := filepath.Join(root, "service", "_shop")
+	const module = "example.com/app"
+	const source = "package app\nimport \"testing\"\nfunc TestBoth(t *testing.T) {}\n"
+	for _, dir := range []string{root, hidden} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "app_test.go"), []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	main := testPackage{Root: root, Dir: root, ImportPath: module, TestGoFiles: []string{"app_test.go"}}
+	extra := testPackage{Root: root, Dir: hidden, ImportPath: module + "/service/_shop", TestGoFiles: main.TestGoFiles}
+	library := testPackage{Root: root, Dir: filepath.Join(hidden, "policy"), ImportPath: extra.ImportPath + "/policy"}
+	list := func(pkgs ...testPackage) []byte {
+		t.Helper()
+		var listing bytes.Buffer
+		encoder := json.NewEncoder(&listing)
+		for _, pkg := range pkgs {
+			if err := encoder.Encode(pkg); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return listing.Bytes()
+	}
+	wantIDs := []string{module + "/TestBoth", extra.ImportPath + "/TestBoth"}
+	all, err := Select(list(main), nil, list(main, extra, library), list(extra))
+	if err != nil || !slices.Equal(all.Packages, []string{"./...", "./service/_shop", "./service/_shop/policy"}) || !slices.Equal(all.tests, wantIDs) {
+		t.Fatalf("full selection = %+v, %v", all, err)
+	}
+	named, err := Select(list(main), []string{"TestBoth"}, list(main, extra, library), list(extra))
+	if err != nil || !slices.Equal(named.Packages, []string{".", "./service/_shop"}) || !slices.Equal(named.tests, wantIDs) {
+		t.Fatalf("named selection = %+v, %v", named, err)
+	}
+	library.Error = &struct{ Err string }{"broken library"}
+	if _, err := Select(list(main), nil, list(library)); err == nil || !strings.Contains(err.Error(), "broken library") {
+		t.Fatalf("suppressed supplemental listing error: %v", err)
 	}
 }

@@ -84,6 +84,7 @@ func runGen(cmd *cobra.Command, _ []string) error {
 type generationOptions struct {
 	allowBreaking bool
 	baseLockPath  string
+	observePlan   func(*generationPlan)
 }
 
 func generateProject(ctx context.Context, output io.Writer, options generationOptions) (total, origins int, err error) {
@@ -169,6 +170,9 @@ func planGenerationWithOptions(plan *generationPlan, options generationOptions) 
 		return 0, 0, fmt.Errorf("encode luxo.lock: %w", err)
 	}
 	plan.write("luxo.lock", lockData, replaceGeneratedFile, "save luxo.lock / 保存 luxo.lock 失败", generatedFileReady)
+	if options.observePlan != nil {
+		options.observePlan(plan)
+	}
 	return totalFiles, len(schemaFiles), nil
 }
 

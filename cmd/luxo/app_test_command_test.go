@@ -1227,3 +1227,230 @@ func TestAppTestChildExit(t *testing.T) {
 		os.Exit(13)
 	}
 }
+
+func TestApplicationTestIncludesWildcardExcludedModules(t *testing.T) {
+	writeAppTestProject(t)
+	writeCoverageFile(t, "origin/_shop.luxo", "api checkHidden(): Int { return 1 }")
+	writeCoverageFile(t, "origin/testdata/main.luxo", "api checkFixture(): Int { return 2 }")
+	writeCoverageFile(t, "origin/_data/main.luxo", "type Snapshot { number: Int }")
+	if err := runGen(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	const probe = "import \"testing\"\nfunc TestProbe(t *testing.T) { t.Fatal(\"probe executed\") }\n"
+	writeCoverageFile(t, "smoke_test.go", "package app\nimport \"testing\"\nfunc TestSmoke(t *testing.T) {}\n")
+	dirs := map[string]string{
+		"service/_shop/luxo":         "luxo",
+		"service/testdata/luxo":      "luxo",
+		"service/_shop/resolver":     "resolver",
+		"lucis/testdata":             "main",
+		"service/_shop/policy/quota": "quota",
+		"service/_data/resolver":     "resolver",
+		"service/testdata":           "root",
+		"lucis/testdata/config":      "config",
+	}
+	var want []string
+	for dir, pkg := range dirs {
+		writeCoverageFile(t, dir+"/probe_test.go", "package "+pkg+"\n"+probe)
+		want = append(want, "example.com/generated/"+dir+"/TestProbe")
+	}
+	slices.Sort(want)
+	// Other fixtures, directories ignored by Go and nested modules stay out.
+	for _, dir := range []string{"testdata", "_private", "service/_scratch/luxo", "service/_shop/luxo/testdata", "service/_shop/vendor/fixture", "service/testdata/testdata", "service/_shop/.ignore", "service/_shop/_ignore", "service/testdata/nested"} {
+		writeCoverageFile(t, dir+"/escape_test.go", "package other\n"+probe)
+	}
+	writeCoverageFile(t, "service/_data/ignored_test.go", "//go:build impossible_tag\n\npackage root\n"+probe)
+	writeCoverageFile(t, "service/_shop/tagged/ignored_test.go", "//go:build impossible_tag\n\npackage tagged\n"+probe)
+	writeCoverageFile(t, "service/testdata/nested/go.mod", "module example.com/nested\n\ngo 1.27.4\n")
+	for _, args := range [][]string{{"--json"}, {"--json", "--gen", "TestProbe"}} {
+		out, log, err := executeAppTests(t, args...)
+		var report appTestReport
+		if e := json.Unmarshal([]byte(out), &report); e != nil || err == nil || report.Status != "failed" || !slices.Equal(report.Failed, want) {
+			t.Errorf("args %v: lost or extra test packages: error %v, results %s, log %s", args, err, out, log)
+		}
+	}
+}
+
+func TestAppTestGeneratedPackageBoundaries(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	plan := generationPlan{
+		modules: map[string]*codegen.GenerateResult{
+			"ordinary": {}, "_data": {}, "_app": {Files: map[string][]byte{"app.gen.go": nil}}, "testdata": {},
+		},
+		files: []generationFile{
+			{path: filepath.FromSlash("service/ordinary/luxo/model.gen.go"), action: replaceGeneratedFile},
+			{path: filepath.FromSlash("service/_app/luxo/model.gen.go"), action: replaceGeneratedFile},
+			{path: filepath.FromSlash("service/_data/luxo/model.gen.go"), action: replaceGeneratedFile},
+			{path: filepath.FromSlash("service/testdata/luxo/model.gen.go"), action: replaceGeneratedFile},
+			{path: filepath.FromSlash("service/_data/luxo/api.gen.go"), action: replaceGeneratedFile},
+			{path: filepath.FromSlash("service/_old/luxo/model.gen.go"), action: removeGeneratedFile},
+			{path: filepath.FromSlash("lucis/_app/main.gen.go"), action: replaceGeneratedFile},
+			{path: filepath.FromSlash("lucis/testdata/main.gen.go"), action: removeGeneratedFile},
+			{path: "luxo.lock", action: replaceGeneratedFile},
+		},
+	}
+	var paths appTestPackages
+	paths.collect(&plan)
+	want := []string{"lucis/_app", "service/_app", "service/_data", "service/testdata"}
+	for _, root := range want {
+		writeCoverageFile(t, filepath.Join(root, "source.go"), "package example")
+	}
+	check := func(want []string) {
+		t.Helper()
+		for i, root := range want {
+			want[i] = filepath.FromSlash(root)
+		}
+		got, err := slices.Clone(paths).inModule()
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("package discovery = %v, %v; want %v", got, err, want)
+		}
+	}
+	check(want)
+	writeCoverageFile(t, "service/_app/resolver/go.mod", "module example.com/separate")
+	writeCoverageFile(t, "service/_data/go.mod", "module example.com/data")
+	writeCoverageFile(t, "lucis/go.mod", "module example.com/entries")
+	writeCoverageFile(t, "service/testdata/go.mod/sample.go", "package extra")
+	check([]string{"service/_app", "service/testdata"})
+	writeCoverageFile(t, "service/go.mod", "module example.com/all")
+	check(nil)
+}
+
+func TestAppTestPackageDiscoveryRejectsInvalidPaths(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	writeCoverageFile(t, "go.mod", "module example.com/app\n\ngo 1.27.4\n")
+	writeCoverageFile(t, "app.go", "package app")
+	writeCoverageFile(t, "blocked", "regular file")
+	for _, path := range []string{"blocked/testdata", "blocked/_shop", "../outside", "service/.../resolver", "other/_missing"} {
+		if _, err := appTestSelection(t.Context(), nil, io.Discard, path); err == nil || !strings.Contains(err.Error(), "test module") {
+			t.Errorf("package %q did not fail during discovery: %v", path, err)
+		}
+	}
+}
+
+func BenchmarkAppTestCollectPackages(b *testing.B) {
+	for _, tc := range []struct {
+		name, prefix string
+		count        int
+	}{
+		{"one", "m", 1}, {"many", "m", 128}, {"explicit", "_m", 128},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			plan := generationPlan{modules: make(map[string]*codegen.GenerateResult, tc.count)}
+			for i := range tc.count {
+				name := fmt.Sprintf("%s%d", tc.prefix, i)
+				plan.modules[name] = &codegen.GenerateResult{Files: map[string][]byte{"app.gen.go": nil}}
+				for _, file := range []string{"model.gen.go", "handler.gen.go", "app.gen.go", "schema.gen.go", "query.gen.go", "resolver.gen.go"} {
+					plan.files = append(plan.files, generationFile{path: filepath.Join("service", name, "luxo", file), action: replaceGeneratedFile})
+				}
+				plan.files = append(plan.files, generationFile{path: filepath.Join("lucis", name, "main.gen.go"), action: replaceGeneratedFile})
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				var paths appTestPackages
+				paths.collect(&plan)
+			}
+		})
+	}
+}
+
+func TestAppTestPackagesMatchDiskSpelling(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	var regular appTestPackages
+	regular.collect(&generationPlan{modules: map[string]*codegen.GenerateResult{"ordinary": {}}})
+	if len(regular) != 0 {
+		t.Fatal(regular)
+	}
+	writeCoverageFile(t, "service/Testdata/luxo/model.go", "package example")
+	// This spelling is already traversed by ./..., even when the origin was renamed.
+	for _, name := range []string{"Testdata", "testdata"} {
+		if got, err := (appTestPackages{filepath.Join("service", name)}).inModule(); err != nil || len(got) > 0 {
+			t.Errorf("duplicated ordinary disk path for %s: %v, %v", name, got, err)
+		}
+	}
+	writeCoverageFile(t, "lucis/testdata/main.go", "package main")
+	choices := appTestPackages{filepath.FromSlash("lucis/TESTDATA")}
+	got, err := choices.inModule()
+	_, lookup := os.Stat("lucis/TESTDATA")
+	if err != nil || (lookup == nil && !slices.Equal(got, []string{filepath.FromSlash("lucis/TESTDATA")})) || (errors.Is(lookup, os.ErrNotExist) && len(got) != 0) {
+		t.Fatalf("testdata on disk, lookup=%v: %v, %v", lookup, got, err)
+	}
+}
+
+func TestAppTestPackageBoundaryReadError(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	writeCoverageFile(t, "service/_data/luxo/sample.go", "package example")
+	if err := os.Symlink("go.mod", "service/_data/go.mod"); err != nil {
+		t.Skipf("cannot exercise symlink loop: %v", err)
+	}
+	if _, err := (appTestPackages{filepath.FromSlash("service/_data")}).inModule(); err == nil || !strings.Contains(err.Error(), "test module boundary") {
+		t.Fatalf("unreadable discovered-root module marker: %v", err)
+	}
+}
+
+func TestAppTestPackagesFollowPlannedServiceDirectory(t *testing.T) {
+	plan := generationPlan{
+		modules: map[string]*codegen.GenerateResult{"_Shop": {}, "Testdata": {}},
+		files: []generationFile{
+			{path: filepath.FromSlash("service/_shop/luxo/model.gen.go"), action: replaceGeneratedFile},
+			{path: filepath.FromSlash("service/testdata/luxo/model.gen.go"), action: replaceGeneratedFile},
+			{path: filepath.FromSlash("lucis/_Shop/main.gen.go"), action: replaceGeneratedFile},
+			{path: filepath.FromSlash("lucis/Testdata/main.gen.go"), action: replaceGeneratedFile},
+			{path: filepath.FromSlash("lucis/app/main.gen.go"), action: replaceGeneratedFile},
+		},
+	}
+	var roots appTestPackages
+	roots.collect(&plan)
+	slices.Sort(roots)
+	want := []string{filepath.FromSlash("lucis/Testdata"), filepath.FromSlash("lucis/_Shop"), filepath.FromSlash("service/_shop"), filepath.FromSlash("service/testdata")}
+	if !slices.Equal(roots, want) {
+		t.Fatalf("compiled roots %v; want %v", roots, want)
+	}
+}
+
+func TestAppTestsIncludeHiddenModuleRootsAndVendorPackage(t *testing.T) {
+	writeAppTestProject(t)
+	writeCoverageFile(t, "origin/.hidden.luxo", "type Snapshot { number: Int }")
+	writeCoverageFile(t, "origin/_worker.luxo", "type Stamp { value: Int }")
+	if err := runGen(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	const probe = "package example\nimport \"testing\"\nfunc TestInclude(t *testing.T){ t.Fatal(\"found\") }\n"
+	writeCoverageFile(t, "root_test.go", "package app\nimport \"testing\"\nfunc TestSmoke(t *testing.T) {}\n")
+	writeCoverageFile(t, "service/_worker/vendor/probe_test.go", probe)
+	writeCoverageFile(t, "service/_worker/vendor/example.com/dep/hidden_test.go", probe)
+	writeCoverageFile(t, "service/.hidden/luxo/fail_test.go", strings.Replace(probe, "package example", "package luxo", 1))
+	want := []string{"example.com/generated/service/.hidden/luxo/TestInclude", "example.com/generated/service/_worker/vendor/TestInclude"}
+	for _, args := range [][]string{{"--json"}, {"--json", "TestInclude"}} {
+		out, log, err := executeAppTests(t, args...)
+		var r appTestReport
+		if e := json.Unmarshal([]byte(out), &r); e != nil || err == nil || r.Status != "failed" || !slices.Equal(r.Failed, want) {
+			t.Errorf("missed generated module or vendor root %v: %v, %s %s", args, err, out, log)
+		}
+	}
+}
+
+func TestAppTestsHonorModuleIgnore(t *testing.T) {
+	writeAppTestProject(t)
+	writeCoverageFile(t, "origin/_worker.luxo", "type Stamp { value: Int }")
+	writeCoverageFile(t, "origin/_bar.luxo", "type Counter { value: Int }")
+	if err := runGen(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	const probe = "package control\nimport \"testing\"\nfunc TestSkipThis(t *testing.T){ t.Fatal(\"ignored\") }\n"
+	writeCoverageFile(t, "service/_worker/probe_test.go", probe)
+	writeCoverageFile(t, "service/_bar/probe_test.go", probe)
+	writeCoverageFile(t, "root_test.go", "package app\nimport \"testing\"\nfunc TestSmoke(t *testing.T) {}\n")
+	before := string(contractFile(t, "go.mod")) + "\nignore (\n ./service/_worker\n \"_bar\"\n)\n"
+	writeCoverageFile(t, "go.mod", before)
+	out, log, err := executeAppTests(t, "--json")
+	var result appTestReport
+	if e := json.Unmarshal([]byte(out), &result); e != nil || err != nil || result.Status != "passed" || len(result.Passed) != 1 {
+		t.Errorf("ran excluded package %v, %s, %s", err, out, log)
+	}
+	if out, _, err := executeAppTests(t, "--json", "TestSkipThis"); err == nil || !strings.Contains(err.Error(), "no Go test named TestSkipThis") {
+		t.Errorf("selected an ignored test by name: %v, %s", err, out)
+	}
+	after, e := os.ReadFile("go.mod")
+	if e != nil || string(after) != before {
+		t.Error("module changed")
+	}
+}
