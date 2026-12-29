@@ -1,10 +1,112 @@
 package codegen
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/token"
 )
+
+// RelationLoad describes a checked query's potential relation hydration.
+// Client contains source-side request selection prefixes. An empty prefix
+// permits selection across the model. Indirect results have no proven query boundary.
+type RelationLoad struct {
+	Model    string
+	At       token.Position
+	Business [][]string
+	Client   [][]string
+	Indirect bool
+}
+
+// RelationLoadInputs holds the read-only lookup tables for one module and
+// caches local selection requirements during one sequential behavior analysis.
+type RelationLoadInputs struct {
+	models       map[string]*ast.ModelDecl
+	functions    map[string]*ast.FnDecl
+	selected     map[string]bool
+	selectionSet bool
+}
+
+// NewRelationLoadInputs borrows lookup tables that remain read-only during
+// inspection. The inputs are private to a single behavior build.
+func NewRelationLoadInputs(models map[string]*ast.ModelDecl, functions map[string]*ast.FnDecl) *RelationLoadInputs {
+	return &RelationLoadInputs{models: models, functions: functions}
+}
+
+// Inspect reads the demand analysis and copies the resulting paths.
+// Results follow the source traversal order.
+func (inputs *RelationLoadInputs) Inspect(body *ast.Block, result *ast.TypeRef, params ...*ast.ParamDecl) []RelationLoad {
+	if body == nil {
+		return nil
+	}
+	demands := analyzeQueryDemand(body, result, inputs.models, inputs.functions, params...)
+	projections := inputs.relationProjections(demands)
+	if len(projections) == 0 {
+		return nil
+	}
+	var loads []RelationLoad
+	ast.WalkExprs(body, func(expr ast.Expr) {
+		projection, ok := projections[expr]
+		if !ok {
+			return
+		}
+		_, direct := relationQueryModel(expr, inputs.models)
+		load := RelationLoad{Model: demands[expr].model, At: expr.GetPos(), Indirect: !direct}
+		for _, path := range projection.columns {
+			load.Business = append(load.Business, slices.Clone(path))
+		}
+		if projection.client {
+			load.Client = [][]string{nil}
+			if projection.clientSelection != nil {
+				load.Client = load.Client[:0]
+				for _, path := range projection.clientSelection.paths {
+					load.Client = append(load.Client, slices.Clone(path.source))
+				}
+			}
+		}
+		loads = append(loads, load)
+	})
+	return loads
+}
+
+func (inputs *RelationLoadInputs) relationProjections(demands queryDemands) map[ast.Expr]loadProjection {
+	projections := demands.relations(inputs.models)
+	for expr, demand := range demands {
+		// A wrapper can carry a queried model even though the wrapper has
+		// no loaders of its own. Only report a local call that receives selection.
+		if inputs.models[demand.model] != nil || !demand.client && len(demand.paths) == 0 {
+			continue
+		}
+		call, ok := expr.(*ast.CallExpr)
+		if !ok {
+			continue
+		}
+		name, ok := call.Func.(*ast.Ident)
+		if !ok || !isCompiledLocalFunction(inputs.functions[name.Name]) || !inputs.receivesSelection(name.Name) {
+			continue
+		}
+		if projections == nil {
+			projections = make(map[ast.Expr]loadProjection)
+		}
+		projections[expr] = loadProjection{columns: demand.paths, client: demand.client, clientSelection: demand.clientSelection}
+	}
+	return projections
+}
+
+func (inputs *RelationLoadInputs) receivesSelection(name string) bool {
+	if !inputs.selectionSet {
+		inputs.selectionSet = true
+		compiled := make(map[string]*ast.FnDecl)
+		for name, fn := range inputs.functions {
+			if isCompiledLocalFunction(fn) {
+				compiled[name] = fn
+			}
+		}
+		inputs.selected = collectSelectionAwareFunctions(compiled, inputs.models)
+	}
+	return inputs.selected[name]
+}
 
 // Hydrate relations at the query boundary, before business mutations.
 func (queries queryDemands) relations(models map[string]*ast.ModelDecl) map[ast.Expr]loadProjection {

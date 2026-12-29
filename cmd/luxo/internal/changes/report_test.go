@@ -96,7 +96,7 @@ func TestComparePreservesNoChangeAndScope(t *testing.T) {
 	}
 	for path, data := range map[string]string{
 		"service/shop/controller.go": "package shop", "migrations/first.sql": "SELECT 1", "go.mod": "module app",
-		"origin/.hidden/shop.luxo": `fn label(): String { return "do-not-export" }`,
+		"origin/.hidden/shop.luxo": "// do-not-export",
 	} {
 		writeArtifact(t, target, path, data)
 	}
@@ -114,6 +114,28 @@ func TestComparePreservesNoChangeAndScope(t *testing.T) {
 	for _, detail := range removed.Details {
 		if detail.After != "缺少" {
 			t.Fatalf("removed file was not reported: %+v", detail)
+		}
+	}
+	writeArtifact(t, target, "origin/.hidden/shop.luxo", `fn label(): String { return "do-not-export" }`)
+	for _, reverse := range []bool{false, true} {
+		from, to := base, target
+		before, after := "无", "return <string>"
+		if reverse {
+			from, to = to, from
+			before, after = after, before
+		}
+		report := compareFixtures(t, from, to)
+		behavior := reportChange(t, report, "behavior")
+		if len(report.Changes) != 2 || len(reportChange(t, report, "implementation").Details) != 4 || len(behavior.Details) != 1 {
+			t.Fatalf("wrong hidden module scope: %+v", report.Changes)
+		}
+		d := behavior.Details[0]
+		if d.Code != "behavior.changed" || d.Subject != "fn:.hidden/label" || len(d.Affected) != 0 || d.Before != before || d.After != after {
+			t.Fatalf("unexpected behavior: %+v", d)
+		}
+		out.Reset()
+		if err := Write(&out, report); err != nil || strings.Contains(out.String(), "do-not-export") || !strings.Contains(out.String(), "origin/.hidden/shop.luxo") {
+			t.Fatalf("expected the source path and a redacted change: %v", err)
 		}
 	}
 }

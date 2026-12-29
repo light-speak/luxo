@@ -772,6 +772,47 @@ If either public Schema lacks a required type or disagrees with its lock on API 
 
 The SDK section shows changes to public model primary keys, generated query builders and the input and output roles of models, data types and sealed types. A primary key or query builder can change without a lock change. When Schema bytes differ, the report links both files. Formatting or field order alone does not count as a contract change. Import the JSON into Studio to review the contract changes. Verify database migrations, deployment and business results separately.
 
+### Trace a change through the backend
+
+From the repository root, open the Go consumer example. Both APIs come from its [`User @crud` declaration](../tests/go-consumer/origin/user.luxo).
+
+```sh
+cd tests/go-consumer
+luxo context --behavior api:user/getUser
+luxo context --behavior api:user/updateUser
+luxo context --behavior field:user/User.name
+```
+
+For an API, follow `behavior.nodes[].steps` to see its queries, field usage and possible writes. In the example, `getUser` filters on the primary key and can include `name` in the response. `updateUser` can also write `name`. To trace a field back to its callers, read `behavior.entries[].id` and `uses`, for example `projection` or `write`. Run `luxo context --behavior` to query the entire graph. Use a full ID such as `api:user/getUser` if a short name is ambiguous.
+
+A field hidden by `@visible(false)` can still feed a query. Follow `encoding` steps to see which service applies response visibility, transforms or masking, including to nested results. An order on `rank` can change a top-ten sum without changing the row count.
+
+The command writes JSON with `format` set to `1` and `scope` set to `"static-source"`. Each step has a `kind` and a source location under `at`. Lines and columns start at one. A positive `within` is the one-based index of the enclosing step in the same node. `0` denotes a step with no enclosing step.
+
+Each query reads one snapshot. To compare with the working directory or recover when its source fails analysis, query a known-good local revision using `--from`. For a saved project copy, use `--base-dir` with its root directory. The following commands use the membership example from the repository root.
+
+```sh
+(cd editors/vscode/examples/membership && luxo context --behavior field:main/Account.teams --from HEAD)
+luxo context --behavior field:main/Account.teams --base-dir editors/vscode/examples/membership
+```
+
+The current compiler analyzes the selected snapshot and may reject older syntax. For diagnostics, run `luxo check --json` in that same project directory. For `--from`, use a separate checkout of the reported commit. For `--base-dir`, use the directory you supplied.
+
+Check `source.ref` and `source.digest` to identify the snapshot. The query can run without a lock or generated Schema. If present, those files contribute to the digest. `lockPresent` appears as `true` when a lock file exists. Use `luxo gen --check` to verify generated files against the source.
+
+`behavior.incomplete` flags gaps on the returned paths. Also check `behavior.unresolvedEntries` for entries elsewhere in the project that can reach an `unknown` step. If the step's `value` is `"native"`, read the Go handler for the `@native` declaration. `behavior.testsRun` is always `false`. Confirm execution, permissions, SQL and committed data at runtime. For gaps in the migration evidence, see `storage[].unknown`. Use `luxo migrate verify` to check the live schema.
+
+For project requirements, an optional `luxo.contracts.json` at the project root contains `version` set to `1` and a `contracts` array. Each entry has an `id`, a relative `source` path with an optional `#anchor`, a `subjects` array of full behavior IDs and an optional `tests` array of test names. Query a binding with `luxo context --behavior contract:<id>`. The CLI checks the file structure and subject IDs. Open the cited requirement and run its tests separately.
+
+In `luxo changes`, the `behavior` item lists changes found in verified Luxo source. Each detail lists known entry points and bound `contract:<id>` references from either snapshot under `affected`. Changes confined to hand-written service code under `service/` appear as `implementation` file changes. Review that section and check the affected handlers even if there is no `behavior` item. Read `unknowns` before using `affected` to decide what to verify.
+
+- `behavior-unverified` means source analysis failed or the source could not be matched to the lock.
+- `behavior-references` flags invalid contract bindings. These also stop `context --behavior`. Query each snapshot separately and check `luxo.contracts.json` against the declarations in the snapshot that fails.
+- `behavior-permission-unverified` flags unresolved permission conditions or token fields.
+- `behavior-unresolved-entries` lists opaque entries when a behavior change is reported.
+
+`storage[].migrations` follows the default runner's numeric order for `migrations/*.sql`. The first `UP` section contributes to the forward history of a column. Rollback locations are labeled `down`. If a column appears only in rollback SQL, the report keeps those locations and marks its forward history as unknown. SQL in a module directory appears separately in `moduleReferences`. Both lists include dot-prefixed SQL filenames. The default runner executes only the top-level files.
+
 ### Encrypted fields
 
 **Beta.2 and earlier builds with the original CRUD generator can store plaintext despite `@encrypt`.** Rebuild with the updated compiler and matching core and PostgreSQL modules. Inspect existing rows before switching over.

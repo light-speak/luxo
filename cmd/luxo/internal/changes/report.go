@@ -78,7 +78,7 @@ func Compare(ctx context.Context, base, target Input) (Report, error) {
 	if err != nil {
 		return Report{}, fmt.Errorf("read baseline / 读取基线: %w", err)
 	}
-	after, err := readSnapshotAgainst(ctx, target, true, &before)
+	after, err := readSnapshotAgainst(ctx, target, collector{withSources: true}, &before)
 	if err != nil {
 		return Report{}, fmt.Errorf("read target / 读取目标: %w", err)
 	}
@@ -94,7 +94,7 @@ func compare(before, after snapshot) Report {
 		FormatVersion: 1, Title: "Luxo 应用两版变更", Status: "application_source_preview",
 		Sources: map[string]VersionPair{"application": {before.revision, after.revision}},
 		Changes: make([]Change, 0, 4), Unknowns: make([]Unknown, 0, 4), Evidence: make(map[string]Evidence),
-		VerificationScope: "离线比较两份本地应用快照。摘要覆盖 v3 锁、公开 Schema、Luxo 声明、缓存策略、手写服务 Go、SQL 迁移及 Go 模块清单。文件差异不能证明调用结果。",
+		VerificationScope: "离线比较两份本地应用快照。摘要覆盖 v3 锁、公开 Schema、Luxo 声明、约定引用、缓存策略、手写服务 Go、SQL 迁移及 Go 模块清单。文件差异不能证明调用结果。",
 	}
 	lockEvidence := report.recordArtifacts("wire_lock", lockPath, "v3 通信契约")
 	schemaEvidence := report.recordArtifacts("public_schema", schemaPath, "公开 Schema")
@@ -108,6 +108,7 @@ func compare(before, after snapshot) Report {
 	report.compareRelations(before, after, schemaEvidence, &baseSource, &targetSource)
 	storageOnly := report.compareStorage(before, after, lockEvidence, &baseSource, &targetSource)
 	implementationEvidence := report.compareImplementation(before, after, storageOnly)
+	report.compareBehavior(before, after, &baseSource, &targetSource, evidenceOr(implementationEvidence, lockEvidence))
 	report.Unknowns = append(report.Unknowns,
 		Unknown{"build-and-routing", "已按各版锁核对公开 API、查询条件、模型字段、类型和枚举。实际路由、二进制注册和新旧调用组合需构建与实调。", append(lockEvidence, schemaEvidence...)},
 		Unknown{"business-behavior", "业务结果、权限、SQL 读写、事件及存量客户端依赖独立验收。", evidenceOr(implementationEvidence, lockEvidence)},

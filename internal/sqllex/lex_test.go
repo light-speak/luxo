@@ -34,3 +34,22 @@ func TestSkipLiteral(t *testing.T) {
 		}
 	}
 }
+
+func TestScanQuotedReportsWhetherTheTokenClosed(t *testing.T) {
+	for _, sample := range []struct {
+		input, token string
+		closed       bool
+	}{
+		{`"escaped""identifier" trailing`, `"escaped""identifier"`, true},
+		{`"name"""`, `"name"""`, true},
+		{`"name""`, `"name""`, false},
+	} {
+		end, closed := ScanQuoted(sample.input, 1, '"', false)
+		if end != len(sample.token) || closed != sample.closed {
+			t.Errorf("ScanQuoted(%q) = %d, %t, want %q, %t", sample.input, end, closed, sample.token, sample.closed)
+		}
+		if skipped := SkipQuoted(sample.input, 1, '"', false); skipped != len(sample.token) {
+			t.Errorf("SkipQuoted(%q) = %d, want %q", sample.input, skipped, sample.token)
+		}
+	}
+}

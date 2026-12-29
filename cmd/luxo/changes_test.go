@@ -270,11 +270,30 @@ func TestChangesReportsDotPrefixedSourceUsedByGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	versions := report.Sources["application"]
-	if versions.Baseline.Digest == versions.Target.Digest || len(report.Changes) != 1 ||
-		report.Changes[0].ID != "implementation" || len(report.Changes[0].Details) != 1 ||
-		report.Changes[0].Details[0].Subject != sourcePath {
-		t.Fatalf("compiler source did not appear as the sole implementation change: %s", result)
+	if versions.Baseline.Digest == versions.Target.Digest {
+		t.Fatal("compiler input change did not affect the snapshot")
 	}
+	detail := checkSourceAndBehavior(t, report, sourcePath, "api:shop/readCount")
+	if detail.Before != "return 1" || detail.After != "return 2" || !slices.Equal(detail.Affected, []string{"api:shop/readCount"}) {
+		t.Fatalf("unexpected API behavior: %+v", detail)
+	}
+}
+
+func checkSourceAndBehavior(t *testing.T, report changes.Report, path, subject string) changes.Detail {
+	t.Helper()
+	if len(report.Changes) != 2 {
+		t.Fatalf("expected one source and one behavior change: %+v", report.Changes)
+	}
+	source, behavior := report.Changes[0], report.Changes[1]
+	if source.ID != "implementation" || len(source.Details) != 1 || source.Details[0].Subject != path ||
+		behavior.ID != "behavior" || len(behavior.Details) != 1 {
+		t.Fatalf("wrong scope for %s: %+v", path, report.Changes)
+	}
+	detail := behavior.Details[0]
+	if detail.Subject != subject || detail.Code != "behavior.changed" || detail.Path != path || detail.Line != 1 {
+		t.Fatalf("wrong behavior for %s: %+v", subject, detail)
+	}
+	return detail
 }
 
 func TestChangesReportsDotPrefixedModuleInDirectoriesAndGit(t *testing.T) {
@@ -294,9 +313,9 @@ func TestChangesReportsDotPrefixedModuleInDirectoriesAndGit(t *testing.T) {
 		if err := json.Unmarshal(executeChanges(t, args...), &report); err != nil {
 			t.Fatal(err)
 		}
-		if len(report.Changes) != 1 || report.Changes[0].ID != "implementation" ||
-			len(report.Changes[0].Details) != 1 || report.Changes[0].Details[0].Subject != path {
-			t.Errorf("changes %v missed %s: %+v", args, path, report.Changes)
+		detail := checkSourceAndBehavior(t, report, path, "fn:.draft/preview")
+		if detail.Before != "无" || detail.After != "return 1" || len(detail.Affected) != 0 {
+			t.Errorf("changes %v reported unexpected behavior: %+v", args, detail)
 		}
 	}
 }

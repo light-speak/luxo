@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -231,7 +232,7 @@ func TestSnapshotReusesOnlyAValidatedContractPair(t *testing.T) {
 	}
 	const path = "origin/shop.luxo"
 	writeArtifact(t, input.Directory, path, "api listOrders(limit: Int = 20): Int { return limit + 1 }")
-	next, err := readSnapshotAgainst(t.Context(), input, true, &base)
+	next, err := readSnapshotAgainst(t.Context(), input, collector{withSources: true}, &base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,8 +245,61 @@ func TestSnapshotReusesOnlyAValidatedContractPair(t *testing.T) {
 	for _, changed := range []string{schemaPath, lockPath} {
 		other := Input{Directory: changesProject(t, oldFixture())}
 		writeArtifact(t, other.Directory, changed, "{}")
-		if _, err := readSnapshotAgainst(t.Context(), other, true, &base); err == nil {
+		if _, err := readSnapshotAgainst(t.Context(), other, collector{withSources: true}, &base); err == nil {
 			t.Fatalf("ignored invalid %s", changed)
 		}
+	}
+}
+
+func TestCompareReusesOnlyMatchingArtifactBytes(t *testing.T) {
+	base := changesProject(t, oldFixture())
+	before, err := readSnapshot(t.Context(), Input{Directory: base}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sample := range []struct {
+		name, artifact, before, after, wantError string
+		lockShared, schemaShared                 bool
+	}{
+		{name: "same artifacts", lockShared: true, schemaShared: true},
+		{"lock formatting", lockPath, `{"version":3`, `{ "version":3`, "", false, true},
+		{"schema formatting", schemaPath, `{"models":{}`, `{ "models":{}`, "", true, false},
+		{"wrong lock", lockPath, `"listOrders":{"id":1`, `"listOrders":{"id":0`, "luxo.lock", false, false},
+		{"wrong schema", schemaPath, `"type":"Int"`, `"type":"String"`, "does not match the lock", false, false},
+		{"missing schema kind", schemaPath, `"type":"Int",`, "", "does not match the lock", false, false},
+		{"schema absent", schemaPath, "", "", "missing luxo.schema.json", false, false},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			target := changesProject(t, oldFixture())
+			const source = "api listOrders("
+			writeArtifact(t, target, "origin/shop.luxo", source)
+			switch {
+			case sample.artifact == "":
+			case sample.before != "":
+				editArtifact(t, target, sample.artifact, sample.before, sample.after)
+			default:
+				if err := os.Remove(filepath.Join(target, sample.artifact)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			input := Input{Directory: target}
+			after, err := readSnapshotAgainst(t.Context(), input, collector{withSources: true}, &before)
+			if sample.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), sample.wantError) {
+					t.Fatalf("invalid target returned %v, want %s", err, sample.wantError)
+				}
+				return
+			}
+			if err != nil || (after.lock == before.lock) != sample.lockShared || (after.schema == before.schema) != sample.schemaShared {
+				t.Fatalf("wrong artifacts shared: %t/%t, %v", after.lock == before.lock, after.schema == before.schema, err)
+			}
+			if after.revision.Digest == before.revision.Digest || after.sources["origin/shop.luxo"] != source {
+				t.Fatal("reused the baseline source or revision")
+			}
+			report, err := Compare(t.Context(), Input{Directory: base}, input)
+			if err != nil || !slices.ContainsFunc(report.Unknowns, func(u Unknown) bool { return u.ID == "behavior-unverified" }) {
+				t.Fatalf("invalid source lost behavior uncertainty: %+v / %v", report, err)
+			}
+		})
 	}
 }

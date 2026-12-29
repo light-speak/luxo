@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/light-speak/luxo/internal/migrationfile"
 	"github.com/light-speak/luxo/internal/sqllex"
 )
 
@@ -100,37 +101,11 @@ func planMigration(path, direction string, withChecksum bool, recordedChecksum *
 const migrationSQLWhitespace = " \t\r\n\f\v"
 
 func migrationSection(content, direction string) (string, error) {
-	marker := "-- ====== " + direction + " ======"
-	body := -1
-	for i := 0; i < len(content); {
-		end := skipMigrationToken(content, i)
-		if end == i {
-			i++
-			continue
-		}
-		token := content[i:end]
-		if strings.HasPrefix(token, "-- ======") && migrationHeaderStartsLine(content, i) {
-			if body >= 0 {
-				return strings.Trim(content[body:i], migrationSQLWhitespace), nil
-			}
-			if direction == "DOWN" && strings.TrimSpace(token) == "-- ====== MANUAL DOWN ======" {
-				return "", fmt.Errorf("migration requires manual rollback; use an explicit data migration")
-			}
-			if strings.TrimSpace(token) == marker {
-				body = end
-			}
-		}
-		i = end
+	section, err := migrationfile.LocateSection(content, direction)
+	if err != nil {
+		return "", err
 	}
-	if body >= 0 {
-		return strings.Trim(content[body:], migrationSQLWhitespace), nil
-	}
-	return "", fmt.Errorf("section %s not found", direction)
-}
-
-func migrationHeaderStartsLine(content string, index int) bool {
-	line := strings.LastIndexAny(content[:index], "\r\n") + 1
-	return strings.TrimSpace(content[line:index]) == ""
+	return strings.Trim(content[section.Start:section.End], migrationSQLWhitespace), nil
 }
 
 type migrationSQLKind uint8
@@ -185,7 +160,7 @@ func migrationStatementEnd(sql string, start int) int {
 	}
 	depth := 0
 	for i := start; i < len(sql); {
-		if next := skipMigrationToken(sql, i); next != i {
+		if next := migrationfile.SkipToken(sql, i); next != i {
 			i = next
 			continue
 		}
@@ -242,21 +217,6 @@ func migrationRoutineStatementEnd(cursor migrationTokens) int {
 		}
 	}
 	return len(cursor.sql)
-}
-
-func skipMigrationToken(sql string, index int) int {
-	switch sql[index] {
-	case '-', '/':
-		end, _ := sqllex.SkipComment(sql, index)
-		return end
-	case '\'', '$':
-		end, _ := sqllex.SkipLiteral(sql, index)
-		return end
-	case '"':
-		return sqllex.SkipQuoted(sql, index+1, '"', false)
-	default:
-		return index
-	}
 }
 
 type migrationTokens struct {

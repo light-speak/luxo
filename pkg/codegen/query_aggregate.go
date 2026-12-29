@@ -2,8 +2,10 @@ package codegen
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/token"
 )
 
 // Only models with complete literal snapshots need to distinguish them from
@@ -55,6 +57,125 @@ func (c *compiler) aggregateResponseReady(ret *ast.ReturnStmt, model string) boo
 	}
 	computed, _ := c.queryHydration(call, model, projection)
 	return computed
+}
+
+// AggregateSnapshotPaths returns the response paths where every returned
+// model value supplies all aggregates. Lists share the path of their elements.
+// The empty path denotes a root model. A trailing * denotes an absent subtree.
+func AggregateSnapshotPaths(body *ast.Block, models map[string]*ast.ModelDecl) []string {
+	var values []ast.Expr
+	if body == nil || len(body.Stmts) == 0 {
+		return nil
+	}
+	switch last := body.Stmts[len(body.Stmts)-1].(type) {
+	case *ast.ReturnStmt:
+		// The walk below includes the trailing explicit return.
+	case *ast.ExprStmt:
+		values = append(values, unchangedReturnValue(body, &ast.ReturnStmt{Value: last.Expr}))
+	default:
+		return nil
+	}
+	implicit := len(values)
+	ast.Walk(body, ast.Visitor{Stmt: func(stmt ast.Stmt) {
+		if ret, ok := stmt.(*ast.ReturnStmt); ok {
+			values = append(values, unchangedReturnValue(body, ret))
+		}
+	}})
+	if len(values)-implicit != countStatementReturns(body) {
+		// A return in an expression can belong to a local callback, or
+		// leave the handler through await. Use the query planner's ownership.
+		values = values[:implicit]
+		analysis := loadDemandAnalysis{models: models, responseReturns: make(map[*ast.ReturnStmt]struct{})}
+		analysis.block(body, nil, true, true)
+		for ret := range analysis.responseReturns {
+			values = append(values, unchangedReturnValue(body, ret))
+		}
+	}
+	var paths []string
+	for _, value := range values {
+		// An opaque result cannot guarantee any snapshot path. Null and
+		// empty subtrees contribute their own wildcard in the collector.
+		start := len(paths)
+		paths = collectAggregateSnapshots(value, "", models, paths)
+		if len(paths) == start {
+			return nil
+		}
+	}
+	slices.Sort(paths)
+	return slices.DeleteFunc(slices.Compact(paths), func(path string) bool {
+		return slices.ContainsFunc(values, func(value ast.Expr) bool {
+			return !hasAggregateSnapshotAt(value, path, models)
+		})
+	})
+}
+
+// countStatementReturns counts returns reached without entering an expression.
+func countStatementReturns(body *ast.Block) int {
+	if body == nil {
+		return 0
+	}
+	count := 0
+	for _, statement := range body.Stmts {
+		if _, ok := statement.(*ast.ReturnStmt); ok {
+			count++
+		} else if nested := statementReturnBody(statement); nested != nil {
+			count += countStatementReturns(nested)
+		}
+	}
+	return count
+}
+
+func collectAggregateSnapshots(value ast.Expr, path string, models map[string]*ast.ModelDecl, paths []string) []string {
+	switch value := value.(type) {
+	case *ast.Literal:
+		if value.Kind == token.Null {
+			return append(paths, path+"*")
+		}
+	case *ast.ListExpr:
+		if len(value.Items) == 0 {
+			return append(paths, path+"*")
+		}
+		for _, item := range value.Items {
+			paths = collectAggregateSnapshots(item, path, models, paths)
+		}
+	case *ast.ObjectExpr:
+		if model := models[value.TypeName]; model != nil {
+			if modelHasComputedAggregates(model) && explicitAggregates(value, model) {
+				return append(paths, strings.TrimSuffix(path, "."))
+			}
+			return paths
+		}
+		for _, arg := range value.Fields {
+			paths = collectAggregateSnapshots(arg.Value, path+arg.Name+".", models, paths)
+		}
+	}
+	return paths
+}
+
+func hasAggregateSnapshotAt(value ast.Expr, path string, models map[string]*ast.ModelDecl) bool {
+	switch value := value.(type) {
+	case *ast.Literal:
+		return value.Kind == token.Null
+	case *ast.ListExpr:
+		return !slices.ContainsFunc(value.Items, func(item ast.Expr) bool {
+			return !hasAggregateSnapshotAt(item, path, models)
+		})
+	case *ast.ObjectExpr:
+		if path == "" {
+			model := models[value.TypeName]
+			return modelHasComputedAggregates(model) && explicitAggregates(value, model)
+		}
+		if models[value.TypeName] != nil {
+			return false
+		}
+		field, child, _ := strings.Cut(path, ".")
+		for _, arg := range value.Fields {
+			if arg.Name == field {
+				return hasAggregateSnapshotAt(arg.Value, child, models)
+			}
+		}
+	}
+	return false
 }
 
 // A literal with an explicit value for every aggregate is already a snapshot.

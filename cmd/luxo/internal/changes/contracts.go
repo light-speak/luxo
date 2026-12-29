@@ -33,26 +33,40 @@ var schemaMemberTypes = json.WithUnmarshalers(json.JoinUnmarshalers(
 ))
 
 func readContracts(artifacts map[string][]byte) (*lockfile.LockFile, *schema.Schema, error) {
+	return readContractsReusing(artifacts, nil, nil)
+}
+
+// A decoded artifact from the baseline can be reused only after the target
+// supplies matching bytes. Revalidate the pair if either artifact changed.
+func readContractsReusing(artifacts map[string][]byte, lf *lockfile.LockFile, doc *schema.Schema) (*lockfile.LockFile, *schema.Schema, error) {
 	for _, path := range []string{lockPath, schemaPath} {
 		if _, exists := artifacts[path]; !exists {
 			return nil, nil, fmt.Errorf("missing %s / 缺少同版生成的 %s", path, path)
 		}
 	}
-	lf, err := readV3Lock(artifacts[lockPath])
-	if err != nil {
-		return nil, nil, err
+	if lf == nil {
+		var err error
+		lf, err = readV3Lock(artifacts[lockPath])
+		if err != nil {
+			return nil, nil, err
+		}
 	}
-	doc := new(schema.Schema)
-	if err := json.Unmarshal(artifacts[schemaPath], doc, json.RejectUnknownMembers(true), schemaMemberTypes); err != nil {
-		return nil, nil, fmt.Errorf("cannot read %s / Schema 无法读取", schemaPath)
+	newSchema := doc == nil
+	if newSchema {
+		doc = new(schema.Schema)
+		if err := json.Unmarshal(artifacts[schemaPath], doc, json.RejectUnknownMembers(true), schemaMemberTypes); err != nil {
+			return nil, nil, fmt.Errorf("cannot read %s / Schema 无法读取", schemaPath)
+		}
 	}
 	if !matchesSchema(lf, doc) {
 		return nil, nil, fmt.Errorf("public API schema does not match the lock / 公开 API Schema 与锁不一致")
 	}
 	// API identities and parameter IDs are checked against the validated lock.
 	// Offline comparison needs declaration checks, not serving indexes.
-	if err := doc.ValidateDeclarations(); err != nil {
-		return nil, nil, fmt.Errorf("invalid %s / Schema 校验失败", schemaPath)
+	if newSchema {
+		if err := doc.ValidateDeclarations(); err != nil {
+			return nil, nil, fmt.Errorf("invalid %s / Schema 校验失败", schemaPath)
+		}
 	}
 	if err := validatePublicModels(lf, doc); err != nil {
 		return nil, nil, err

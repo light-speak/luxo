@@ -19,18 +19,24 @@ func newContextCommand() *cobra.Command {
 		Long: `Run at the project root. List modules, inspect a declaration or trace a field.
 Source sites may be conditional. Wire exposure does not imply a runtime read.
 A field lookup compares the current source to the local v3 lock when available.
-在项目根目录查询模块、声明、模型字段或 API 参数。仅分析当前源码。
+Use --behavior to trace static behavior in the worktree or a selected local snapshot.
+在项目根目录查询模块、声明、模型字段或 API 参数。
 直接引用可能受条件限制，协议中可达的字段也可能未被实际读取。
-字段查询默认对照现有 v3 锁，可指定另一份基线。`,
+字段查询默认对照现有 v3 锁，可指定另一份基线。使用 --behavior 查询当前目录或指定快照的行为链路。`,
 		Example: `  luxo context
   luxo context shop
   luxo context listOrders
   luxo context shop/Order.status
-  luxo context listOrders.limit --base-lock release.lock`,
+  luxo context listOrders.limit --base-lock release.lock
+  luxo context shop/Order.status --behavior
+  luxo context shop/listOrders --behavior --from release-tag`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: runContext,
 	}
 	cmd.Flags().String("base-lock", "", "Use a specific v3 lock for field history / 选择字段对照的 v3 基线")
+	cmd.Flags().Bool("behavior", false, "Trace source behavior and storage / 查询行为链路和字段存储")
+	cmd.Flags().String("from", "", "Read behavior from a local Git revision / 查询指定本地 Git 修订")
+	cmd.Flags().String("base-dir", "", "Read behavior from a saved project directory / 查询已保存的项目目录")
 	return cmd
 }
 
@@ -65,12 +71,18 @@ type sourceDeclaration struct {
 }
 
 func runContext(cmd *cobra.Command, args []string) error {
+	input, enabled, err := contextBehaviorInput(cmd)
+	if err != nil {
+		return err
+	}
+	if enabled {
+		return runContextBehavior(cmd, input, args)
+	}
 	project, issues := readSourceProject()
 	if project == nil {
 		return fmt.Errorf("source analysis failed, run luxo check --json / 源码分析失败，请运行 luxo check --json: %s", issues[0].Message)
 	}
 	var report *sourceReport
-	var err error
 	explicit := cmd.Flags().Changed("base-lock")
 	if len(args) > 0 && strings.Contains(args[0], ".") {
 		var path string

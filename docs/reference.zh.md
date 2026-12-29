@@ -692,6 +692,47 @@ LUXO_RATE_LIMIT_NAMESPACE=shop:production
 
 SDK 部分列出模型公开主键、生成的查询构建器和各类型输入输出用途的变化。主键或查询构建器变化时，锁文件可能保持不变。Schema 文件内容不同时，报告保留两侧文件证据。仅改变排版或字段顺序不计为契约变更。将 JSON 导入 Studio 查看契约差异。数据库迁移、实际部署和业务结果需单独验证。
 
+### 从业务入口查到字段
+
+从仓库根目录进入 Go 消费端示例。下面两个 API 来自示例的 [`User @crud` 声明](../tests/go-consumer/origin/user.luxo)。
+
+```sh
+cd tests/go-consumer
+luxo context --behavior api:user/getUser
+luxo context --behavior api:user/updateUser
+luxo context --behavior field:user/User.name
+```
+
+按 API 查询时，沿 `behavior.nodes[].steps` 查看查询操作、涉及字段和可能的写入。示例中的 `getUser` 按主键筛选，响应可以包含 `name`。`updateUser` 还可以写入 `name`。按字段反查时，查看 `behavior.entries[].id` 和 `uses`，找到可能用到字段的入口及用途，例如响应投影 `projection` 或写入 `write`。运行 `luxo context --behavior` 可查询全图。短名称有歧义时，使用 `api:user/getUser` 这样的完整标识。
+
+`@visible(false)` 隐藏的字段仍可能参与查询。沿 `encoding` 步骤可以查到负责响应可见性判断、转换或脱敏的服务，包括嵌套结果。按 `rank` 排序可能改变前十条的合计，行数保持不变。
+
+命令输出 JSON，`format` 为 `1`，`scope` 为 `"static-source"`。每个步骤的 `kind` 表示操作类型，`at` 记录源码位置。行、列从 1 开始。`within` 为正数时，指向同一节点内从 1 开始编号的外层步骤。`0` 表示没有外层步骤。
+
+每次查询读取一份快照。需要与工作目录对照，或工作目录中的源码分析失败时，用 `--from` 查询已知可用的本地修订。若保留了项目副本，用 `--base-dir` 指向它的根目录。以下命令在仓库根目录执行，查询成员关系示例。
+
+```sh
+(cd editors/vscode/examples/membership && luxo context --behavior field:main/Account.teams --from HEAD)
+luxo context --behavior field:main/Account.teams --base-dir editors/vscode/examples/membership
+```
+
+当前编译器会重新分析所选快照，旧语法可能无法通过分析。请在该快照的项目目录运行 `luxo check --json` 查看诊断。用了 `--from` 时，将报错中的提交单独检出后再检查。用了 `--base-dir` 时，进入指定的目录检查。
+
+查看 `source.ref` 和 `source.digest` 确认快照。没有锁文件或生成的 Schema 也能查询。这两份文件存在时会计入摘要。锁文件存在时，输出中的 `lockPresent` 为 `true`。用 `luxo gen --check` 核对生成文件与源码是否一致。
+
+`behavior.incomplete` 标记返回路径上的缺口。另看 `behavior.unresolvedEntries`，其中也会列出本次查询之外能走到 `unknown` 步骤的入口。若该步骤的 `value` 为 `"native"`，查看对应 `@native` 声明的 Go 处理函数。`behavior.testsRun` 始终为 `false`。实际执行路径、权限、SQL 和提交结果需运行验证。查看 `storage[].unknown` 了解迁移证据的缺口，用 `luxo migrate verify` 核对实际库结构。
+
+项目根目录可选的 `luxo.contracts.json` 用于关联业务约定。文件包含值为 `1` 的 `version` 和 `contracts` 数组。每项包含 `id`、可带 `#anchor` 的相对路径 `source`、由完整行为标识组成的 `subjects` 数组，以及可选的 `tests` 用例名数组。用 `luxo context --behavior contract:<id>` 查询绑定。CLI 校验文件结构和对象标识，约定原文和用例执行需单独核对。
+
+`luxo changes` 的 `behavior` 条目列出从已核实的 Luxo 源码查到的变化，明细的 `affected` 汇总两版涉及的已知入口和关联的 `contract:<id>`。若只改了 `service/` 下的手写服务实现，变更列在 `implementation` 中。即使没有 `behavior` 条目，也要检查该部分及相关处理函数。根据 `affected` 决定验证范围前，先查看 `unknowns`。
+
+- `behavior-unverified` 表示源码分析失败，或无法确认源码与锁一致。
+- `behavior-references` 标记无效的约定绑定。这也会中断 `context --behavior`。分别查询两份快照，按对应版本的声明核对报错快照的 `luxo.contracts.json`。
+- `behavior-permission-unverified` 标记无法确认的权限条件或令牌字段。
+- `behavior-unresolved-entries` 在报告行为变更时列出包含未知路径的入口。
+
+`storage[].migrations` 按默认执行器的数字顺序追踪 `migrations/*.sql`。文件中第一个 `UP` 段参与推导列的变更历史，回退位置标记为 `down`。如果只能找到回滚语句，报告保留其位置，并标明正向迁移来源未知。模块子目录中的 SQL 单列在 `moduleReferences`。两处都包含文件名以点开头的 SQL，默认执行器只执行顶层文件。
+
 ### 字段加密
 
 **Beta.2 等使用旧生成器的项目即使声明了 `@encrypt`，自动 CRUD 也可能把明文写入数据库。** 请使用修复后的编译器和同版核心、PostgreSQL 模块重新生成服务。切换前先核对存量数据。

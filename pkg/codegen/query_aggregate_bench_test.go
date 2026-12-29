@@ -1,6 +1,7 @@
 package codegen
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -78,6 +79,124 @@ api afterHelper(id: Int): Statement {
 	for _, api := range input.Files[0].APIs {
 		switch api.Name {
 		case "readOnly", "afterWrite", "afterHelper", "readArgument", "afterArgument", "afterKeyChange":
+			b.Run(api.Name, func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					var out strings.Builder
+					g.compileAPIBody(&out, api, models, nil, nil, functions, selected)
+				}
+			})
+		}
+	}
+}
+
+const behaviorAggregateSnapshotSource = businessAggregateSource + `
+type SnapshotBox { left: Ledger? right: Ledger? note: String? }
+type SnapshotList { items: [SnapshotBox] }
+
+api literalSnapshot(): Ledger {
+  return Ledger { id: 99, ref: "manual", balance: 42, quantity: 1 }
+}
+api implicitSnapshot(): Ledger {
+  val row = Ledger { id: 99, ref: "manual", balance: 42, quantity: 1 }
+  row
+}
+api incompleteLiteral(): Ledger {
+  return Ledger { id: 99, ref: "manual", balance: 42 }
+}
+api incompleteBranch(incomplete: Boolean): Ledger {
+  if incomplete { return Ledger { id: 99, ref: "manual", balance: 42 } }
+  return Ledger { id: 99, ref: "manual", balance: 42, quantity: 1 }
+}
+api nonaggregateSnapshot(): Entry {
+  return Entry { id: 12, ledgerRef: "manual", amount: 7 }
+}
+api snapshotAliasAfterGuard(stop: Boolean): Ledger {
+  val row = Ledger { id: 99, ref: "manual", balance: 42, quantity: 1 }
+  if stop { throw error.NotFound }
+  return row
+}
+api snapshotAliasAfterWrite(): Ledger {
+  val row = Ledger { id: 99, ref: "manual", balance: 42, quantity: 1 }
+  val _ = Entry.deleteMany(where: it.id == 1)
+  return row
+}
+api orderedSnapshots(): SnapshotBox {
+  return SnapshotBox {
+    right: Ledger { id: 99, ref: "manual", balance: 42, quantity: 1 },
+    left: Ledger { id: 17, ref: "other", balance: 5, quantity: 2 },
+    note: null
+  }
+}
+api nestedSnapshots(): SnapshotList {
+  return SnapshotList { items: [
+    SnapshotBox { left: Ledger { id: 99, ref: "manual", balance: 42, quantity: 1 }, note: "first" },
+    SnapshotBox { left: Ledger { id: 17, ref: "other", balance: 5, quantity: 2 }, right: null, note: null }
+  ] }
+}
+api mixedSnapshots(): [SnapshotBox] {
+  return [
+    SnapshotBox { left: Ledger.find(1), right: null, note: "first" },
+    SnapshotBox { left: Ledger { id: 99, ref: "manual", balance: 42, quantity: 1 }, right: null, note: null }
+  ]
+}
+api snapshotOrEmpty(empty: Boolean): [Ledger] {
+  if empty { return [] }
+  return [Ledger { id: 99, ref: "manual", balance: 42, quantity: 1 }]
+}
+api snapshotOrCall(useStored: Boolean): Ledger {
+  if useStored { return lookup(1) }
+  return Ledger { id: 99, ref: "manual", balance: 42, quantity: 1 }
+}
+api nullSnapshot(): Ledger? { return null }
+api emptySnapshots(): SnapshotList { return SnapshotList { items: [] } }
+api opaqueSnapshot(): Ledger @native
+api thrownSnapshot(): Ledger { throw error.NotFound }
+`
+
+// Measure the analysis used by behavior inspection without timing code generation.
+func BenchmarkBehaviorAggregateSnapshotPaths(b *testing.B) {
+	input := analyzePermissionFixture(b, behaviorAggregateSnapshotSource)
+	if len(input.Errors) != 0 {
+		b.Fatal(input.Errors)
+	}
+	models := inferred.Models(input.Files)
+	cases := map[string][]string{
+		"literalSnapshot": {""},
+		"nestedSnapshots": {"items.left"},
+		"mixedSnapshots":  {"right.*"},
+		"snapshotOrCall":  nil,
+	}
+	for _, api := range input.Files[0].APIs {
+		want, ok := cases[api.Name]
+		if !ok {
+			continue
+		}
+		b.Run(api.Name, func(b *testing.B) {
+			if got := AggregateSnapshotPaths(api.Body, models); !slices.Equal(got, want) {
+				b.Fatalf("snapshot paths = %q, want %q", got, want)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				AggregateSnapshotPaths(api.Body, models)
+			}
+		})
+	}
+}
+
+// The same inputs exercise ordinary generation with explicit and queried aggregates.
+func BenchmarkAggregateSnapshotResponseGeneration(b *testing.B) {
+	input := analyzePermissionFixture(b, behaviorAggregateSnapshotSource)
+	if len(input.Errors) != 0 {
+		b.Fatal(input.Errors)
+	}
+	models := inferred.Models(input.Files)
+	functions := collectFunctionDeclarations(input)
+	selected := collectSelectionAwareFunctions(functions, models)
+	g := defaultGenerator().withModelReferences(input)
+	for _, api := range input.Files[0].APIs {
+		switch api.Name {
+		case "literalSnapshot", "nestedSnapshots", "mixedSnapshots":
 			b.Run(api.Name, func(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {

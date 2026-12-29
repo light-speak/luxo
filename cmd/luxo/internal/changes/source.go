@@ -1,6 +1,8 @@
 package changes
 
 import (
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
 
@@ -61,43 +63,50 @@ func (r *Report) attachLocation(change *Change, entry *Detail, issue compilerdia
 
 type snapshotSource struct {
 	checked  bool
+	result   *semantic.Result
 	compiled *compilerdiag.CompiledSnapshot
+	issue    error
 }
 
 func (s *snapshotSource) verify(current snapshot) *compilerdiag.CompiledSnapshot {
 	if !s.checked {
-		s.compiled = compileSource(current)
+		s.result, s.issue = analyzeSource(current)
+		if s.issue == nil {
+			s.compiled, s.issue = compilerdiag.CompileSnapshot(s.result, current.lock)
+		}
 		s.checked = true
 	}
 	return s.compiled
 }
 
-func compileSource(target snapshot) *compilerdiag.CompiledSnapshot {
+// Report the stage and source location without copying private code or
+// configuration values into a shareable change report.
+func analyzeSource(target snapshot) (*semantic.Result, error) {
 	if len(target.sources) == 0 {
-		return nil
+		return nil, errors.New("missing origin/*.luxo / 未找到 Luxo 源码")
 	}
 	policies, valid := sourceCachePolicy(target.cache)
 	if !valid {
-		return nil
+		return nil, errors.New("invalid " + cachepolicy.Filename + " / 缓存策略无效")
 	}
 	files := make([]*ast.File, 0, len(target.sources))
 	for _, path := range slices.Sorted(maps.Keys(target.sources)) {
 		tokens, lexErrors := lexer.New(target.sources[path], path).Tokenize()
 		if len(lexErrors) != 0 {
-			return nil
+			return nil, fmt.Errorf("lexer / 词法分析 %q", lexErrors[0].Pos.String())
 		}
 		file, parseErrors := parser.New(tokens).Parse(path)
 		if len(parseErrors) != 0 {
-			return nil
+			return nil, fmt.Errorf("parser / 语法分析 %q", parseErrors[0].Pos.String())
 		}
 		files = append(files, file)
 	}
 	analyzed := semantic.AnalyzeWithOptions(files, semantic.Options{ModuleIsolation: true, CachePolicies: policies})
 	if len(analyzed.Errors) != 0 {
-		return nil
+		issue := analyzed.Errors[0]
+		return nil, fmt.Errorf("semantic / 语义分析 %q %s", issue.Pos.String(), issue.Code())
 	}
-	compiled, _ := compilerdiag.CompileSnapshot(analyzed, target.lock)
-	return compiled
+	return analyzed, nil
 }
 
 func sourceCachePolicy(raw []byte) (*cachepolicy.Catalog, bool) {

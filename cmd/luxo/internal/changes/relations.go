@@ -104,15 +104,20 @@ func (m relationMapping) display(name relationName, moved bool) string {
 }
 
 func (r *Report) compareRelations(before, after snapshot, refs []string, baseSource, targetSource *snapshotSource) {
-	if before.schema == after.schema && !snapshotSourcesChanged(before, after) {
+	sameSchema := before.schema == after.schema
+	if sameSchema && !snapshotSourcesChanged(before, after) {
 		return
 	}
-	old, next := schemaRelations(before.schema), schemaRelations(after.schema)
+	old := schemaRelations(before.schema)
+	next, changed := old, false
+	if !sameSchema {
+		next = schemaRelations(after.schema)
+		changed = !old.equal(next)
+	}
 	if len(old.mappings) == 0 && len(next.mappings) == 0 {
 		return
 	}
-	changed := !old.equal(next)
-	if !changed && !snapshotSourcesChanged(before, after) {
+	if !sameSchema && !changed && !snapshotSourcesChanged(before, after) {
 		return
 	}
 	var unverified []string
