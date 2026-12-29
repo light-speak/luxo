@@ -11,6 +11,7 @@ import (
 type loadWritebacks struct {
 	effects map[string]bool
 	bodies  map[*ast.Block]queryDemands
+	scopes  map[ast.Expr]queryDemands
 	loops   []loadWritebackLoop
 	calls   *writebackCalls
 	sites   []writebackSite
@@ -32,9 +33,18 @@ func analyzeQueryWritebacks(result *semantic.Result, models map[string]*ast.Mode
 		return nil
 	}
 	writebacks := &loadWritebacks{effects: effects, bodies: make(map[*ast.Block]queryDemands)}
+	scopes := make(map[*ast.ScopeDecl]bool)
 	for _, file := range result.Files {
 		for _, api := range file.APIs {
 			writebacks.analyze(api.Body, api.ReturnType, models, functions)
+			visitQueryScopes(api, models, "", func(scope *ast.ScopeDecl) bool {
+				bound := result.ScopeForAPI(scope, api)
+				if !scopes[bound] {
+					scopes[bound] = true
+					writebacks.analyzeScope(bound, models, functions)
+				}
+				return false
+			})
 		}
 		for _, fn := range file.Functions {
 			if hasDirective(fn.Directives, "service") {
@@ -51,6 +61,28 @@ func analyzeQueryWritebacks(result *semantic.Result, models map[string]*ast.Mode
 		writebacks.calls = nil
 	}
 	return writebacks
+}
+
+// Scope values run outside the handler body. Analyze each bound declaration
+// once, as a separate root, so its calls pass their own field selections.
+func (w *loadWritebacks) analyzeScope(scope *ast.ScopeDecl, models map[string]*ast.ModelDecl, functions map[string]*ast.FnDecl) {
+	visitScopeValues(scope, func(value ast.Expr) bool {
+		found := false
+		ast.WalkExpr(value, func(expr ast.Expr) { found = found || w.callsWriter(expr) })
+		if found {
+			body := &ast.Block{Stmts: []ast.Stmt{&ast.ExprStmt{Expr: value}}}
+			analysis := w.rootAnalysis(nil, models, functions)
+			analysis.consume(analysis.block(body, nil, true, false))
+			w.finishClients(nil, models)
+			if len(analysis.queries) != 0 {
+				if w.scopes == nil {
+					w.scopes = make(map[ast.Expr]queryDemands)
+				}
+				w.scopes[value] = analysis.queries
+			}
+		}
+		return false
+	})
 }
 
 func hasWritebackRelations(models map[string]*ast.ModelDecl) bool {
@@ -137,25 +169,31 @@ func hasStructuredMemberWrite(body *ast.Block) bool {
 	return found
 }
 
+func (w *loadWritebacks) callsWriter(expr ast.Expr) bool {
+	call, ok := expr.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	ident, ok := call.Func.(*ast.Ident)
+	return ok && w.effects[ident.Name]
+}
+
 func (writebacks *loadWritebacks) analyze(body *ast.Block, result *ast.TypeRef, models map[string]*ast.ModelDecl, functions map[string]*ast.FnDecl) {
 	found := false
-	ast.WalkExprs(body, func(expr ast.Expr) {
-		if call, ok := expr.(*ast.CallExpr); ok && !found {
-			if ident, ok := call.Func.(*ast.Ident); ok && writebacks.effects[ident.Name] {
-				found = true
-			}
-		}
-	})
-	if !found {
-		return
+	ast.WalkExprs(body, func(expr ast.Expr) { found = found || writebacks.callsWriter(expr) })
+	if found {
+		analysis := writebacks.rootAnalysis(result, models, functions)
+		analysis.block(body, nil, true, result != nil && inferred.StructuredType(result.Name))
+		writebacks.finishClients(body, models)
 	}
+}
+
+func (writebacks *loadWritebacks) rootAnalysis(result *ast.TypeRef, models map[string]*ast.ModelDecl, functions map[string]*ast.FnDecl) loadDemandAnalysis {
 	if writebacks.calls == nil {
 		writebacks.calls = &writebackCalls{}
 	}
-	analysis := loadDemandAnalysis{models: models, functions: functions, writebacks: writebacks,
+	return loadDemandAnalysis{models: models, functions: functions, writebacks: writebacks,
 		queries: writebacks.calls.enter(nil, nil, false), objectStorage: true, storageWrites: true, resultType: result}
-	analysis.block(body, nil, true, result != nil && inferred.StructuredType(result.Name))
-	writebacks.finishClients(body, models)
 }
 
 func (writebacks *loadWritebacks) queries(body *ast.Block) queryDemands {
@@ -248,9 +286,7 @@ func (a *loadDemandAnalysis) newWritebackTargets(fn *ast.FnDecl, seen, next map[
 	for _, param := range fn.Params {
 		name := param.Name
 		for _, origin := range next[name] {
-			if slices.ContainsFunc(seen[name], func(current loadOrigin) bool {
-				return current.demand == origin.demand && slices.Equal(current.path, origin.path)
-			}) {
+			if hasLoadOrigin(seen[name], origin) {
 				continue
 			}
 			if reachable != nil && !slices.Contains(reachable, origin.demand.object) {
@@ -284,7 +320,7 @@ func newForwardedInput(seen []loadOrigin, next loadOrigin, reachable []*loadObje
 
 func (writebacks *loadWritebacks) recordRepeatedWrites(object *loadObject, statement *ast.AssignStmt, value []loadOrigin) {
 	for _, loop := range writebacks.loops {
-		loop.repeated.recordWrite(loop.scopes, object, statement, -1, value)
+		loop.repeated.recordWrite(loop.scopes, object, loadWriteSite{statement, writebacks.calls.current}, -1, value)
 	}
 }
 

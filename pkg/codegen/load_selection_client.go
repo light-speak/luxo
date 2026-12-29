@@ -125,6 +125,11 @@ func (w *loadWritebacks) finishClients(body *ast.Block, models map[string]*ast.M
 		if frame.fn != nil {
 			block = frame.fn.Body
 		}
+		if block == nil {
+			// The scope compiler takes its fixed projections from the root queries.
+			frame.queries = nil
+			continue
+		}
 		// Parameter order follows source order, never map iteration order.
 		ast.WalkExprs(block, func(expr ast.Expr) {
 			demand := frame.queries[expr]
