@@ -100,6 +100,28 @@ func (s *Scope) Lookup(name string) *Symbol {
 	return sym
 }
 
+// Resolve a value binding and its narrowing in the same scope walk.
+func (s *Scope) lookupBinding(name string) (*Symbol, *ResolvedType) {
+	for current := s; current != nil; current = current.parent {
+		if current.narrowed != nil {
+			if narrowed, exists := current.narrowed[name]; exists {
+				// The proof, including a nil invalidation, can belong to a
+				// different scope from the symbol it describes.
+				return current.Lookup(name), narrowed
+			}
+		}
+		if symbol, exists := current.symbols[name]; exists {
+			if symbol == nil {
+				// An incomplete binding blocks the outer narrowing only.
+				return current.Lookup(name), nil
+			}
+			symbol.Used = true
+			return symbol, nil
+		}
+	}
+	return nil, nil
+}
+
 // LookupReadOnly resolves a name through its scope chain without marking usage.
 func (s *Scope) LookupReadOnly(name string) *Symbol {
 	for {
@@ -192,4 +214,25 @@ func (s *Scope) LookupPrefix(prefix string) []*Symbol {
 type Reference struct {
 	Pos  token.Position
 	Kind string // "definition", "read", "write"
+}
+
+// Reuse only finished query boundaries. A nested block never sees an active scope.
+func (a *Analyzer) takeQueryScope(parent *Scope) *Scope {
+	child := a.spareQueryScope
+	if child == nil {
+		return parent.Child()
+	}
+	a.spareQueryScope = nil
+	child.parent = parent
+	return child
+}
+
+func (a *Analyzer) releaseQueryScope(child *Scope) {
+	// Do not retain large tables for the rest of a compilation.
+	if len(child.symbols) > 8 {
+		return
+	}
+	clear(child.symbols)
+	*child = Scope{symbols: child.symbols}
+	a.spareQueryScope = child
 }

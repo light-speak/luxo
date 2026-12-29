@@ -69,6 +69,14 @@ type GeneratorConfig struct {
 	Events *EventContext
 }
 
+// Targets are immutable and shared by all module and binding contexts.
+type generatorTarget struct {
+	sqlDialect lux.Dialect
+	layout     *ServiceLayout
+}
+
+var postgresTarget = generatorTarget{sqlDialect: pgdialect.Dialect{}}
+
 // GeneratorContext owns every piece of state used by one compilation.
 // Separate generators can safely run concurrently without locks.
 type GeneratorContext struct {
@@ -76,10 +84,9 @@ type GeneratorContext struct {
 	registrations      map[string]compiledRPCMethod
 	codecDepthNames    map[string]bool
 	singleObjectDepth  bool
-	sqlDialect         lux.Dialect
+	target             *generatorTarget
 	ids                StableIDs
 	events             *EventContext
-	serviceLayout      *ServiceLayout
 	requestParams      map[string][]*ast.ParamDecl
 	modelDeclarations  map[string]*ast.ModelDecl
 	typeDeclarations   map[string]*ast.TypeDecl
@@ -120,7 +127,7 @@ func (g *GeneratorContext) emissionSource() *semantic.Result {
 type Generator = GeneratorContext
 
 func defaultGenerator() *GeneratorContext {
-	return &GeneratorContext{sqlDialect: pgdialect.Dialect{}}
+	return &GeneratorContext{target: &postgresTarget}
 }
 
 // NewGenerator creates an isolated generator for one compilation.
@@ -136,28 +143,38 @@ func NewGenerator(config GeneratorConfig) (*GeneratorContext, error) {
 		return nil, err
 	}
 	return &GeneratorContext{
-		sqlDialect: pgdialect.Dialect{},
-		ids:        cloneStableIDs(config.IDs),
-		events:     cloneEventContext(config.Events),
+		target: &postgresTarget,
+		ids:    cloneStableIDs(config.IDs),
+		events: cloneEventContext(config.Events),
 	}, nil
+}
+
+func (g *GeneratorContext) outputTarget() *generatorTarget {
+	if g == nil || g.target == nil {
+		return &postgresTarget
+	}
+	return g.target
+}
+
+// ServiceDirectory returns the package directory used for the module's generated Go imports.
+func (g *GeneratorContext) ServiceDirectory(module string) string {
+	return g.outputTarget().layout.Directory(module)
 }
 
 // WithServiceLayout returns a generator using the supplied Go package layout.
 func (g *GeneratorContext) WithServiceLayout(layout *ServiceLayout) *GeneratorContext {
-	if g.serviceLayout == layout {
+	target := g.outputTarget()
+	if target.layout == layout {
 		return g
 	}
 	configured := *g
-	configured.serviceLayout = layout
+	configured.target = &generatorTarget{sqlDialect: target.sqlDialect, layout: layout}
 	return &configured
 }
 
 // Keep generated imports and call sites bound to the same SQL dialect.
 func (g *GeneratorContext) databaseDriver() DBDriver {
-	if g == nil || g.sqlDialect == nil {
-		return DriverPG
-	}
-	return DBDriver(g.sqlDialect.Name())
+	return DBDriver(g.outputTarget().sqlDialect.Name())
 }
 
 func validateDriver(driver DBDriver) error {

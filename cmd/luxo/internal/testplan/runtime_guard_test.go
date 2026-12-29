@@ -100,6 +100,84 @@ api countParcels(): Int { return Parcel.count() }
 	}
 }
 
+func TestEventPublishersRunWithUnchangedInputs(t *testing.T) {
+	const source = sampleSource + `
+event Notice(value: Int)
+event ExternalNotice(value: Int)
+on Notice { val _ = it.value }
+api publish(): Int {
+ emit Notice(value: 1)
+ emit Notice(value: 2)
+ return 42
+}
+fn send() { emit ExternalNotice(value: 3) }
+api indirectPublish(): Int { send() return 42 }
+`
+	snapshot := sample(t, "same-revision", source)
+	snapshot.Cases["publish"] = Case{Entries: []string{"api:stock/publish"}, Inputs: evidenceInputs()}
+	snapshot.Cases["indirect"] = Case{Entries: []string{"api:stock/indirectPublish"}, Inputs: evidenceInputs()}
+
+	plan := Build(snapshot, snapshot, passes(t, snapshot))
+	decision(t, plan, "publish", "run", "async-entry")
+	decision(t, plan, "indirect", "run", "async-entry")
+	decision(t, plan, "public", "reuse-candidate", "inputs-match")
+	if len(plan.FullReasons)+len(plan.Uncovered) != 0 {
+		t.Fatalf("publishing affected unrelated cases: %+v", plan)
+	}
+
+	full := passes(t, snapshot)
+	for id, receipt := range full {
+		receipt.RunID = "control"
+		receipt.Passed = id != "publish"
+		full[id] = receipt
+	}
+	audit := CompareFull(plan, snapshot, full, &Suite{RunID: "control", Status: "failed"})
+	if !audit.Complete || audit.Passed || !slices.Equal(audit.Failed, []string{"publish"}) || len(audit.Missed) != 0 {
+		t.Fatalf("full run did not report the publishing failure as selected: %+v", audit)
+	}
+}
+
+func TestEventSubscribersRunWithUnchangedInputs(t *testing.T) {
+	const source = sampleSource + `
+event Notice(value: Int)
+on Notice @native
+api watch: Int @stream(Notice)
+api nativeMatcher: Int @stream(Notice) @native
+api nativeSource(): Int @stream @native
+`
+	snapshot := sample(t, "same-revision", source)
+	for id, entry := range map[string]string{
+		"watch":         "api:stock/watch",
+		"nativeMatcher": "api:stock/nativeMatcher",
+		"nativeSource":  "api:stock/nativeSource",
+	} {
+		snapshot.Cases[id] = Case{Entries: []string{entry}, Inputs: evidenceInputs()}
+	}
+
+	plan := Build(snapshot, snapshot, passes(t, snapshot))
+	watch := decision(t, plan, "watch", "run", "async-entry")
+	if slices.ContainsFunc(watch.Reasons, func(r Reason) bool { return r.Code == "opaque-entry" }) {
+		t.Fatalf("subscription inherited the native listener: %+v", watch)
+	}
+	decision(t, plan, "nativeMatcher", "run", "opaque-entry")
+	decision(t, plan, "nativeSource", "run", "opaque-entry")
+	decision(t, plan, "public", "reuse-candidate", "inputs-match")
+	if len(plan.FullReasons)+len(plan.Uncovered) != 0 {
+		t.Fatalf("subscriptions affected unrelated cases: %+v", plan)
+	}
+
+	full := passes(t, snapshot)
+	for id, receipt := range full {
+		receipt.RunID = "control"
+		receipt.Passed = id != "watch"
+		full[id] = receipt
+	}
+	audit := CompareFull(plan, snapshot, full, &Suite{RunID: "control", Status: "failed"})
+	if !audit.Complete || audit.Passed || !slices.Equal(audit.Failed, []string{"watch"}) || len(audit.Missed) != 0 {
+		t.Fatalf("full run did not report the subscription failure as selected: %+v", audit)
+	}
+}
+
 func TestDetachedAsyncEntriesRunWithUnchangedInputs(t *testing.T) {
 	const source = sampleSource + `
 fn race(): Int {
@@ -267,5 +345,38 @@ api singleTask(): Int {
 	if !comparison.Complete || comparison.Passed || comparison.BlockReuse ||
 		!slices.Equal(comparison.Failed, []string{"winner"}) || len(comparison.Missed) != 0 {
 		t.Fatalf("full comparison did not report the failure as selected: %+v", comparison)
+	}
+}
+
+func TestReadyChannelChoicesRunWithUnchangedInputs(t *testing.T) {
+	const source = sampleSource + `
+fn pick(): Int {
+ val left: Channel<Int> = Channel(1)
+ val right: Channel<Int> = Channel(1)
+ left <- 1
+ right <- 2
+ return when {
+  <-left -> { 1 }
+  <-right -> { 2 }
+ }
+}
+api winner(): Int { return pick() }
+api single(): Int {
+ val ch: Channel<Int> = Channel(1)
+ ch <- 3
+ return when { <-ch -> 3 else -> 0 }
+}
+api ordinary(n: Int): Int {
+ return when { n > 0 -> 1 n < 0 -> 2 else -> 0 }
+}
+`
+	base := sample(t, "same-revision", source)
+	for _, name := range []string{"winner", "single", "ordinary"} {
+		base.Cases[name] = Case{Entries: []string{"api:stock/" + name}, Inputs: evidenceInputs()}
+	}
+	plan := Build(base, base, passes(t, base))
+	decision(t, plan, "winner", "run", "async-entry")
+	for _, name := range []string{"single", "ordinary", "public"} {
+		decision(t, plan, name, "reuse-candidate", "inputs-match")
 	}
 }

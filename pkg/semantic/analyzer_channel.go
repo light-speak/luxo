@@ -102,7 +102,9 @@ func (a *Analyzer) checkChannelSend(channel, value *ResolvedType, pos token.Posi
 	return &ResolvedType{Kind: TypeVoid, Name: "Void"}
 }
 
-func isChannelSelect(expr *ast.WhenExpr) bool {
+// IsChannelSelect reports whether a when expression uses receive branches.
+// Semantic analysis checks that every branch then receives from a channel.
+func IsChannelSelect(expr *ast.WhenExpr) bool {
 	if expr.Subject != nil {
 		return false
 	}

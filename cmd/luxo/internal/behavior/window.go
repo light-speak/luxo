@@ -139,7 +139,7 @@ func (w *walker) planPagination(api *ast.ApiDecl) {
 		w.step("unknown", "", "database pagination", api.Pos)
 		return
 	}
-	w.pagedQueries = plan.Queries
+	w.pagination = plan
 }
 
 // Function tables belong to a single graph build. In particular they must

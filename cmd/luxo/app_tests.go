@@ -23,6 +23,7 @@ type appTestReport struct {
 	Format          int      `json:"format"`
 	Status          string   `json:"status"`
 	Test            string   `json:"test"`
+	Tests           []string `json:"tests,omitempty"`
 	Passed          []string `json:"passed"`
 	Failed          []string `json:"failed"`
 	Skipped         []string `json:"skipped"`
@@ -35,33 +36,27 @@ type appTestReport struct {
 func newAppTestCommand() *cobra.Command {
 	var generate, asJSON bool
 	cmd := &cobra.Command{
-		Use:   "test [TestName]",
+		Use:   "test [TestName...]",
 		Short: "Run the application's Go tests / 运行应用的 Go 测试",
 		Long: `Check that generated files match the source, then run the application's Go tests.
-Specify an exact top-level test name to focus the run.
+Specify exact top-level test names to focus the run.
 
-先核对生成产物与源码，再运行应用的 Go 测试。指定顶层测试名可精确运行该测试。`,
+先核对生成产物与源码，再运行应用的 Go 测试。可指定一个或多个精确的顶层测试名。`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
-		Args: func(cmd *cobra.Command, args []string) error {
-			err := checkAppTestName(cmd, args)
+		Args: func(cmd *cobra.Command, names []string) error {
+			err := checkAppTestNames(names)
 			if err == nil || !asJSON {
 				return err
 			}
-			report := appTestReport{Format: 1, Status: "incomplete", Error: err.Error()}
-			if len(args) == 1 {
-				report.Test = args[0]
-			}
+			report := newAppTestReport(names)
+			report.Error = err.Error()
 			return errors.Join(err, report.write(cmd.OutOrStdout(), true))
 		},
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, names []string) error {
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			var name string
-			if len(args) > 0 {
-				name = args[0]
-			}
-			report, err := runAppTests(ctx, name, generate, cmd.ErrOrStderr())
+			report, err := runAppTests(ctx, names, generate, cmd.ErrOrStderr())
 			return errors.Join(err, report.write(cmd.OutOrStdout(), asJSON))
 		},
 	}
@@ -70,19 +65,32 @@ Specify an exact top-level test name to focus the run.
 	return cmd
 }
 
-func checkAppTestName(cmd *cobra.Command, args []string) error {
-	if err := cobra.MaximumNArgs(1)(cmd, args); err != nil || len(args) == 0 {
-		return err
-	}
-	name := args[0]
-	if !testrun.IsTestName(name) {
-		return fmt.Errorf("%q is not a top-level Go test name / 请输入顶层 Go 测试名", name)
+func checkAppTestNames(names []string) error {
+	seen := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		if !testrun.IsTestName(name) {
+			return fmt.Errorf("%q is not a top-level Go test name / 请输入顶层 Go 测试名", name)
+		}
+		if _, duplicate := seen[name]; duplicate {
+			return fmt.Errorf("duplicate Go test name %q / Go 测试名重复", name)
+		}
+		seen[name] = struct{}{}
 	}
 	return nil
 }
 
-func runAppTests(ctx context.Context, name string, generate bool, log io.Writer) (report appTestReport, err error) {
-	report = appTestReport{Format: 1, Status: "incomplete", Test: name}
+func newAppTestReport(names []string) appTestReport {
+	report := appTestReport{Format: 1, Status: "incomplete"}
+	if len(names) == 1 {
+		report.Test = names[0]
+	} else if len(names) > 1 {
+		report.Tests = names
+	}
+	return report
+}
+
+func runAppTests(ctx context.Context, names []string, generate bool, log io.Writer) (report appTestReport, err error) {
+	report = newAppTestReport(names)
 	defer func() {
 		if err != nil {
 			report.Error = err.Error()
@@ -101,11 +109,10 @@ func runAppTests(ctx context.Context, name string, generate bool, log io.Writer)
 	} else if err := checkGeneratedFilesWithOptions(ctx, generationOptions{}); err != nil {
 		return report, fmt.Errorf("check generated application (use luxo test --gen to refresh): %w", err)
 	}
-	selection, err := appTestSelection(ctx, name, log)
+	selection, goTest, err := prepareAppTests(ctx, names, log)
 	if err != nil {
 		return report, err
 	}
-	goTest := appGoTestCommand(ctx, name, selection.Packages)
 	summary, readErr, waitErr := readAppGoTests(goTest, log)
 	readErr = errors.Join(readErr, selection.Verify(summary))
 	report.Passed, report.Failed, report.Skipped = summary.Passed, summary.Failed, summary.Skipped
@@ -115,10 +122,25 @@ func runAppTests(ctx context.Context, name string, generate bool, log io.Writer)
 	return report, err
 }
 
-func appTestSelection(ctx context.Context, name string, log io.Writer) (testrun.Selection, error) {
-	args := []string{"-json=Dir,ImportPath,TestGoFiles,XTestGoFiles,Error", "./..."}
-	if name != "" {
-		args = append([]string{"-e"}, args...)
+// Resolve the platform while go list discovers the active test packages.
+func prepareAppTests(ctx context.Context, names []string, log io.Writer) (testrun.Selection, *exec.Cmd, error) {
+	var cmd *exec.Cmd
+	var prepare sync.WaitGroup
+	prepare.Go(func() { cmd = appGoTestCommand(ctx, names) })
+	selection, err := appTestSelection(ctx, names, log)
+	prepare.Wait()
+	if err != nil {
+		return selection, nil, err
+	}
+	cmd.Args = append(cmd.Args, selection.Packages...)
+	return selection, cmd, nil
+}
+
+func appTestSelection(ctx context.Context, names []string, log io.Writer) (testrun.Selection, error) {
+	const fields = "-json=Dir,ImportPath,TestGoFiles,XTestGoFiles,IgnoredGoFiles,Error"
+	args := []string{fields, "./..."}
+	if len(names) > 0 {
+		args = []string{"-e", fields + ",Root", "./..."}
 	}
 	cmd := appGoCommand(ctx, "list", args...)
 	cmd.Stderr = log
@@ -126,29 +148,49 @@ func appTestSelection(ctx context.Context, name string, log io.Writer) (testrun.
 	if err != nil {
 		return testrun.Selection{}, fmt.Errorf("start go test discovery: %w", err)
 	}
-	selection, err := testrun.Select(listing, name)
+	selection, err := testrun.Select(listing, names)
 	if err != nil {
 		_, _ = fmt.Fprintln(log, err)
 	}
 	return selection, err
 }
 
-func appGoTestCommand(ctx context.Context, name string, packages []string) *exec.Cmd {
+func appGoTestCommand(ctx context.Context, names []string) *exec.Cmd {
 	pattern := "."
-	if name != "" {
-		pattern = "^" + regexp.QuoteMeta(name) + "$"
+	if len(names) == 1 {
+		pattern = "^" + regexp.QuoteMeta(names[0]) + "$"
+	} else if len(names) > 1 {
+		terms := make([]string, len(names))
+		for i, name := range names {
+			terms[i] = regexp.QuoteMeta(name)
+		}
+		pattern = "^(" + strings.Join(terms, "|") + ")$"
 	}
-	// Override inherited test selection, repetition, and execution flags while preserving
-	// Go build settings such as tags, the race detector, and build parallelism.
-	flags := []string{"-json", "-count=1",
-		"-run=" + pattern, "-skip=^$", "-short=false", "-failfast=false", "-list=", "-bench=", "-fuzz=", "-cpu=", "-c=false", "-o=", "-exec=",
-		"-trace=", "-cpuprofile=", "-memprofile=", "-blockprofile=", "-mutexprofile=", "-coverprofile=", "-cover=false",
-		"-artifacts=false", "-outputdir="}
-	return appGoCommand(ctx, "test", append(flags, packages...)...)
+	arg, err := appTestExecArg(os.Executable())
+	if err != nil {
+		return &exec.Cmd{Err: err}
+	}
+	platform, err := appGoCommand(ctx, "env", "GOOS", "GOARCH", "GOHOSTOS", "GOHOSTARCH").Output()
+	if err != nil {
+		return &exec.Cmd{Err: fmt.Errorf("find Go test platform: %w", err)}
+	}
+	runner, err := appTestCrossRunner(platform)
+	if err != nil {
+		return &exec.Cmd{Err: err}
+	}
+	if runner != "" {
+		arg += " " + runner
+	}
+	flags := []string{"-json", "-count=1", "-run=" + pattern, arg}
+	return appGoCommand(ctx, "test", flags...)
 }
 
 func appGoCommand(ctx context.Context, subcommand string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "go", append([]string{subcommand, "-overlay=", "-modfile="}, args...)...)
+	prefix := []string{subcommand}
+	if subcommand != "env" {
+		prefix = append(prefix, "-overlay=", "-modfile=")
+	}
+	cmd := exec.CommandContext(ctx, "go", append(prefix, args...)...)
 	// In module mode Go uses vendor when eligible and readonly otherwise.
 	// An inherited workspace could change the module graph and write go.work.sum.
 	// A nonempty GOFLAGS also overrides persisted test filters without
@@ -187,13 +229,30 @@ func appTestGoFlags(goflags string) string {
 // Keep discovery and execution in the application, including Go commands
 // started by a test. Discovery flags also control the shape of go list output.
 func appTestOwnsGoFlag(name string) bool {
-	if flag, ok := strings.CutPrefix(name, "-"); ok {
-		switch strings.TrimPrefix(flag, "-") {
-		case "exec", "mod", "modfile", "overlay":
-			return true
-		case "compiled", "deps", "e", "export", "f", "find", "json", "m", "retracted", "reuse", "test", "u", "versions":
-			return true
-		}
+	flag, ok := strings.CutPrefix(name, "-")
+	if !ok {
+		return false
+	}
+	flag = strings.TrimPrefix(flag, "-")
+	switch flag {
+	case "exec", "mod", "modfile", "overlay", "c", "o", "cover":
+		return true
+	case "compiled", "deps", "e", "export", "f", "find", "json", "m", "retracted", "reuse", "test", "u", "versions":
+		return true
+	}
+	// Command-line overrides only affect the outer go test. A test may run
+	// another package itself, which must not silently inherit a narrower run.
+	return appTestControlsTestFlag(strings.TrimPrefix(flag, "test."))
+}
+
+func appTestControlsTestFlag(flag string) bool {
+	switch flag {
+	case "run", "skip", "count", "cpu", "short", "failfast", "list":
+		return true
+	case "bench", "benchmem", "benchtime", "fuzz", "fuzztime", "fuzzminimizetime":
+		return true
+	case "trace", "cpuprofile", "memprofile", "blockprofile", "mutexprofile", "coverprofile", "artifacts", "outputdir":
+		return true
 	}
 	return false
 }

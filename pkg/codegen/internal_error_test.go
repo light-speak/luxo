@@ -217,6 +217,35 @@ func TestGenerateRejectsUntypedLambdaWithoutOutput(t *testing.T) {
 	}
 }
 
+func TestGenerateKeepsDeepInternalErrorStack(t *testing.T) {
+	input := analyzePermissionFixture(t, "api run(): Int { return 1 }")
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	input.Files[0].APIs[0].Body.Stmts[0].(*ast.ReturnStmt).Value = &ast.LambdaExpr{Body: &ast.Block{}}
+	config := GeneratorConfig{IDs: StableIDs{APIs: map[string]int{"run": 1}}}
+	result, err := generateWithStackDepth(64, func() (*GenerateResult, error) {
+		return Generate(input, "generated", config)
+	})
+	var failure *InternalCompilerError
+	if result != nil || !errors.As(err, &failure) || !strings.Contains(failure.Detail, "untyped lambda") {
+		t.Fatalf("untyped lambda output=%t error=%v", result != nil, err)
+	}
+	trace := string(failure.Stack)
+	origin := strings.Index(trace, "(*compiler).compileBlockExpr(")
+	caller := strings.Index(trace, ".TestGenerateKeepsDeepInternalErrorStack(")
+	if len(trace) <= 8192 || !strings.HasPrefix(trace, "goroutine ") || origin < 0 || caller <= origin {
+		t.Fatalf("lost diagnostic frames in %d-byte traceback:\n%s", len(trace), trace)
+	}
+}
+
+func generateWithStackDepth(depth int, generate func() (*GenerateResult, error)) (*GenerateResult, error) {
+	if depth == 0 {
+		return generate()
+	}
+	return generateWithStackDepth(depth-1, generate)
+}
+
 func TestGenerateReportsInternalExpressionFailure(t *testing.T) {
 	value := &unsupportedExpression{&ast.Literal{Kind: token.Int, Value: "1"}}
 	input := &semantic.Result{Files: []*ast.File{{APIs: []*ast.ApiDecl{{

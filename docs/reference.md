@@ -768,7 +768,11 @@ From the [membership project](../editors/vscode/examples/membership/), run `luxo
 
 When removing a module, review its native implementations and tests before moving `service/<module>` out of the project. Leftover generated code there stops `luxo gen`, `luxo gen --check` and `luxo test`. You can also restore the module source. A case-only rename keeps the existing Go service directory so handwritten imports keep working. The lock and RPC contract use the new module name.
 
-For an application with a committed v3 `luxo.lock` and `luxo.schema.json`, run `luxo changes --from HEAD > changes.json` to compare that commit to your working directory. Use `--to` for another local revision, or `--base-dir` and `--target-dir` for two project directories. Generate both snapshots with the matching toolchain first. If the public Schema disagrees with its lock on API signatures, filters, sort fields, model fields, types, sealed variants or enum members, the command exits with an error and emits no report. The SDK section shows changes to public model primary keys and the input and output roles of models, data types and sealed types. A change to the primary key can leave the lock unchanged. When Schema bytes differ, the report links both files. Formatting or field order alone does not count as a contract change. Run `luxo gen --check` in each project to also verify the generated files against the source. Import the JSON into Studio to review the contract changes. Verify database migrations, deployment and business results separately.
+For an application with a committed v3 `luxo.lock` and `luxo.schema.json`, run `luxo changes --from HEAD > changes.json` to compare that commit to your working directory. Use `--to` for another local revision, or `--base-dir` and `--target-dir` for two project directories. Generate both snapshots with the matching toolchain first.
+
+If either public Schema lacks a required type or disagrees with its lock on API signatures, filters, sort fields, model fields, relation targets, types, sealed variants or enum members, the command exits with an error and emits no report. Run `luxo gen --check` in each project to verify all generated files against the source.
+
+The SDK section shows changes to public model primary keys, generated query builders and the input and output roles of models, data types and sealed types. A primary key or query builder can change without a lock change. When Schema bytes differ, the report links both files. Formatting or field order alone does not count as a contract change. Import the JSON into Studio to review the contract changes. Verify database migrations, deployment and business results separately.
 
 ### Trace a change through the backend
 
@@ -813,27 +817,32 @@ In `luxo changes`, the `behavior` item lists changes found in verified Luxo sour
 
 ### Run application tests
 
-Run these commands in the application's Go module, with dependencies prepared. The example assumes a Go test named `TestGreeting`, like the one in the [sample application](../tests/shadow-test-plan/testdata/checks/greeting_test.go).
+Run these commands in the application's Go module, with dependencies prepared. The [sample application](../tests/shadow-test-plan/testdata/checks) includes `TestGreeting` and `TestStatus`.
 
 ```sh
 luxo test --gen TestGreeting     # Regenerate and run this exact top-level test
 luxo test TestGreeting --json    # Check generated files, then run the test
+luxo test TestGreeting TestStatus # Check generated files once and run both tests
 luxo test                        # Check generated files and run the module suite
 ```
 
-Stale generated files stop the run. `--gen` opts into the usual generation and lock checks. Neither mode runs `go mod tidy`. Start in the directory containing the application's `go.mod`. Tests ignore parent workspaces, follow Go's automatic vendor selection and preserve your private module settings. Run nested modules separately.
+Stale generated files stop the run. `--gen` opts into the usual generation and lock checks. Neither mode runs `go mod tidy`. Start in the directory containing the application's `go.mod`. Tests ignore parent workspaces, follow Go's automatic vendor selection and preserve your private module settings. Run `luxo test` separately in each nested Luxo application. For a Go-only nested module, run `GOWORK=off go test ./...` from the directory containing that module's `go.mod`.
 
-Luxo uses `go list` to discover active tests in the current module. With an exact name, only packages declaring that test run. Omitting the name checks `./...`. Tests in dependencies never count toward the application's result.
+Luxo uses `go list` once to discover active tests in the current module. Pass one or more distinct, exact top-level test names to run the matching packages in a single Go invocation. Every requested name must be present before tests start. Go determines execution order. If a selected package directory contains a literal `...`, Go would expand it as a pattern. Luxo stops the focused run and reports the directory. Omit the names to check `./...`. Tests in dependencies never count toward the application's result.
 
-Generation reads backend settings from `.env` without exporting them to tests. Set test variables and build tags in the calling environment, for example `GOFLAGS=-tags=integration luxo test`. The runner ignores saved `GOFLAGS`, package listing flags such as `-deps`, test filters, `-exec` overrides, source overlays, alternate module files and profiling outputs.
+Generation reads backend settings from `.env` without exporting them to tests. Set test variables and build tags in the calling environment, for example `GOFLAGS=-tags=integration luxo test`. The runner ignores saved `GOFLAGS`, package listing flags such as `-deps`, test filters, `-exec` overrides, source overlays, alternate module files and profiling outputs. Tests that invoke `go test` themselves also start without those inherited filters.
 
-When package discovery fails, a named run can skip that directory only if its test files rule out the requested name. Errors building the selected packages or their dependencies still stop the run.
+When package discovery fails, a named run can skip that directory only if its test files rule out every requested name. Errors building the selected packages or their dependencies still stop the run.
 
-On Unix, interrupting a test run stops the Go command and its process group. On other platforms cancellation targets the Go command alone. A child process may keep running.
+On Unix, interrupting a test run stops the Go command and its process group. On other platforms cancellation targets the Go command alone. A child process may keep running. On Windows, the launcher first joins a Job Object so that its descendants stop when the launcher exits. If the host disallows this, the test binary does not start and the run is `incomplete`.
 
 Luxo checks the number of results for each package and top-level test name. If an internal test and an external test share a name, both must run. A reported subtest skip blocks a pass. If parallel tests with the same name make attribution ambiguous, the run is `incomplete` and observed failures remain in the report. Dynamic subtests that test code never starts, including those filtered inside `TestMain`, are outside this check.
 
-`--json` writes one result to stdout after command options have been parsed. Logs and option parsing errors go to stderr. Only a `passed` result exits zero. A failed assertion gives `failed`. Invalid test arguments, missing results, skipped cases, build failures and incomplete runs give `incomplete`. The `passed`, `failed` and `skipped` lists identify top-level tests by package path and name. When a subtest fails and its top-level result is missing, `failed_subtests` records the observed subtest's full name separately. A focused pass covers only that selection. Go reports one outcome per package. After a top-level assertion failure, a separate teardown exit in `TestMain` can produce the same events as the assertion failure alone.
+`--json` writes one result to stdout after command options have been parsed. Logs and option parsing errors go to stderr. A single requested name appears in `test`. When multiple names are requested, `test` is empty and `tests` lists the names in argument order. Only a `passed` result exits zero. A failed assertion gives `failed`. Invalid test arguments, missing results, skipped cases, build failures and incomplete runs give `incomplete`. The `passed`, `failed` and `skipped` lists identify top-level tests by package path and name. When a subtest fails and its top-level result is missing, `failed_subtests` records the observed subtest's full name separately. A focused pass covers only that selection.
+
+When a test package starts, Luxo uses Go 1.27’s `-exec` hook to enable framed test output before package initialization. Verbose logs from another `go test -v` process still appear on stderr. They do not count as results for the outer package, even if both packages define the same test name. This checks execution in a trusted Go project. It does not authenticate the output of the test binary.
+
+`luxo test` bases a pass on the test results reported by Go and the process exit status. If a custom `TestMain` exits zero after the selected tests pass but before teardown completes, Go reports the same result as a normal completion. Have `TestMain` exit nonzero when teardown fails. An assertion failure followed by a teardown failure can produce the same events as the assertion failure alone. A test runner checks teardown markers only for packages registered under an explicit marker convention, as with the `checks` package in the [shadow-mode example](#evaluate-test-selection-in-shadow-mode).
 
 ### Evaluate test selection in shadow mode
 
@@ -858,7 +867,7 @@ Each side can provide `contractSources`, mapping IDs from its `luxo.contracts.js
 
 Before running tests on either snapshot, the runner must pass `luxo gen --check` in that snapshot to verify its generated files against the source. Freeze the inventory and get its `inputKey` values **before** starting each run. Save them with the results. If target inputs change during execution, start a new full target run with the updated inventory and keys.
 
-Confirm that the entire baseline suite passed, including setup and teardown, before supplying its receipts in `baseline.results`, keyed by test ID. Each receipt includes `revision`, `testId`, `runId`, `key`, and boolean `passed`. Use the decision's `inputKey` as `key`. To get baseline keys, first plan the baseline against itself with the baseline inventory on both sides. A `reuse-candidate` needs a matching passing baseline receipt, unchanged inputs, and unchanged behavior at its bound entries. If a bound entry reaches unknown behavior, a clock, randomness or scheduling-sensitive work such as detached `async` or parallel `await` tasks that can fail or have effects, the plan recommends `run`. A scheduler can change the result even when the inputs match. The reason `async-entry` identifies the affected entry.
+Confirm that the entire baseline suite passed, including setup and teardown, before supplying its receipts in `baseline.results`, keyed by test ID. Each receipt includes `revision`, `testId`, `runId`, `key`, and boolean `passed`. Use the decision's `inputKey` as `key`. To get baseline keys, first plan the baseline against itself with the baseline inventory on both sides. A `reuse-candidate` needs a matching passing baseline receipt, unchanged inputs, and unchanged behavior at its bound entries. If a bound entry reaches unknown behavior, a clock, randomness or work that depends on scheduling or message delivery, the plan recommends `run`. The reason `async-entry` identifies entries that start detached `async` work, run parallel `await` tasks that can fail or have effects, choose between multiple channel receives, publish events, or subscribe to events. When several channels are ready, the same input can take different branches. A publish can fail when the in-memory queue is full or the broker is unavailable. A stream can miss an event when its subscriber queue is full. Native streams still report `opaque-entry`.
 
 Run the entire target suite independently, including reuse candidates. Give every target receipt and shard the same new `runId` that is absent from the baseline. Put the receipts in `target.results`. Once all processes exit, add the overall outcome next to `results`, for example `"suite": {"runId": "target-c", "status": "passed"}`.
 
@@ -872,7 +881,7 @@ Use `passed` only for a successful run. Use `failed` for a completed suite with 
 
 Run the [complete example](../tests/shadow-test-plan/verify.sh) from the repository root with Go, Bash, jq and a SHA-256 command-line tool. In a standalone checkout without a Go workspace, run `sh scripts/setup-modules.sh .` once first.
 
-The example generates a temporary service, sends requests to two handlers and compares two Go test runs. Append `fail` for a failed assertion, `skip` for a skipped test or `suite` for a process that exits with an error after both tests pass. With `fail-suite`, both an assertion and teardown fail. The report retains the failed test and blocks reuse. All four variants exit with status 1.
+The example generates a temporary service, sends requests to two handlers and compares two Go test runs. Append `fail` for a failed assertion, `skip` for a skipped test or `suite` for a process that exits with an error after both tests pass. With `fail-suite`, both an assertion and teardown fail. The report retains the failed test and blocks reuse. With `suite-early-exit`, both tests pass and the process exits with status 0 before the test package records teardown completion. The comparison reports an incomplete run. All five variants exit with status 1.
 
 ```sh
 mkdir -p .tmp
@@ -1129,7 +1138,7 @@ Delivery is best effort. The gateway skips acknowledged batches when retrying an
 
 ### Release and Stability Policy
 
-The Swift interoperability job checks out commit `e0b82f7027df16ff7820bc48ba645ae7125476ee` and verifies that its `VERSION` matches the core. The conformance lane checks direct and gateway calls, WebSocket token renewal, and rolling enum upgrades over JSON and Binary. Release validation also requires the remote checkout and complete release gates. Record the tested revisions and compatibility matrix for each candidate update.
+The Swift interoperability job checks out commit `06c549997b7805d03b95afc169e77fb50e6d6abe` and verifies that its `VERSION` matches the core. The conformance lane checks direct and gateway calls, WebSocket token renewal, and rolling enum upgrades over JSON and Binary. Release validation also requires the remote checkout and complete release gates. Record the tested revisions and compatibility matrix for each candidate update.
 
 For a PR that changes only React sources, the [Tests workflow](../.github/workflows/test.yml) runs scope detection and the React job. The latter builds its client dependency, runs tests, builds the package and checks types. Changes confined to the TypeScript client or Vite plugin run all three TypeScript packages. Dart and Kotlin source changes run their respective suites. Shared changes or an unverified diff keep the full automatic checks. After a merge, main reuses a successful PR run only if its tested tree, base and head match the merged change. Missing evidence falls back to normal test selection.
 
@@ -1328,6 +1337,8 @@ The exact Node version for JavaScript development and SDK interoperability is de
 
 Dart CI pins both the supported minimum, 3.13.0, and the selected stable version, 3.13.4, in the [workflow](../.github/workflows/test.yml). Both use the same analysis, VM, JavaScript/Wasm, and generated-consumer checks. Startup verification rejects a different compiler version, a preview channel, or a failed tool invocation instead of treating floating `stable` as a reproducible baseline. Updating this exact version neither raises the SDK minimum nor approves performance costs caused by compiler changes.
 
+Dart Web runs the [same suite](../packages/dart/test/web_suite.dart) once per compiler. Editing only its test files reruns the affected VM tests and the Node suite locally. A Dart README edit selects its example tests. Shared Dart code, test helpers, and package dependencies run the full VM suite and the Node suite once each. For Dart checks with `--staged`, the temporary snapshot runs `dart pub get --offline` using the existing cache. A missing dependency stops the check.
+
 The Go generator and generated projects move together: database entry points use generic methods `DB.QueryRows[T]`, `DB.QueryRow[T]` and `DB.QueryScalar[T]`, retaining package-level call compatibility over one implementation. Existing `Query[T]`, create/update bases and DataLoader already share generic algorithms; model scanners, field selection and codecs remain schema-specialized. `NativeResolver` keeps concrete signatures because interface methods cannot declare independent type parameters.
 
 #### Checking changes locally
@@ -1337,21 +1348,39 @@ From the core checkout, run `./scripts/check` with Python 3.9+, the project Go t
 | Command | When to use it |
 | --- | --- |
 | `./scripts/check --plan` | Inspect package reasons and commands before running them. |
+| `./scripts/check --quick` | Run new and edited top-level Go tests and TypeScript test files during development. Add `--plan` to see the selection. |
 | `./scripts/check --run '^TestTransactionResultTypes$'` | Iterate on a matching Go test in affected packages. An empty or entirely skipped selection fails. |
 | `./scripts/check --base "$(git merge-base origin/main HEAD)"` | Include changes already committed on the branch. |
+| `./scripts/check --independent --plan` | Preview the standalone CLI, adapter and Go comparison checks. Drop `--plan` to run them. |
 | `./scripts/check --all` | Run full Go checks plus affected SDK checks. |
+
+Use `--quick` while editing a regression test. Go selection compares declarations with HEAD or `--base`, respects the active build tags and accepts `--staged` for the index. Each selected name must be unique within the package and have a passing test or subtest. For tests in the standalone Go consumer or comparison modules, use `./scripts/check` to prepare their generated inputs. For Go edits confined to production code, test helpers or fixtures, choose an existing test with `--run`.
+
+TypeScript selection runs the changed `.test.ts` and `.test.tsx` files in `packages/client`, `packages/react` and `packages/vite-plugin` using local dependencies. Each selected file must have a passing test. TypeScript quick checks use the working tree and reject `--staged` when the index includes TypeScript test changes. Run `./scripts/check` before submitting to cover dependencies, static checks and integration tests.
 
 A change to a Go test selects its package. Production changes also select reverse dependencies, test imports and known consumers of generated code. Unrecognized paths expand to full Go checks. The checker keeps build tags and parallelism and ignores inherited Go test filters and source overlays.
 
+When a CLI or adapter only refreshes the ZIP checksum for a local Luxo module, the default checker compares the module graphs before and after the change. It keeps the independent module checks and follows any source edits to their consumers. If it cannot verify the graph, it runs the full Go checks. Release checks separately verify the archive contents.
+
 Go stops at nested `go.mod` files. When adding a module, register its local and CI checks. Run `./scripts/check --module-layout` to verify the staged list. For changes to the CLI or a Go adapter, the default check and commit hook also resolve that module's dependencies outside `go.work` using temporary copies of its manifests. This catches missing requirements without editing your files.
 
-Changes to Go comparison code or its echo fixture run the affected modules in a temporary workspace without launching a benchmark campaign. Edits under `tests/kotlin-consumer/` run offline Gradle generation and compilation with the checked-in Schema served on a temporary loopback port.
+Comparison checks stage the affected Go modules, run vet and tests, and leave performance measurements to a separate run. An edit to the shared staging script checks every comparison module. Changes confined to the PostgreSQL comparison model, templates or preparation script only regenerate and compile the fixture, without starting a database. Changing a list codec model or template regenerates the Luxo and Protobuf sources, then runs the round-trip and narrow projection tests. A model edit also checks the compiler contract. The same check covers changes to its generator, shared fixture preparation code and comparison module metadata. CI passes `--base` to check the whole push or pull request. If the base is unavailable in a shallow checkout, `--independent` checks the CLI and every declared adapter and Go comparison module.
+
+Edits under `tests/kotlin-consumer/` run offline Gradle generation and compilation with the checked-in Schema served on a temporary loopback port.
 
 For an exact name such as `^TestTransactionResultTypes$`, the checker narrows vet and test to affected packages whose active test files contain that name. A wider pattern keeps all affected packages. A focused run needs a passing test with no skipped parent. Use the plain command to check the entire change before submitting.
 
 Direct SDK edits run their local checks. If a Go change affects client interoperability or the editor indirectly, the plan lists those checks. Use `--all` to run them locally with the installed toolchains. CI and release checks cover other platforms, performance and packaged consumers.
 
-For eligible Go pull requests, `go-interop` keeps the Go and TypeScript checks and runs generated Dart and Kotlin clients against real services. The two Dart versions exercise VM, JavaScript and Wasm. Kotlin covers direct and gateway requests with both enum revisions. Changes to HTTP, WebSocket, shared codecs, RPC, dependencies, fixtures, workflows or release versions require broader checks.
+CI skips the SDK jobs for Go changes confined to ordinary tests, the CLI and the language server (`cmd/luxo/`, `cmd/luxo-lsp/` and `pkg/lsp/`). This `go-only` scope allows companion Go fixtures under `scripts/benchrun/`. These PRs skip the shared SDK fixture suite. They still build the CLI, generate and test an external Go project, and run Go coverage, lint and the performance checks.
+
+Pull requests confined to ordinary Go files in the CLI and language server packages skip compiler and runtime race tests and fuzzing. A pull request confined to those packages and the compiler packages (`ast`, `semantic`, `parser`, `lexer`, `codegen`, `token` and `formatter`) runs the compiler race checks and skips runtime race tests. Shared protocol paths, fixtures, documentation and CI changes keep the wider checks.
+
+Edits to the [TypeScript](../packages/vite-plugin/src/fixtures/go-consumer.ts.txt) or [Dart](../packages/dart/test/fixtures/go_consumer.dart.txt) consumer template alone run that SDK’s CI checks. Locally, `./scripts/check` runs the interop suite that reads each changed template. Adding or deleting a template, editing a shared wire fixture or mixing SDKs keeps the wider checks.
+
+For eligible Go pull requests, `go-interop` runs the Go checks and tests generated clients against live services. Vite covers TypeScript, both Dart versions run VM, JavaScript and Wasm, and Kotlin checks direct and gateway calls with both enum revisions. Existing Binary selection and JSON conversion files, the lock catalog and the five nested Go checksum files qualify for this scope. They keep both Go race suites. Changes to shared wire fixtures, other transports, module manifests, workflows or release versions trigger wider checks.
+
+Edits confined to `scripts/check` or its tests run project tests and lint. Editing `changed_sdk.py` adds Dart checks. Changes to the Kotlin plugin build script add Kotlin checks. CI uses the classifier from the base commit. A pull request that changes the classifier itself runs the wider checks.
 
 On merge, CI verifies the tested tree, both parents and the required SDK steps. SDK-only changes can reuse their own results without a Go coverage archive. Go changes still require the matching coverage files. Missing evidence triggers a new run. Only a newer commit on the same pull request can supersede an earlier run.
 

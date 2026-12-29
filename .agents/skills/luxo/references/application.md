@@ -20,7 +20,7 @@ If `luxo context --help` lists `--behavior`, use `luxo context --behavior` with 
 
 ## Run an application test
 
-If the installed CLI lists `luxo test`, run `luxo test TestName --json` from the application module for an exact top-level Go test. Use `--gen` only when the task calls for regenerating files. Omit the name for the module suite. Read the exit code, `status` and package-qualified test names. Treat missing, skipped or incomplete results as unverified. Report the selected scope separately from a full run. `luxo changes tests` only plans a comparison.
+If the installed CLI lists `luxo test`, run `luxo test TestName --json` from the application module for an exact top-level Go test. To check several tests at once, pass their names in a single command, such as `luxo test TestCreate TestCancel --json`. Use `--gen` only when the task calls for regenerating files. Omit all names for the module suite. Read the exit code, `status` and package-qualified test names. Treat missing, skipped or incomplete results as unverified. Report the selected scope separately from a full run. `luxo changes tests` only plans a comparison.
 
 ## Keep data and compatibility
 

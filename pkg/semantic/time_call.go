@@ -56,7 +56,7 @@ func (a *Analyzer) resolveDateTimeMember(member *ast.MemberExpr, receiver *Resol
 		a.addError(member.Pos, "member '%[1]s' requires a DateTime value / 成员 '%[1]s' 需要 DateTime 值", member.Field)
 		return nil, true
 	}
-	called := a.callTarget == member
+	called := a.callTarget() == member
 	if called && signature.MaxArgs == 0 {
 		a.reportNonCallableMember(member)
 	}

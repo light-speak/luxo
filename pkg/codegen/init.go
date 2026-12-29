@@ -122,7 +122,7 @@ func validateScaffoldModelName(moduleName string) error {
 	if g.conflictsWithAppMember(modelName, &semantic.Result{}, nil) {
 		return fmt.Errorf("generated model name %q conflicts with an App member / 生成的模型名 %q 与 App 成员冲突", modelName, modelName)
 	}
-	if err := g.sqlDialect.ValidateIdentifier(modelTableName(modelName)); err != nil {
+	if err := g.outputTarget().sqlDialect.ValidateIdentifier(modelTableName(modelName)); err != nil {
 		return fmt.Errorf("generated model name %q has an invalid database table name / 生成的模型名 %q 对应的数据库表名无效: %w", modelName, modelName, err)
 	}
 	return nil

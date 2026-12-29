@@ -1119,7 +1119,7 @@ func TestModelQueryReceiverPreservesBindings(t *testing.T) {
 func TestModelQueryReceiverResolvedFieldMetadata(t *testing.T) {
 	model := &ResolvedType{Kind: TypeModel, Name: "Item", Fields: map[string]*FieldInfo{"where": {IsMethod: true, Type: &ResolvedType{Kind: TypeString, Name: "String"}}}}
 	member := &ast.MemberExpr{Object: &ast.Ident{Name: "row"}, Field: "where"}
-	analyzer := &Analyzer{callTarget: member}
+	analyzer := &Analyzer{activeCall: &ast.CallExpr{Func: member}}
 	if analyzer.rejectInstanceQueryReceiver(member, model, NewScope()) || len(analyzer.errors) != 0 {
 		t.Fatal("resolved user field method was treated as a query receiver", analyzer.errors)
 	}
@@ -1210,7 +1210,7 @@ api summarize(): [Summary] { return Order.groupBy { it.status }.select { Summary
 	for _, method := range []string{"count", "exists"} {
 		model := &ResolvedType{Kind: TypeModel, Name: "Item", Fields: map[string]*FieldInfo{method: {IsMethod: true, Type: &ResolvedType{Kind: TypeString, Name: "String"}}}}
 		member := &ast.MemberExpr{Object: &ast.Ident{Name: "row"}, Field: method, DeclaredField: true}
-		analyzer := &Analyzer{callTarget: member}
+		analyzer := &Analyzer{activeCall: &ast.CallExpr{Func: member}}
 		if analyzer.rejectInstanceQueryReceiver(member, model, NewScope()) || len(analyzer.errors) != 0 {
 			t.Fatal("resolved field method was treated as a database query", method, analyzer.errors)
 		}

@@ -273,8 +273,8 @@ func TestGenRefusesAReplacedLockBetweenPlanningAndPublication(t *testing.T) {
 			schema, _ := os.ReadFile("luxo.schema.json")
 			writeCoverageFile(t, "origin/shop/main.luxo", "api quantity(): Int {return 9} api price(): Int {return 1}")
 			other := []byte(`{"version":2}`)
-			err := executeGenerationPlan(t.Context(), func(plan *generationPlan) error {
-				if _, _, err := planGeneration(plan); err != nil {
+			err := executeGenerationPlanWithOutput(t.Context(), os.Stdout, func(root *os.Root, plan *generationPlan) error {
+				if _, _, err := planGeneration(root, plan); err != nil {
 					return err
 				}
 				switch scenario {

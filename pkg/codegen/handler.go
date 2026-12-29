@@ -742,7 +742,7 @@ func (g *GeneratorContext) writeSortedCrossModuleImports(b *strings.Builder, imp
 	}
 	sort.Strings(modNames)
 	for _, modName := range modNames {
-		fmt.Fprintf(b, "\t%s \"%s/%s/luxo\"\n", imports[modName], g.events.ModulePath, g.serviceLayout.Directory(modName))
+		fmt.Fprintf(b, "\t%s \"%s/%s/luxo\"\n", imports[modName], g.events.ModulePath, g.ServiceDirectory(modName))
 	}
 }
 
@@ -911,6 +911,11 @@ func crudOperations(m *ast.ModelDecl) []string {
 	return m.CRUDOperations()
 }
 
+func writeCRUDHandlerStart(b *strings.Builder, apiName string) {
+	writeStringParts(b, "func handle", str.Capitalize(apiName), "(app *App) api.HandlerFunc {\n")
+	b.WriteString("\treturn func(ctx context.Context, req *api.Request) error {\n")
+}
+
 // generateHandler generates a single CRUD handler function.
 func (g *GeneratorContext) generateHandler(b *strings.Builder, m *ast.ModelDecl, op string, enums map[string]bool, rels []Relation) {
 	name := m.Name
@@ -927,8 +932,7 @@ func (g *GeneratorContext) generateHandler(b *strings.Builder, m *ast.ModelDecl,
 
 	switch op {
 	case "get":
-		fmt.Fprintf(b, "func handle%s(app *App) api.HandlerFunc {\n", str.Capitalize(apiName))
-		fmt.Fprintf(b, "\treturn func(ctx context.Context, req *api.Request) error {\n")
+		writeCRUDHandlerStart(b, apiName)
 		if needAuth {
 			writeModelAuthorization(b, "\t\t", m, true)
 		}
@@ -955,8 +959,7 @@ func (g *GeneratorContext) generateHandler(b *strings.Builder, m *ast.ModelDecl,
 		fmt.Fprintf(b, "\t}\n}\n\n")
 
 	case "list":
-		fmt.Fprintf(b, "func handle%s(app *App) api.HandlerFunc {\n", str.Capitalize(apiName))
-		fmt.Fprintf(b, "\treturn func(ctx context.Context, req *api.Request) error {\n")
+		writeCRUDHandlerStart(b, apiName)
 		if needAuth {
 			writeModelAuthorization(b, "\t\t", m, true)
 		}
@@ -1000,8 +1003,7 @@ func (g *GeneratorContext) generateHandler(b *strings.Builder, m *ast.ModelDecl,
 
 	case "delete":
 		soft := isSoftDelete(m)
-		fmt.Fprintf(b, "func handle%s(app *App) api.HandlerFunc {\n", str.Capitalize(apiName))
-		fmt.Fprintf(b, "\treturn func(ctx context.Context, req *api.Request) error {\n")
+		writeCRUDHandlerStart(b, apiName)
 		if needAuth {
 			writeModelAuthorization(b, "\t\t", m, true)
 		}
@@ -1026,8 +1028,7 @@ func (g *GeneratorContext) generateHandler(b *strings.Builder, m *ast.ModelDecl,
 
 	case "deleteMany":
 		soft := isSoftDelete(m)
-		fmt.Fprintf(b, "func handle%s(app *App) api.HandlerFunc {\n", str.Capitalize(apiName))
-		fmt.Fprintf(b, "\treturn func(ctx context.Context, req *api.Request) error {\n")
+		writeCRUDHandlerStart(b, apiName)
 		if needAuth {
 			writeModelAuthorization(b, "\t\t", m, true)
 		}
@@ -1053,8 +1054,7 @@ func (g *GeneratorContext) generateHandler(b *strings.Builder, m *ast.ModelDecl,
 // generateCreateHandler generates a create handler that reads params and calls Create().
 func generateCreateHandler(b *strings.Builder, m *ast.ModelDecl, apiName string, enums map[string]bool, needAuth bool, modelAuth *ast.Directive) {
 	name := m.Name
-	fmt.Fprintf(b, "func handle%s(app *App) api.HandlerFunc {\n", str.Capitalize(apiName))
-	fmt.Fprintf(b, "\treturn func(ctx context.Context, req *api.Request) error {\n")
+	writeCRUDHandlerStart(b, apiName)
 	if needAuth {
 		writeModelAuthorization(b, "\t\t", m, false)
 	}
@@ -1083,7 +1083,7 @@ func (g *GeneratorContext) generateUpdateHandler(b *strings.Builder, m *ast.Mode
 	fields := mutationInputFields(m, enums, true)
 	// Reserve the common lookup and response, plus an optional read and setter per field.
 	b.Grow(640 + 384*len(fields))
-	fmt.Fprintf(b, "func handle%s(app *App) api.HandlerFunc {\n\treturn func(ctx context.Context, req *api.Request) error {\n", str.Capitalize(apiName))
+	writeCRUDHandlerStart(b, apiName)
 	if needAuth {
 		writeModelAuthorization(b, "\t\t", m, true)
 	}
@@ -1369,9 +1369,10 @@ func writeHandlerRegistration(b *strings.Builder, name string, directives []*ast
 }
 
 func writeHandlerRegistrationMode(b *strings.Builder, name string, directives []*ast.Directive, localJSON bool) {
-	handler := fmt.Sprintf("handle%s(app)", str.Capitalize(name))
 	if hasDirective(directives, "cache") {
-		fmt.Fprintf(b, "\trouter.RequireCache(%q)\n", name)
+		b.WriteString("\trouter.RequireCache(")
+		writeGoString(b, name)
+		b.WriteString(")\n")
 	}
 
 	writeRateLimitRegistration(b, name, findDirective(directives, "rateLimit"))
@@ -1380,7 +1381,9 @@ func writeHandlerRegistrationMode(b *strings.Builder, name string, directives []
 	if localJSON {
 		method = "HandleLocal"
 	}
-	fmt.Fprintf(b, "\trouter.%s(%q, %s)\n", method, name, handler)
+	writeStringParts(b, "\trouter.", method, "(")
+	writeGoString(b, name)
+	writeStringParts(b, ", handle", str.Capitalize(name), "(app))\n")
 }
 
 func rateLimitArgs(d *ast.Directive) (gatewayRateLimit, bool) {
@@ -1812,10 +1815,8 @@ func (g *GeneratorContext) writeRegistryRoute(b *strings.Builder, name string, i
 }
 
 func (g *GeneratorContext) writeRegisteredParam(b *strings.Builder, param *ast.ParamDecl, id int, enums map[string]bool) {
-	wireType, typeName := registeredParamType(param.Type.Name, enums)
-	if g.sealedDeclaration(param.Type.Name) != nil {
-		wireType, typeName = "Sealed", param.Type.Name
-	}
+	kind := g.schemaFieldKind(param.Type.Name, enums)
+	wireType, typeName := kind.String(), schemaParamTypeName(kind, param.Type.Name)
 	const nameField, typeField, typeNameField, idField = "\t\t{Name: ", ", Type: ", ", TypeName: ", ", FieldID: "
 	if len(param.Name)+len(wireType)+len(typeName) > registryIdentifierStackLimit {
 		fmt.Fprintf(b, nameField+"%q"+typeField+"%q", param.Name, wireType)
@@ -1843,18 +1844,6 @@ func (g *GeneratorContext) writeRegisteredParam(b *strings.Builder, param *ast.P
 		b.WriteString(", Nullable: true")
 	}
 	b.WriteString("},\n")
-}
-
-func registeredParamType(typeName string, enums map[string]bool) (string, string) {
-	if enums[typeName] {
-		return "Enum", typeName
-	}
-	switch typeName {
-	case "Int", "Float", "String", "Boolean", "DateTime", "Duration", "Bytes", "UUID", "Decimal", "JSON", "Enum", "Model":
-		return typeName, ""
-	default:
-		return "Model", typeName
-	}
 }
 
 // idGoType returns the Go type of the id field.

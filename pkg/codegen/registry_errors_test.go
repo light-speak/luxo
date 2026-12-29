@@ -6,6 +6,7 @@ import (
 
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/lux/schema"
+	"github.com/light-speak/luxo/pkg/semantic"
 )
 
 func TestGeneratedBatchLoadRegistrationUsesStableKeyParameter(t *testing.T) {
@@ -66,7 +67,7 @@ func TestSchemaExportPropagatesRegistrationErrors(t *testing.T) {
 			var err error
 			switch name {
 			case "API":
-				err = g.buildSchemaAPIs(schema.New(), input, nil)
+				err = g.buildSchemaAPIs(schema.New(), g.collectSchemaAPIs(input, nil), nil)
 			case "type":
 				err = g.buildSchemaTypes(schema.New(), input, nil)
 			default:
@@ -87,7 +88,7 @@ func TestSchemaCRUDRegistrationPropagatesConflicts(t *testing.T) {
 	if err := s.RegisterAPI(&schema.API{Name: "occupied", ID: g.apiID(ast.CRUDAPIName("Record", "get"))}); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.buildSchemaAPIs(s, input, nil); err == nil {
+	if err := g.buildSchemaAPIs(s, g.collectSchemaAPIs(input, nil), nil); err == nil {
 		t.Fatal("CRUD registry conflict ignored")
 	}
 }
@@ -96,5 +97,28 @@ func TestEntryStopsOnRegistryFailure(t *testing.T) {
 	entry := string(emitEntryFile([]moduleInfo{{name: "user", hasUnaryAPIs: true}}, "example", EntryBackends{}))
 	if !strings.Contains(entry, `entrypoint.ExitOnError("fatal: register handlers:", user_luxo.RegisterHandlers(gw.Router, userApp))`) || !strings.Contains(entry, entryStartupImport) {
 		t.Fatalf("startup ignores registration errors:\n%s", entry)
+	}
+}
+
+func TestGenerateValidatesFederationIDsAgainstTheOwnerKey(t *testing.T) {
+	owner := parseStreamEnumSource(t, "origin/catalog/model.luxo", `model Product @noTime { sku: String @id }`)
+	consumer := parseStreamEnumSource(t, "origin/review/model.luxo", `
+model Review @noTime { productSku: String }
+extend Product { reviews: [Review] }`)
+	input := semantic.AnalyzeModules([]*ast.File{owner, consumer})
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+
+	const resolver = "svc:resolve:Review:productSku"
+	g := mustNewGenerator(t, GeneratorConfig{IDs: StableIDs{
+		APIs:      map[string]int{resolver: 1},
+		APIParams: map[string]map[string]int{resolver: {"shape": 2}},
+	}})
+
+	generated, err := g.Generate(input, "generated", nil)
+	const want = "registered API parameter " + resolver + ".keys has no stable ID"
+	if generated != nil || err == nil || err.Error() != want {
+		t.Fatalf("resolver validation error = %v, want %q", err, want)
 	}
 }

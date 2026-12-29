@@ -104,10 +104,21 @@ func lightestShard(shards []benchShard) int {
 	return index
 }
 
-// A package and profile need a fresh pair of binaries on every runner. Keep
-// the original common baseline seed on each runner, then try to reuse builds
-// without exceeding the original peak measurements or peak build count.
+// Each runner builds its own package and profile pairs. Choose a layout only
+// when it saves builds within the current measurement and build limits.
 func packPRBatches(original []benchShard) []benchShard {
+	best := original
+	if seeded := packSeededBatches(original); savesBuilds(seeded, best) {
+		best = seeded
+	}
+	if grouped := packCompleteProfiles(best); savesBuilds(grouped, best) {
+		return grouped
+	}
+	return best
+}
+
+// Preserve each common baseline seed while trying to reuse its existing build.
+func packSeededBatches(original []benchShard) []benchShard {
 	next := make([]benchShard, len(original))
 	built := make([]map[benchmarkProfile]bool, len(original))
 	var rest []benchGroup
@@ -131,11 +142,7 @@ func packPRBatches(original []benchShard) []benchShard {
 		next[i].Weight += weight
 		built[i][key] = true
 	}
-	before, peak := batchCounts(original)
-	if after, highest := batchCounts(next); after < before && highest <= peak {
-		return next
-	}
-	return original
+	return next
 }
 
 func preferredShard(shards []benchShard, built []map[benchmarkProfile]bool, profile benchmarkProfile, maxWeight int) int {
@@ -149,6 +156,79 @@ func preferredShard(shards []benchShard, built []map[benchmarkProfile]bool, prof
 		return best
 	}
 	return lightestShard(shards)
+}
+
+type profileBatch struct {
+	groups []benchGroup
+	weight int
+}
+
+func groupByProfile(shards []benchShard) []profileBatch {
+	indices := make(map[benchmarkProfile]int)
+	var batches []profileBatch
+	for _, shard := range shards {
+		for _, group := range shard.Groups {
+			profile := profileFor(group.Package, group.Name)
+			index, exists := indices[profile]
+			if !exists {
+				index = len(batches)
+				indices[profile] = index
+				batches = append(batches, profileBatch{})
+			}
+			batches[index].groups = append(batches[index].groups, group)
+			batches[index].weight += group.Base + group.Head
+		}
+	}
+	slices.SortFunc(batches, func(a, b profileBatch) int {
+		if a.weight != b.weight {
+			return b.weight - a.weight
+		}
+		return compareGroups(a.groups[0], b.groups[0])
+	})
+	return batches
+}
+
+// Place complete profiles first, then distribute the remaining benchmark roots
+// without splitting their leaves or increasing the incumbent peak load.
+func packCompleteProfiles(original []benchShard) []benchShard {
+	next := make([]benchShard, len(original))
+	limit := 0
+	for i, shard := range original {
+		next[i].ID = shard.ID
+		limit = max(limit, shard.Weight)
+	}
+	var rest []benchGroup
+	for _, batch := range groupByProfile(original) {
+		i := lightestShard(next)
+		if next[i].Weight+batch.weight > limit {
+			rest = append(rest, batch.groups...)
+			continue
+		}
+		next[i].Groups = append(next[i].Groups, batch.groups...)
+		next[i].Weight += batch.weight
+	}
+	slices.SortFunc(rest, compareGroups)
+	for _, group := range rest {
+		i := lightestShard(next)
+		weight := group.Base + group.Head
+		if next[i].Weight+weight > limit {
+			return original
+		}
+		next[i].Groups = append(next[i].Groups, group)
+		next[i].Weight += weight
+	}
+	for _, shard := range next {
+		if !slices.ContainsFunc(shard.Groups, func(group benchGroup) bool { return group.Common }) {
+			return original
+		}
+	}
+	return next
+}
+
+func savesBuilds(next, original []benchShard) bool {
+	before, peak := batchCounts(original)
+	after, highest := batchCounts(next)
+	return after < before && highest <= peak
 }
 
 func batchCounts(shards []benchShard) (total, peak int) {

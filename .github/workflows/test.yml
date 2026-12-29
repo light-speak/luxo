@@ -43,6 +43,9 @@ jobs:
       kind: ${{ steps.classification.outputs.kind }}
       proof: ${{ steps.classification.outputs.proof }}
       go: ${{ steps.classification.outputs.go }}
+      compiler_race: ${{ steps.classification.outputs.compiler_race }}
+      runtime_race: ${{ steps.classification.outputs.runtime_race }}
+      fuzz: ${{ steps.classification.outputs.fuzz }}
       lint: ${{ steps.classification.outputs.lint }}
       performance: ${{ steps.classification.outputs.performance }}
       ts: ${{ steps.classification.outputs.ts }}
@@ -70,6 +73,7 @@ jobs:
         run: |
           set -euo pipefail
           kind=full
+          race_scope=all
           sha='^[0-9a-f]{40}$'
           verified_parents() {
             local parents
@@ -84,23 +88,25 @@ jobs:
           if verified_parents; then
             if classifier=$(git show "${EVENT_BASE_SHA}:scripts/classify-ci-scope.sh" 2>/dev/null) &&
                result=$(git diff --raw --no-abbrev --no-renames --no-ext-diff --ignore-submodules=none -z \
-                 "$EVENT_BASE_SHA" "$TESTED_SHA" -- | bash -c "$classifier"); then
+                 "$EVENT_BASE_SHA" "$TESTED_SHA" -- | bash -c "$classifier" -- --with-race); then
               case "$result" in
-                docs-only|benchmark-only|react-only|typescript-only|dart-only|kotlin-only|go-interop) kind="$result" ;;
+                docs-only|benchmark-only|comparison-only|react-only|typescript-only|dart-only|kotlin-only|go-interop|go-only) kind="$result" ;;
+                checks-only|checks-dart|checks-kotlin|checks-mobile) kind="$result" ;;
+                'go-only none'|'go-only compiler'|'go-interop compiler') read -r kind race_scope <<< "$result" ;;
               esac
             fi
             proof_type=coverage
             case "$kind" in
-              react-only|typescript-only|dart-only|kotlin-only) proof_type=sdk ;;
+              react-only|typescript-only|dart-only|kotlin-only|checks-*) proof_type=sdk ;;
             esac
-            if [[ "$EVENT_NAME" == push && -n "${CI_READ_TOKEN:-}" ]] &&
+            if [[ "$EVENT_NAME" == push && "$kind" != comparison-only && -n "${CI_READ_TOKEN:-}" ]] &&
                git diff-index --cached --quiet "$EVENT_BASE_SHA" -- .github scripts/verified_merge.py scripts/classify-ci-scope.sh &&
                tree=$(git rev-parse 'HEAD^{tree}') &&
-               proof=$(CI_TEST_SCOPE="$kind" python3 -I scripts/verified_merge.py "$tree") &&
+               proof=$(CI_TEST_SCOPE="$kind" CI_RACE_SCOPE="$race_scope" python3 -I scripts/verified_merge.py "$tree") &&
                [[ "$proof" =~ ^[1-9][0-9]*\ ${proof_type}-[0-9]+-[0-9a-f]{40}$ ]]; then
               printf 'Tree %s passed the %s checks in PR run %s\n' "$tree" "$kind" "$proof"
               if [[ "$proof_type" == sdk ]]; then kind=verified-sdk; else kind=verified-merge; fi
-            elif [[ "$EVENT_NAME" == push && "$kind" == go-interop ]]; then
+            elif [[ "$EVENT_NAME" == push && ( "$kind" == go-interop || "$kind" == go-only ) ]]; then
               kind=full
             fi
           fi
@@ -111,8 +117,19 @@ jobs:
             dart-only) skip="go lint performance ts kotlin" ;;
             kotlin-only) skip="go lint performance ts dart" ;;
             docs-only|verified-merge|verified-sdk) skip="go lint performance ts dart kotlin" ;;
+            go-only) skip="ts dart kotlin" ;;
             benchmark-only) skip="go ts dart kotlin" ;;
+            comparison-only|checks-only) skip="go performance ts dart kotlin" ;;
+            checks-dart) skip="go performance ts kotlin" ;;
+            checks-kotlin) skip="go performance ts dart" ;;
+            checks-mobile) skip="go performance ts" ;;
           esac
+          if [[ "$EVENT_NAME" == pull_request ]]; then
+            case "$race_scope" in
+              none) skip="$skip compiler_race runtime_race fuzz" ;;
+              compiler) skip="$skip runtime_race" ;;
+            esac
+          fi
           {
             printf 'kind=%s\n' "$kind"
             if [[ "$kind" == verified-merge ]]; then printf 'proof=%s\n' "$proof"; fi
@@ -122,7 +139,7 @@ jobs:
 
   project-checks:
     needs: pr-test-scope
-    if: ${{ needs.pr-test-scope.outputs.kind == 'docs-only' || needs.pr-test-scope.outputs.kind == 'benchmark-only' }}
+    if: ${{ needs.pr-test-scope.outputs.kind == 'docs-only' || needs.pr-test-scope.outputs.kind == 'benchmark-only' || startsWith(needs.pr-test-scope.outputs.kind, 'checks-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -138,6 +155,10 @@ jobs:
       - name: Check documentation release coordinates and Quick Start
         if: needs.pr-test-scope.outputs.kind == 'docs-only'
         run: ./scripts/check --base HEAD^1
+
+      - name: Test local checkers and project rules
+        if: startsWith(needs.pr-test-scope.outputs.kind, 'checks-')
+        run: GOWORK=off go test ./scripts -count=1
 
       - name: Check benchmark tooling and layout
         if: needs.pr-test-scope.outputs.kind == 'benchmark-only'
@@ -189,10 +210,26 @@ jobs:
         with:
           persist-credentials: false
 
-      - &coverage_setup_go
-        uses: actions/setup-go@v7
+      - name: Checkout pinned MinIO source
+        uses: actions/checkout@v7
+        with:
+          repository: minio/minio
+          ref: 7aac2a2c5b7c882e68c1ce017d8256be2feea27f
+          path: .tmp/minio-source
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          # A fast lint job can fill the default cache before the heavy builds.
+          cache-dependency-path: |
+            go.sum
+            cmd/luxo/go.mod
+            pkg/lux/pg/go.mod
+            pkg/lux/nats/go.mod
+            pkg/lux/cache/redis/go.mod
+            pkg/lux/storage/s3/go.mod
+            .tmp/minio-source/go.sum
 
       - &coverage_start_nats
         name: Start NATS with JetStream and verify readiness
@@ -208,14 +245,6 @@ jobs:
           curl --fail --silent --show-error --connect-timeout 2 --max-time 5 \
             http://127.0.0.1:8222/jsz | jq --exit-status \
             '.disabled != true and .config.max_memory > 0 and .config.max_storage > 0'
-
-      - name: Checkout pinned MinIO source
-        uses: actions/checkout@v7
-        with:
-          repository: minio/minio
-          ref: 7aac2a2c5b7c882e68c1ce017d8256be2feea27f
-          path: .tmp/minio-source
-          persist-credentials: false
 
       - name: Build pinned MinIO test image
         run: |
@@ -268,9 +297,6 @@ jobs:
       - name: Run CLI module tests
         run: go test ./cmd/luxo/... -v -timeout=5m -count=1
 
-      - name: Check generated Go interoperability fixture
-        run: go test ./tests/sdk-interop/... -count=1
-
       - name: Verify independent adapters against this core revision
         run: |
           go test -race ./pkg/lux/storage/s3/... -coverprofile=s3-coverage.out -count=1 -timeout=120s
@@ -278,18 +304,24 @@ jobs:
           go test -race ./pkg/lux/nats/... -coverprofile=nats-coverage.out -count=1 -timeout=120s
           go test -race ./pkg/lux/pg/... -coverprofile=pg-coverage.out -count=1 -timeout=15m
 
+      # Share the coverage work across the two existing PostgreSQL and NATS runners.
+      - name: Run code generator tests with coverage
+        run: bash scripts/test-codegen-shard.sh 0 4 --manifest codegen-manifest.json -v -coverprofile=codegen-coverage.out -timeout=75m
+
       - name: Save Go coverage inputs
         uses: actions/upload-artifact@v7.0.2
         with:
           name: *go_coverage_artifact
           retention-days: 3
-          path: &final_coverage_profiles |
+          path: |
             coverage.out
             .tmp/decimal-386-coverage.out
             s3-coverage.out
             redis-coverage.out
             nats-coverage.out
             pg-coverage.out
+            codegen-manifest.json
+            codegen-coverage.out
           include-hidden-files: true
           if-no-files-found: error
 
@@ -325,25 +357,33 @@ jobs:
       NATS_URL: nats://127.0.0.1:4222
     steps:
       - *coverage_checkout
-      - *coverage_setup_go
+      - uses: actions/setup-go@v7
+        with: &fixture_go_inputs
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            pkg/lux/pg/go.mod
+            pkg/lux/nats/go.mod
       - *coverage_start_nats
       - *coverage_setup_modules
 
       - name: Run code generator tests with coverage
-        run: go test ./pkg/codegen -v -coverprofile=codegen-coverage.out -timeout=75m -count=1
+        run: bash scripts/test-codegen-shard.sh 0 4 --complement --manifest codegen-manifest.json -v -coverprofile=codegen-coverage.out -timeout=75m
 
       - name: Save code generator coverage input
         uses: actions/upload-artifact@v7.0.2
         with:
           name: *codegen_coverage_artifact
           retention-days: 3
-          path: codegen-coverage.out
+          path: |
+            codegen-manifest.json
+            codegen-coverage.out
           if-no-files-found: error
 
       - *coverage_stop_nats
 
   test:
-    needs: [pr-test-scope, go-coverage, codegen-coverage]
+    needs: [pr-test-scope, go-coverage, codegen-coverage, external-go-consumer]
     if: *run_go_tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -359,12 +399,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           CORE_RESULT: ${{ needs.go-coverage.result }}
+          CONSUMER_RESULT: ${{ needs.external-go-consumer.result }}
           CODEGEN_RESULT: ${{ needs.codegen-coverage.result }}
           CORE_ARTIFACT: ${{ needs.go-coverage.outputs.artifact }}
           CODEGEN_ARTIFACT: ${{ needs.codegen-coverage.outputs.artifact }}
         run: |
           set -euo pipefail
-          test "$CORE_RESULT" = success && test "$CODEGEN_RESULT" = success || exit 1
+          test "$CORE_RESULT" = success && test "$CODEGEN_RESULT" = success && test "$CONSUMER_RESULT" = success || exit 1
           # A retry may reuse either successful producer from an earlier attempt of this run.
           [[ "$CORE_ARTIFACT" =~ ^go-coverage-[1-9][0-9]*$ && "$CODEGEN_ARTIFACT" =~ ^codegen-coverage-[1-9][0-9]*$ ]]
           profiles=$(mktemp -d "$RUNNER_TEMP/coverage.XXXXXXXX")
@@ -384,12 +425,11 @@ jobs:
             validate_profile "$profiles/core/$profile"
             cp "$profiles/core/$profile" "$profile"
           done
-          codegen_profile="$profiles/codegen/codegen-coverage.out"
-          validate_profile "$codegen_profile"
-          test "$(head -n 1 coverage.out)" = "$(head -n 1 "$codegen_profile")"
-          tail -n +2 "$codegen_profile" >> coverage.out
+          python3 -I scripts/merge_codegen_coverage.py "$profiles/core" "$profiles/codegen"
 
-      - *coverage_setup_go
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
       - *coverage_setup_modules
 
       - name: Coverage summary
@@ -430,7 +470,13 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: coverage-${{ github.event.number }}-${{ github.sha }}
-          path: *final_coverage_profiles
+          path: |
+            coverage.out
+            .tmp/decimal-386-coverage.out
+            s3-coverage.out
+            redis-coverage.out
+            nats-coverage.out
+            pg-coverage.out
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 3
@@ -480,6 +526,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
           persist-credentials: false
 
       - uses: actions/setup-go@v7
@@ -487,30 +535,39 @@ jobs:
           go-version-file: go.mod
 
       - name: Configure local module graph
+        if: &lint_core ${{ needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.kind != 'comparison-only' }}
         uses: ./.github/actions/setup-modules
 
-      - name: Check Go module layout
-        run: ./scripts/check --module-layout
-
       - name: Vet
+        if: *lint_core
         run: go vet ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/... ./tests/sdk-interop/...
 
 
       - name: Gofmt check
+        if: *lint_core
         run: sh scripts/check-go.sh format pkg/ cmd/ scripts/ internal/
 
-      - name: Gocyclo check
+      - name: Install Go complexity checker
         run: |
           go install github.com/fzipp/gocyclo/cmd/gocyclo@v0.6.0
           go version -m "$(command -v gocyclo)"
-          sh scripts/check-go.sh complexity pkg/ cmd/ scripts/ internal/
+
+      - name: Gocyclo check
+        if: *lint_core
+        run: sh scripts/check-go.sh complexity pkg/ cmd/ scripts/ internal/
+
+      - name: Check independent Go modules
+        env:
+          EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: ./scripts/check --independent --base "$EVENT_BASE_SHA"
 
       - name: Build
+        if: *lint_core
         run: go build ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/... ./tests/sdk-interop/...
 
   race:
     needs: pr-test-scope
-    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.go != 'skip') }}
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.go != 'skip') && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.compiler_race != 'skip') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -541,6 +598,11 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            pkg/lux/pg/go.mod
+            pkg/lux/nats/go.mod
+            scripts/test-codegen-shard.sh
 
       - name: Configure local module graph
         uses: ./.github/actions/setup-modules
@@ -558,7 +620,7 @@ jobs:
 
   runtime-race:
     needs: pr-test-scope
-    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.go != 'skip') }}
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.go != 'skip') && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.runtime_race != 'skip') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -686,6 +748,7 @@ jobs:
           go-version-file: go.mod
 
       - name: Test performance gate
+        if: ${{ !(github.event_name == 'pull_request' && needs.pr-test-scope.result == 'success' && needs.pr-test-scope.outputs.kind == 'benchmark-only') }}
         run: GOWORK=off go test ./scripts/benchgate ./scripts/benchscope ./scripts/benchplan ./scripts/benchrun ./internal/benchlayout -count=1
 
       - name: Select affected benchmark packages
@@ -738,12 +801,24 @@ jobs:
           else
             echo "run=false" >> "${GITHUB_OUTPUT}"
             echo "No benchmarked package has production changes in its dependency graph."
+            if [[ "${GITHUB_EVENT_NAME:-pull_request}" == pull_request ]]; then
+              while IFS= read -r path; do
+                case "$path" in
+                  *_test.go) ;;
+                  scripts/benchrun/*.go|scripts/benchplan/*.go|scripts/benchscope/*.go|internal/benchlayout/*.go|scripts/setup-modules.sh|.github/workflows/test.yml)
+                    echo "probe=true" >> "${GITHUB_OUTPUT}"
+                    break
+                    ;;
+                esac
+              done < .tmp/changed-files.txt
+            fi
           fi
 
       - name: Discover and plan benchmark batches
         id: benchmark_plan
-        if: steps.benchmark_scope.outputs.run == 'true'
+        if: steps.benchmark_scope.outputs.run == 'true' || steps.benchmark_scope.outputs.probe == 'true'
         env:
+          PERFORMANCE_PROBE: ${{ steps.benchmark_scope.outputs.probe == 'true' }}
           TMPDIR: ${{ github.workspace }}/.tmp/test-tmp
           RUN_ATTEMPT: ${{ github.run_attempt }}
           LUXO_BENCHMARK_LAYOUT: ${{ github.event_name == 'workflow_dispatch' && inputs.performance_layout || 'stock' }}
@@ -751,58 +826,125 @@ jobs:
           set -euo pipefail
           mkdir -p .tmp/base/.tmp .tmp/head/.tmp
           mkdir -p .tmp/bin .tmp/test-tmp .tmp/benchmark-inventory/base .tmp/benchmark-inventory/head
+          GOWORK=off go build -o .tmp/bin/benchplan ./scripts/benchplan
           .tmp/bin/benchrun performance-profile > .tmp/benchmark-compile-profile.txt
+          packages=.tmp/benchmark-packages.txt
+          discovery_filter=.
+          probe_profile=
+          if [[ "${PERFORMANCE_PROBE:-false}" == true ]]; then
+            # This fixture exercises the split PG module and an isolated overlay without connecting to a database.
+            packages=.tmp/benchmark-probe-packages.txt
+            printf '%s\n' pkg/lux/pg > "$packages"
+            discovery_filter='^BenchmarkDurationWriteReject$'
+            probe_profile=pg-duration-write-reject
+          fi
+          # Compare only reviewed PR inventories from the standard toolchain.
+          plan_args=("$packages" .tmp/benchmark-inventory .tmp/benchmark-plan)
+          if [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
+            if [[ -z "$probe_profile" && -z "${GOFLAGS:-}" && "${LUXO_BENCHMARK_LAYOUT:-stock}" == stock &&
+                  "$(GOWORK=off go env GOVERSION GOOS GOARCH GOFLAGS GOEXPERIMENT GO_EXTLINK_ENABLED)" == $'go1.27.4\nlinux\namd64' ]]; then
+              plan_args=(--pr --compare-images "${plan_args[@]}")
+            else
+              plan_args=(--pr "${plan_args[@]}")
+            fi
+          fi
           record_inventory() {
             local revision="$1" binaries="$2" package="$3" stem="$4" profile="${5:-default}" filter="${6:-.}"
+            local count="${7:-1}"
             .tmp/bin/benchrun run-performance ".tmp/${revision}" "$binaries" "$package" "$profile" \
               -test.run='^$' -test.bench="$filter" -test.benchmem -test.benchtime=1x \
-              -test.count=1 -test.cpu=2 -test.timeout=180s > "$stem.raw.log"
-            GOWORK=off go run ./scripts/benchplan --normalize "$stem.raw.log" "$stem.log"
+              -test.count="$count" -test.cpu=2 -test.timeout=180s > "$stem.raw.log"
+            .tmp/bin/benchplan --normalize "$stem.raw.log" "$stem.log"
           }
-          while IFS= read -r package; do
-            for revision in base head; do
-              stem=".tmp/benchmark-inventory/${revision}/${package//\//-}"
-              compile=compile-performance
-              if [[ "$revision" == base ]]; then
-                compile=compile-performance-baseline
-              fi
-              .tmp/bin/benchrun "$compile" ".tmp/${revision}" ".tmp/bin/${revision}" "${package}"
-              record_inventory "$revision" ".tmp/bin/${revision}" "$package" "$stem"
-              if [[ "$package" == pkg/lux/rpc ]]; then
-                .tmp/bin/benchrun compile ".tmp/${revision}" ".tmp/bin/ordinary-${revision}" "${package}"
-                record_inventory "$revision" ".tmp/bin/ordinary-${revision}" "$package" "$stem.ordinary"
-                GOWORK=off go run ./scripts/benchplan --verify-equal-inventories "$stem.ordinary.log" "$stem.log"
-              fi
-              specification=$(.tmp/bin/benchrun isolation-profile "$package")
-              if [[ -n "$specification" ]]; then
-                while IFS=$'\t' read -r profile filter extra; do
-                  if [[ -z "$profile" || -z "$filter" || -n "$extra" ]]; then
-                    printf 'Invalid benchmark isolation row for %s\n' "$package" >&2
-                    exit 1
-                  fi
-                  .tmp/bin/benchrun "$compile" ".tmp/${revision}" ".tmp/bin/${revision}" "${package}" "$profile"
-                  case "$profile" in
-                    codec-reader) exclusive_root=BenchmarkElementPayload ;;
-                    codegen-global-receiver) exclusive_root=BenchmarkGlobalReceiverName ;;
-                    luvia-gateway-identity) exclusive_root=BenchmarkGatewayIdentity ;;
-                    *) exclusive_root= ;;
-                  esac
-                  if [[ -n "$exclusive_root" ]]; then
-                    .tmp/bin/benchrun run-performance ".tmp/${revision}" ".tmp/bin/${revision}" "$package" "$profile" \
-                      -test.list='.*' > "$stem.$profile.roots"
-                    test "$(cat "$stem.$profile.roots")" = "$exclusive_root"
-                  fi
-                  record_inventory "$revision" ".tmp/bin/${revision}" "$package" "$stem.$profile" "$profile" "$filter"
-                  GOWORK=off go run ./scripts/benchplan --verify-profile-inventory "$package" "$profile" "$stem.log" "$stem.$profile.log"
-                done <<< "$specification"
-              fi
-            done
-          done < .tmp/benchmark-packages.txt
-          plan_args=(.tmp/benchmark-packages.txt .tmp/benchmark-inventory .tmp/benchmark-plan)
-          if [[ "${GITHUB_EVENT_NAME:-pull_request}" == pull_request ]]; then
-            plan_args=(--pr "${plan_args[@]}")
+          discover_package() {
+            local revision="$1" package="$2"
+            local specification profile filter extra exclusive_root
+            local stem=".tmp/benchmark-inventory/${revision}/${package//\//-}"
+            local compile=compile-performance
+            if [[ "$revision" == base ]]; then
+              compile=compile-performance-baseline
+            fi
+            .tmp/bin/benchrun "$compile" ".tmp/${revision}" ".tmp/bin/${revision}" "${package}"
+            record_inventory "$revision" ".tmp/bin/${revision}" "$package" "$stem" default "$discovery_filter"
+            if [[ "$package" == pkg/lux/rpc ]]; then
+              .tmp/bin/benchrun compile ".tmp/${revision}" ".tmp/bin/ordinary-${revision}" "${package}"
+              record_inventory "$revision" ".tmp/bin/ordinary-${revision}" "$package" "$stem.ordinary"
+              .tmp/bin/benchplan --verify-equal-inventories "$stem.ordinary.log" "$stem.log"
+            fi
+            specification=$(.tmp/bin/benchrun isolation-profile "$package")
+            if [[ -n "$specification" ]]; then
+              while IFS=$'\t' read -r profile filter extra; do
+                if [[ -z "$profile" || -z "$filter" || -n "$extra" ]]; then
+                  printf 'Invalid benchmark isolation row for %s\n' "$package" >&2
+                  exit 1
+                fi
+                if [[ -n "$probe_profile" ]]; then
+                  if [[ "$profile" != "$probe_profile" ]]; then continue; fi
+                  test "$filter" = "$discovery_filter"
+                fi
+                .tmp/bin/benchrun "$compile" ".tmp/${revision}" ".tmp/bin/${revision}" "${package}" "$profile"
+                case "$profile" in
+                  codec-reader) exclusive_root=BenchmarkElementPayload ;;
+                  codegen-global-receiver) exclusive_root=BenchmarkGlobalReceiverName ;;
+                  luvia-gateway-identity) exclusive_root=BenchmarkGatewayIdentity ;;
+                  *) exclusive_root= ;;
+                esac
+                if [[ -n "$exclusive_root" ]]; then
+                  .tmp/bin/benchrun run-performance ".tmp/${revision}" ".tmp/bin/${revision}" "$package" "$profile" \
+                    -test.list='.*' > "$stem.$profile.roots"
+                  test "$(cat "$stem.$profile.roots")" = "$exclusive_root"
+                fi
+                record_inventory "$revision" ".tmp/bin/${revision}" "$package" "$stem.$profile" "$profile" "$filter"
+                .tmp/bin/benchplan --verify-profile-inventory "$package" "$profile" "$stem.log" "$stem.$profile.log"
+              done <<< "$specification"
+            fi
+          }
+          discover_revision() {
+            local revision="$1" package
+            # Limit the two workers, including Go commands started by inventory fixtures.
+            export GOMAXPROCS=2 TMPDIR="$PWD/.tmp/test-tmp/$revision"
+            mkdir -p "$TMPDIR"
+            while IFS= read -r package; do
+              discover_package "$revision" "$package"
+            done < "$packages"
+          }
+          if [[ "${GITHUB_EVENT_NAME:-}" == pull_request && -z "$probe_profile" ]]; then
+            base_log=.tmp/benchmark-inventory/base/discovery.log
+            head_log=.tmp/benchmark-inventory/head/discovery.log
+            discover_revision base > "$base_log" 2>&1 &
+            base_pid=$!
+            discover_revision head > "$head_log" 2>&1 &
+            head_pid=$!
+            base_status=0
+            head_status=0
+            wait "$base_pid" || base_status=$?
+            wait "$head_pid" || head_status=$?
+            cat "$base_log" "$head_log"
+            if (( base_status != 0 || head_status != 0 )); then
+              printf 'Benchmark discovery failed (base=%d, head=%d).\n' "$base_status" "$head_status" >&2
+              exit 1
+            fi
+          else
+            while IFS= read -r package; do
+              for revision in base head; do
+                discover_package "$revision" "$package"
+              done
+            done < "$packages"
           fi
-          matrix=$(GOWORK=off go run ./scripts/benchplan "${plan_args[@]}")
+          matrix=$(.tmp/bin/benchplan "${plan_args[@]}")
+          if [[ -n "$probe_profile" ]]; then
+            # These samples check the tooling contract at one iteration. They never enter benchstat or its gates.
+            probe=.tmp/benchmark-plan/shard-01
+            .tmp/bin/benchplan --verify-profile-batch primary "$probe.json" "$probe.tsv"
+            probe_filter='^(BenchmarkDurationWriteReject)$'
+            test "$(cat "$probe.tsv")" = "$(printf 'pkg/lux/pg\t%s\t%s' "$probe_profile" "$probe_filter")"
+            for revision in base head; do
+              record_inventory "$revision" ".tmp/bin/${revision}" pkg/lux/pg ".tmp/probe-$revision" "$probe_profile" "$probe_filter" 10
+            done
+            .tmp/bin/benchplan --verify "$probe.json" .tmp/probe-base.log .tmp/probe-head.log
+            echo "Benchmark tooling probe passed."
+            exit 0
+          fi
           echo "matrix=${matrix}" >> "${GITHUB_OUTPUT}"
           echo "artifact=benchmark-plan-${RUN_ATTEMPT}" >> "${GITHUB_OUTPUT}"
 
@@ -1064,11 +1206,17 @@ jobs:
             .tmp/benchmark-confirmation-expected.json
 
   performance:
-    needs: [pr-test-scope, performance-scope, performance-samples]
+    needs: [pr-test-scope, project-checks, performance-scope, performance-samples]
     if: always() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.performance != 'skip')))
     runs-on: ubuntu-latest
     permissions: {}
     steps:
+      - name: Require benchmark tooling tests
+        if: ${{ github.event_name == 'pull_request' && needs.pr-test-scope.result == 'success' && needs.pr-test-scope.outputs.kind == 'benchmark-only' }}
+        env:
+          PROJECT_CHECKS_RESULT: ${{ needs.project-checks.result }}
+        run: test "${PROJECT_CHECKS_RESULT}" = success
+
       - name: Require every selected benchmark batch
         env:
           SCOPE_RESULT: ${{ needs.performance-scope.result }}
@@ -1094,8 +1242,7 @@ jobs:
           persist-credentials: false
 
       - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
+        with: *fixture_go_inputs
 
       - name: Configure local module graph
         uses: ./.github/actions/setup-modules
@@ -1104,6 +1251,10 @@ jobs:
         run: |
           mkdir -p .tmp
           go build -o .tmp/luxo ./cmd/luxo
+
+      - name: Check generated Go interoperability fixture
+        if: ${{ github.event_name != 'pull_request' || needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.kind != 'go-only' }}
+        run: go test ./tests/sdk-interop/... -count=1
 
       - name: Generate and compile an external project
         run: |
@@ -1115,17 +1266,39 @@ jobs:
 
   fuzz:
     needs: pr-test-scope
-    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.go != 'skip') }}
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.go != 'skip') && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.fuzz != 'skip') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 2
           persist-credentials: false
 
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+
+      - name: Check fuzz dependencies in the tested merge
+        id: dependencies
+        if: ${{ github.event_name == 'pull_request' && needs.pr-test-scope.result == 'success' && (needs.pr-test-scope.outputs.kind == 'go-interop' || needs.pr-test-scope.outputs.kind == 'go-only') }}
+        run: |
+          set -euo pipefail
+          # Include the test binary's imports. Missing graph or history leaves
+          # the output unset, so the corresponding fuzz target still runs.
+          for target in lexer parser semantic; do
+            graph=$(go list -mod=readonly -deps -test -f '{{if and .Module .Module.Main}}{{.Dir}}{{end}}' "./pkg/$target") || continue
+            inputs=()
+            root=false
+            while IFS= read -r dir; do
+              [[ -n "$dir" ]] || continue
+              inputs+=("$dir")
+              if [[ "$dir" == "$PWD/pkg/$target" ]]; then root=true; fi
+            done <<< "$graph"
+            if [[ "$root" == true ]] && git --literal-pathspecs diff --quiet --no-ext-diff --no-renames HEAD^1 HEAD -- "${inputs[@]}"; then
+              echo "$target=unchanged" >> "$GITHUB_OUTPUT"
+            fi
+          done
 
       - name: Prepare fuzz diagnostics
         run: |
@@ -1135,16 +1308,19 @@ jobs:
           go env GOOS GOARCH >> .tmp/fuzz/toolchain.txt
 
       - name: Fuzz Lexer
+        if: ${{ steps.dependencies.outputs.lexer != 'unchanged' }}
         run: |
           set -euo pipefail
           go test ./pkg/lexer/ -run='^$' -fuzz='^FuzzLexer$' -fuzztime=2000000x -parallel=4 -timeout=180s 2>&1 | tee .tmp/fuzz/lexer.log
 
       - name: Fuzz Parser
+        if: ${{ steps.dependencies.outputs.parser != 'unchanged' }}
         run: |
           set -euo pipefail
           go test ./pkg/parser/ -run='^$' -fuzz='^FuzzParser$' -fuzztime=2000000x -parallel=4 -timeout=180s 2>&1 | tee .tmp/fuzz/parser.log
 
       - name: Fuzz Semantic
+        if: ${{ steps.dependencies.outputs.semantic != 'unchanged' }}
         run: |
           set -euo pipefail
           go test ./pkg/semantic/ -run='^$' -fuzz='^FuzzAnalyzer$' -fuzztime=2000000x -parallel=4 -timeout=180s 2>&1 | tee .tmp/fuzz/semantic.log
@@ -1169,7 +1345,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: ${{ fromJSON(needs.pr-test-scope.result == 'success' && needs.pr-test-scope.outputs.kind == 'react-only' && '["react"]' || '["client","react","vite-plugin"]') }}
+        package: ${{ fromJSON(needs.pr-test-scope.result == 'success' && (needs.pr-test-scope.outputs.kind == 'react-only' && '["react"]' || github.event_name == 'pull_request' && needs.pr-test-scope.outputs.kind == 'go-interop' && '["vite-plugin"]') || '["client","react","vite-plugin"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -1188,8 +1364,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         if: matrix.package == 'vite-plugin'
-        with:
-          go-version-file: go.mod
+        with: *fixture_go_inputs
 
       - name: Bind candidate modules for generated SDK fixtures
         uses: ./.github/actions/setup-modules
@@ -1259,8 +1434,7 @@ jobs:
           esac
 
       - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
+        with: *fixture_go_inputs
 
       - name: Check mobile SDK examples
         if: needs.pr-test-scope.outputs.kind == 'dart-only' && matrix.dart == '3.13.4'
@@ -1297,12 +1471,9 @@ jobs:
       - name: Test JavaScript and Wasm precision and WebSocket adapter
         if: *sdk_suite
         working-directory: packages/dart
-        run: >-
-          dart test -p node -c dart2js -c dart2wasm -j 1
-          test/int64_test.dart test/int64_codec_test.dart test/int64_json_test.dart
-          test/socket_web_test.dart test/uint64_test.dart test/error_response_test.dart test/json_parameters_test.dart
-          test/http_protocol_test.dart test/codec_metadata_test.dart test/codec_test.dart test/codec_text_test.dart
-          test/unicode_test.dart
+        run: |
+          python3 -B ../../scripts/changed_sdk.py --check-dart-web-metadata
+          dart test -p node -c dart2js -c dart2wasm -j 1 test/web_suite.dart
 
   sdk-kotlin:
     needs: pr-test-scope
@@ -1338,8 +1509,7 @@ jobs:
           cache: gradle
 
       - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
+        with: *fixture_go_inputs
 
       - name: Check mobile SDK examples
         if: needs.pr-test-scope.outputs.kind == 'kotlin-only'
@@ -1360,15 +1530,15 @@ jobs:
         run: ./gradlew build :gradle-plugin:validatePlugins --no-daemon --warning-mode fail
 
       - name: Test generated Kotlin client against Go
-        run: go run ./tests/sdk-interop -run -- ./packages/kotlin/gradlew -p tests/sdk-interop/kotlin build --project-cache-dir .tmp/gradle-cache --no-daemon --warning-mode fail
+        run: go run ./tests/sdk-interop -run -- ./packages/kotlin/gradlew -p tests/sdk-interop/kotlin build --no-daemon --warning-mode fail
 
       - name: Test Kotlin gateway responses, errors and stream terminals
-        run: go run ./tests/sdk-interop -run -gateway -- ./packages/kotlin/gradlew -p tests/sdk-interop/kotlin build --project-cache-dir .tmp/gradle-cache --no-daemon --warning-mode fail
+        run: go run ./tests/sdk-interop -run -gateway -- ./packages/kotlin/gradlew -p tests/sdk-interop/kotlin build --no-daemon --warning-mode fail
 
       - name: Test old Kotlin SDK against new enum services
         run: |
-          go run ./tests/sdk-interop -run -enum-upgrade -- ./packages/kotlin/gradlew -p tests/sdk-interop/kotlin build --project-cache-dir .tmp/gradle-cache --no-daemon --warning-mode fail
-          go run ./tests/sdk-interop -run -enum-upgrade -gateway -- ./packages/kotlin/gradlew -p tests/sdk-interop/kotlin build --project-cache-dir .tmp/gradle-cache --no-daemon --warning-mode fail
+          go run ./tests/sdk-interop -run -enum-upgrade -- ./packages/kotlin/gradlew -p tests/sdk-interop/kotlin build --no-daemon --warning-mode fail
+          go run ./tests/sdk-interop -run -enum-upgrade -gateway -- ./packages/kotlin/gradlew -p tests/sdk-interop/kotlin build --no-daemon --warning-mode fail
 
       - name: Test external Kotlin consumer
         if: *sdk_suite
@@ -1381,10 +1551,10 @@ jobs:
           server_pid=$!
           trap 'kill "${server_pid}"' EXIT
           curl --retry 20 --retry-connrefused --retry-delay 1 -fsS -o /dev/null http://127.0.0.1:18080/luxo.schema.json
-          ../../packages/kotlin/gradlew luxoGenerate build --project-cache-dir .tmp/gradle-cache --no-daemon --warning-mode fail -Pluxo.endpoint=http://127.0.0.1:18080/luxo.schema.json
+          ../../packages/kotlin/gradlew luxoGenerate build --no-daemon --warning-mode fail -Pluxo.endpoint=http://127.0.0.1:18080/luxo.schema.json
           if grep -R -F '!!' .tmp/generated/com/luxo/generated; then
             echo "::error::Generated Kotlin contains a non-null assertion"
             exit 1
           fi
-          ../../packages/kotlin/gradlew build --project-cache-dir .tmp/gradle-cache --configuration-cache --no-daemon --warning-mode fail
-          ../../packages/kotlin/gradlew build --project-cache-dir .tmp/gradle-cache --configuration-cache --no-daemon --warning-mode fail
+          ../../packages/kotlin/gradlew build --configuration-cache --no-daemon --warning-mode fail
+          ../../packages/kotlin/gradlew build --configuration-cache --no-daemon --warning-mode fail

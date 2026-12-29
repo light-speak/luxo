@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/types"
-	"os"
 	"strings"
 	"testing"
 
@@ -141,9 +140,7 @@ func TestUnicodeInferredSchema(t *testing.T){
 }
 
 func TestGeneratedCompoundQueriesPostgres(t *testing.T) {
-	if os.Getenv("LUXO_AUDIT_POSTGRES_URL") == "" {
-		t.Skip("requires an isolated LUXO_AUDIT_POSTGRES_URL")
-	}
+	requireAuditPostgres(t)
 	runGeneratedFixture(t, `
 model Entry @noTime { id: Int @id orderId: Int name: String école: String 𐐨value: String }
 api countEntriesByOrderIdOrName

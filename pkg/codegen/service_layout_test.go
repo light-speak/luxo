@@ -125,3 +125,21 @@ func serviceLayoutFixture(t *testing.T, logical, directory string) *ServiceLayou
 	}
 	return layout
 }
+
+func TestServiceLayoutKeepsGeneratorTargetIndependent(t *testing.T) {
+	layout := serviceLayoutFixture(t, "Post", "post")
+	custom := &GeneratorContext{target: &generatorTarget{sqlDialect: namedTestDialect{}}}
+	mapped := custom.WithServiceLayout(layout)
+	reset := mapped.WithServiceLayout(nil)
+	if custom.ServiceDirectory("Post") != "Post" || mapped.ServiceDirectory("Post") != "post" ||
+		mapped.ServiceDirectory("Users") != "Users" || reset.ServiceDirectory("Post") != "Post" {
+		t.Fatal("mapped package escaped its compilation")
+	}
+	if mapped.WithServiceLayout(layout) != mapped || mapped.databaseDriver() != DriverSQLite || reset.databaseDriver() != DriverSQLite {
+		t.Fatal("service directory mapping must preserve the configured dialect and reuse identical targets")
+	}
+	var empty GeneratorContext
+	if empty.ServiceDirectory("Post") != "Post" || empty.WithServiceLayout(layout).databaseDriver() != DriverPG || defaultGenerator().ServiceDirectory("Post") != "Post" {
+		t.Fatal("unbound generators must keep the default dialect and directory")
+	}
+}

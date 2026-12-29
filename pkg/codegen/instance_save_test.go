@@ -76,7 +76,8 @@ func TestInstanceReceiverNoOp(t *testing.T) {
 `, StableIDs{ModelFields: map[string]map[string]int{"Entry": {"id": 1, "name": 2}, "SavedField": {"id": 1, "save": 2}}})
 }
 
-func TestGeneratedInstanceSavePostgres(t *testing.T) {
+func requireAuditPostgres(t *testing.T) {
+	t.Helper()
 	if os.Getenv("LUXO_AUDIT_POSTGRES_URL") == "" {
 		connection := os.Getenv("LUXO_TEST_DATABASE_URL")
 		if connection == "" {
@@ -84,6 +85,10 @@ func TestGeneratedInstanceSavePostgres(t *testing.T) {
 		}
 		t.Setenv("LUXO_AUDIT_POSTGRES_URL", connection)
 	}
+}
+
+func TestGeneratedInstanceSavePostgres(t *testing.T) {
+	requireAuditPostgres(t)
 	runGeneratedFixture(t, instanceSaveSource, instanceSavePostgresAssertions, instanceSaveIDs())
 }
 

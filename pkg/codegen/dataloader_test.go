@@ -1625,3 +1625,77 @@ func TestFormalEntriesRejectInvalidLoadPrimaryKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestLoaderKeyMetadataFromOneDeclaration(t *testing.T) {
+	fields := []*ast.FieldDecl{
+		{Name: "implicit"},
+		{Name: "userId", Type: &ast.TypeRef{Name: "UUID", Nullable: true}},
+		{Name: "name", Type: &ast.TypeRef{Name: "String"}},
+	}
+	for _, c := range []struct {
+		key, typ string
+		optional bool
+	}{
+		{"userId", "UUID", true}, {"name", "String", false}, {"implicit", "Int", false}, {"unknown", "Int", false},
+	} {
+		if name, nullable := fkType(fields, c.key); name != c.typ || nullable != c.optional {
+			t.Fatalf("key %q: got %s nullable=%t", c.key, name, nullable)
+		}
+	}
+}
+
+func TestLoaderInputsAcrossModelOnlyAndScopedFiles(t *testing.T) {
+	local := &ast.ModelDecl{Name: "Ticket", Directives: []*ast.Directive{{Name: "soft"}}}
+	file := &ast.File{Name: "models.luxo", Models: []*ast.ModelDecl{local}}
+	input := &semantic.Result{Files: []*ast.File{file}}
+	if calls := collectLoadCalls(input); len(calls) != 0 {
+		t.Fatal("model-only file has no load sites", calls)
+	}
+	external := map[string]bool{"Remote": true, "Other": false}
+	inputs := defaultGenerator().collectDataLoaderInputs(input, nil, external)
+	if len(inputs.softModels) != 2 || !inputs.softModels["Ticket"] || !inputs.softModels["Remote"] || external["Ticket"] {
+		t.Fatal("local and remote soft-delete flags were not collected independently", inputs.softModels, external)
+	}
+	source := analyzePermissionFixture(t, `
+model Article @noTime {
+ id: Int @id
+ scope guarded = limit(Flag.load(42)?.value ?: 1)
+}
+model Flag @noTime { id: Int @id value: Int }
+api deleteArticles(): Int @scope(guarded)
+`)
+	if len(source.Errors) > 0 {
+		t.Fatal(source.Errors)
+	}
+	model := source.Files[0]
+	apis := model.APIs
+	model.APIs = nil
+	if sites := indexScopeLoads(source.Files); len(sites) != 0 {
+		t.Fatal("unused scope was indexed", sites)
+	}
+	source.Files = append(source.Files, &ast.File{Name: "api.luxo", APIs: apis})
+	if calls := collectLoadCalls(source); len(calls) != 1 || calls[0].modelName != "Flag" {
+		t.Fatal("missing cross-file scope loader", calls)
+	}
+
+}
+
+func TestBodylessScopeWithoutLoadKeepsCollectionEmpty(t *testing.T) {
+	input := analyzePermissionFixture(t, `
+model Article @noTime {
+ id: Int @id
+ scope active = where(id > 0)
+}
+api deleteArticles(): Int @scope(active)
+`)
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	if n := testing.AllocsPerRun(20, func() {
+		if calls := collectLoadCalls(input); len(calls) != 0 {
+			t.Fatalf("unexpected loaders: %v", calls)
+		}
+	}); n != 0 {
+		t.Fatalf("unused loader state allocated %.1f times", n)
+	}
+}

@@ -26,7 +26,7 @@ Commands / 命令:
   context [name]     Find declarations and field usage / 查声明和字段使用位置
   changes            Export differences between app revisions / 导出应用版本差异
   gen                Generate Go code / 生成 Go 代码
-  test [TestName]    Run application Go tests / 运行应用的 Go 测试
+  test [TestName...] Run application Go tests / 运行应用的 Go 测试
   rpc verify         Verify compiled service contracts / 核对服务间的 RPC 契约
   run                Start server / 启动服务
   deploy <target>    Generate deploy files / 生成部署文件`,

@@ -23,3 +23,7 @@ func appTestGroupSignalError(err error) error {
 	}
 	return err
 }
+
+func execAppTestBinary(args []string) error {
+	return syscall.Exec(args[0], args, os.Environ())
+}

@@ -11,7 +11,8 @@ plan='{"plan":{"target":"target-revision","decisions":[
 ]}}'
 
 classify() {
-  jq -s --arg run target-run --argjson code "$1" --slurpfile plan <(printf '%s\n' "$plan") -f "$classifier"
+  jq -s --arg run target-run --argjson code "$1" --arg teardown_package checks \
+    --slurpfile plan <(printf '%s\n' "$plan") -f "$classifier"
 }
 
 check() {
@@ -23,12 +24,20 @@ check() {
       --argjson extra "$extra_events" '
       def event($action): {Action: $action, Package: "checks"};
       def test($name; $result): (event("run"), event($result)) + {Test: $name};
+      def teardown: event("output") + {Output: "luxo-shadow: teardown completed\n"};
       $extra[],
       event("start"),
-      test("TestGreeting"; $greeting),
-      test("TestStatus"; $status),
-      (if $mode == "fail" or $mode == "build-fail" or $mode == "mixed-cache" then
-        event("output") + {Output: "luxo-shadow: teardown completed\n"} else empty end),
+      (if $mode == "early-marker" then teardown else empty end),
+      (if $mode == "test-end-before-start" then
+        [test("TestGreeting"; $greeting)] | reverse[]
+      elif $mode != "empty-checks" then test("TestGreeting"; $greeting) else empty end),
+      (if $mode != "empty-checks" then test("TestStatus"; $status) else empty end),
+      (if $mode == "end-before-marker" then event($package) else empty end),
+      (if $mode == "suite" or $mode == "fail-suite" or $mode == "missing-marker"
+          or $mode == "empty-checks" or $mode == "early-marker" then empty
+       else teardown
+       end),
+      (if $mode == "duplicate-marker" then teardown else empty end),
       (if $mode == "cached" then
         event("output") + {Output: "ok  \tchecks\t(cached)\n"}
       elif $mode == "cached-coverage" then
@@ -40,7 +49,8 @@ check() {
         event("output") + {Output: "application response\t(cached)\n"},
         event("output") + {Output: "ok  \tchecks\t0.001s\n"}
       else empty end),
-      event($package)
+      (if $mode == "duplicate-end" then event($package) else empty end),
+      (if $mode != "end-before-marker" then event($package) else empty end)
     ' | classify "$code"
   )
   if ! jq -e --arg suite "$expected_suite" --argjson receipts "$expected_receipts" '
@@ -59,7 +69,8 @@ check pass       0 pass pass pass passed     "$passed"
 check fail       1 fail fail pass failed     "$failed"
 check fail-suite 1 fail fail pass incomplete "$failed"
 check suite      1 fail pass pass incomplete "$passed"
-check skip       0 pass pass skip passed     '{"checks/TestGreeting":true}'
+check missing-marker 0 pass pass pass incomplete "$passed"
+check skip       0 pass pass skip incomplete '{"checks/TestGreeting":true}'
 check cached     0 pass pass pass passed     '{}'
 check cached-coverage  0 pass pass pass passed '{}'
 check fresh-coverage   0 pass pass pass passed "$passed"
@@ -88,4 +99,17 @@ check unfinished 0 pass pass pass incomplete "$passed" \
   '[{"Package":"other","Action":"start"}]'
 check unknown-event 0 pass pass pass incomplete "$passed" \
   '[{"ImportPath":"other.test","Action":"unknown"}]'
+check no-test-package 0 pass pass pass passed "$passed" \
+  '[{"Package":"other","Action":"start"},{"Package":"other","Action":"skip"}]'
+check empty-checks 0 pass pass pass incomplete '{}'
+check empty-checks 0 skip pass pass incomplete '{}'
+check protocol-package-skip 0 skip pass pass incomplete "$passed"
+check early-marker 0 pass pass pass incomplete "$passed"
+check duplicate-marker 0 pass pass pass incomplete "$passed"
+check end-before-marker 0 pass pass pass incomplete "$passed"
+check duplicate-end 0 pass pass pass incomplete "$passed"
+check test-end-before-start 0 pass pass pass incomplete '{"checks/TestStatus":true}'
+
+without_checks=$(printf '%s\n' '{"Package":"other","Action":"start"}' '{"Package":"other","Action":"skip"}' | classify 0)
+jq -e '.suite.status == "incomplete" and .results == {}' <<< "$without_checks" >/dev/null
 printf 'Receipt checks passed\n'

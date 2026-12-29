@@ -205,6 +205,12 @@ func (p *packageRun) finishTest(event goEvent, result outcome) error {
 		return nil
 	}
 	if results, ok := p.overlapping[root]; ok {
+		if result == failed && len(children.failed) != 0 {
+			// Earlier failures could belong to the instance that just finished.
+			// Preserve child failures reported after this parent result.
+			children.failed = nil
+			p.children[root] = children
+		}
 		return p.finishOverlappingTests(event.Package, root, append(results, result), children)
 	}
 	if children.pending != 0 {
@@ -349,9 +355,7 @@ func (s *Summary) appendPackage(name string, pkg *packageRun) error {
 
 func (s *Summary) appendFailedSubtests(pkgName string, pkg *packageRun) {
 	for root, children := range pkg.children {
-		// A subtest could belong to an overlapping instance that already
-		// has a failed top-level result.
-		if pkg.running[root] == 0 || slices.Contains(pkg.overlapping[root], failed) {
+		if pkg.running[root] == 0 {
 			continue
 		}
 		for _, name := range children.failed {

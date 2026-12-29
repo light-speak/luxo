@@ -3,6 +3,7 @@ package lockfile
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/light-speak/luxo/internal/wire"
@@ -96,6 +97,34 @@ func TestRejectUnknownFieldMetadataBeforeAndAfterSerialization(t *testing.T) {
 		if lock, err := Load(path); err == nil || lock != nil {
 			t.Fatalf("loaded %s", tc.member)
 		}
+	}
+}
+
+func TestFieldMetadataErrorsPrecedeIdentifierErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		bad  Field
+		want string
+	}{
+		{"type", Field{ID: 1, Type: "Undeclared"}, "M.broken has unknown type"},
+		{"default", Field{ID: 1, Type: "Int", FieldOptions: &FieldOptions{Missing: Missing{Default: "false"}}}, "invalid field metadata for M.broken"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lf := snapshotFixture()
+			lf.Models["M"].Fields = map[string]Field{
+				"badID":  {ID: -1, Type: "Int"},
+				"broken": tc.bad,
+			}
+			for range 32 {
+				if err := lf.Validate(); err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("wanted %q before the ID error, got %v", tc.want, err)
+				}
+			}
+			lf.Models["M"].Fields["broken"] = Field{ID: 1, Type: "Int"}
+			if err := lf.Validate(); err == nil || !strings.Contains(err.Error(), "M ID -1 is outside") {
+				t.Fatalf("ID error after fixing metadata: %v", err)
+			}
+		})
 	}
 }
 

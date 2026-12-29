@@ -32,7 +32,7 @@ func (a *Analyzer) rejectSaveQueryReceiver(member *ast.MemberExpr, receiver *Res
 }
 
 func (a *Analyzer) rejectInstanceQueryReceiver(member *ast.MemberExpr, receiver *ResolvedType, scope *Scope) bool {
-	if a.callTarget != member || receiver.Kind != TypeModel || receiver.IsList || !inferred.RequiresModelQueryReceiver(member.Field) {
+	if a.callTarget() != member || receiver.Kind != TypeModel || receiver.IsList || !inferred.RequiresModelQueryReceiver(member.Field) {
 		return false
 	}
 	if name, ok := member.Object.(*ast.Ident); ok {

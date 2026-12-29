@@ -28,8 +28,8 @@ func checkGeneratedFilesAtRootWithOptions(ctx context.Context, root *os.Root, op
 		}
 		return fmt.Errorf("unfinished generation in %s; run luxo gen before checking", generationTransactionPath)
 	}
-	plan := generationPlan{project: root}
-	if _, _, err := planGenerationWithOptions(&plan, options); err != nil {
+	var plan generationPlan
+	if _, _, err := planGenerationWithOptions(root, &plan, options); err != nil {
 		return err
 	}
 	if err := checkGenerationProject(root); err != nil {

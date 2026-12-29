@@ -980,20 +980,18 @@ Wasm. It does not import `dart:html` or add reflection to the binary codec.
 Typed-data views preserve their byte offset and length when sent. Remote close
 events complete the message stream so pending calls report a network error.
 
-To reproduce CI, run these commands from this package directory with Node
-26.9.0, once with Dart 3.13.0 and once with Dart 3.13.4.
+To reproduce CI, use `packages/dart` in the Luxo repository with Python 3 and
+Node 26.9.0. Run once with Dart 3.13.0 and once with Dart 3.13.4.
 
 ```bash
 dart pub get
 dart analyze --fatal-infos
-dart test --concurrency=1
-dart test -p node -c dart2js -c dart2wasm -j 1 \
-  test/int64_test.dart test/int64_codec_test.dart test/int64_json_test.dart \
-  test/socket_web_test.dart test/uint64_test.dart test/error_response_test.dart \
-  test/json_parameters_test.dart test/http_protocol_test.dart \
-  test/codec_metadata_test.dart test/codec_test.dart test/codec_text_test.dart \
-  test/unicode_test.dart
+dart test --concurrency=2
+python3 -B ../../scripts/changed_sdk.py --check-dart-web-metadata
+dart test -p node -c dart2js -c dart2wasm -j 1 test/web_suite.dart
 ```
+
+The Node suite groups the same tests into one entry point per compiler. For a single file, replace `test/web_suite.dart` with its original path, such as `test/socket_web_test.dart`.
 
 VM tests also compile real JS/Wasm consumers and execute JSON/binary calls,
 full-width request IDs, counter exhaustion, pre-send parameter rejection,

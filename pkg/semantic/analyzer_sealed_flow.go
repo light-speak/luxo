@@ -328,7 +328,7 @@ func sealedProofLoop(loop *ast.ForStmt, name string, result bool, mode sealedBlo
 func sealedProofWhen(expr *ast.WhenExpr, name string) sealedFlow {
 	pending := sealedProofExpr(expr.Subject, name)
 	var selected sealedFlow
-	if isChannelSelect(expr) {
+	if IsChannelSelect(expr) {
 		for _, branch := range expr.Branches {
 			pending = pending.then(sealedProofExpr(branch.Condition, name))
 			selected = selected.either(sealedProofBranch(branch.Body, name, true))

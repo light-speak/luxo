@@ -153,3 +153,40 @@ func requireRuntimeEntries(t *testing.T, graph *Graph, wantClock, wantRandom []s
 		t.Fatalf("clock entries = %v, want %v; random entries = %v, want %v", clock, wantClock, random, wantRandom)
 	}
 }
+
+func TestRuntimeEntriesRecognizeCompetingReceivesOnOneChannel(t *testing.T) {
+	g := fixture(t, "jobs", `
+api choose(): Int {
+ val ch: Channel<Int> = Channel(1)
+ ch <- 42
+ return when {
+  <-ch -> { 1 }
+  <-ch -> { 2 }
+  else -> 0
+ }
+}
+api plain(n: Int): Int { return when n { 1 -> 2 2 -> 1 else -> 0 } }
+`)
+	clock, random, async := g.RuntimeEntries()
+	if len(clock) != 0 || len(random) != 0 || !slices.Equal(async, []string{"api:jobs/choose"}) {
+		t.Fatalf("clock = %v, random = %v, scheduling = %v", clock, random, async)
+	}
+}
+
+func TestIsolatedRuntimeRootKeepsEntryResultsIndependent(t *testing.T) {
+	g := fixture(t, "jobs", `
+fn unused() { async { print(1) } }
+api submit(): Int @native
+`)
+	if _, _, async := g.RuntimeEntries(); len(async) != 0 {
+		t.Fatalf("unused work reached %v", async)
+	}
+	first := g.UnresolvedEntries()
+	if !slices.Equal(first, []string{"api:jobs/submit"}) {
+		t.Fatal(first)
+	}
+	first[0] = "changed by caller"
+	if next := g.UnresolvedEntries(); !slices.Equal(next, []string{"api:jobs/submit"}) {
+		t.Fatalf("a previous result changed the graph: %v", next)
+	}
+}

@@ -49,8 +49,11 @@ tasks.test {
     inputs.file(rootProject.file("../../pkg/lux/codec/testdata/protocol-v1.json"))
     inputs.files(rootProject.file("gradlew"), rootProject.file("gradlew.bat"),
         rootProject.file("gradle/wrapper/gradle-wrapper.properties"), rootProject.file("gradle/wrapper/gradle-wrapper.jar"))
+    inputs.property("fixtureGradleVersion", gradle.gradleVersion)
     doFirst {
         systemProperty("luxo.testPluginJar", rootProject.tasks.named<Jar>("jar").get().archiveFile.get().asFile.absolutePath)
+        systemProperty("luxo.testGradleHome", requireNotNull(gradle.gradleHomeDir).absolutePath)
+        systemProperty("luxo.testGradleVersion", gradle.gradleVersion)
         systemProperty("luxo.testGradleUserHome", gradle.gradleUserHomeDir.absolutePath)
         systemProperty("luxo.testGradlePluginJar", tasks.jar.get().archiveFile.get().asFile.absolutePath)
         systemProperty("luxo.testRootProjectDir", rootProject.projectDir.absolutePath)

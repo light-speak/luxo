@@ -54,7 +54,7 @@ const (
 // A query method keeps the same builder. Passing it as a value can introduce
 // another name that changes the offset before the next write.
 func (a *Analyzer) invalidateSharedOffset(id *ast.Ident, symbol *Symbol) {
-	if member, ok := a.callTarget.(*ast.MemberExpr); !ok || member.Object != id || !isQueryMethod(member.Field) {
+	if member, ok := a.callTarget().(*ast.MemberExpr); !ok || member.Object != id || !isQueryMethod(member.Field) {
 		symbol.queryBounds = 0
 	}
 }
@@ -66,7 +66,7 @@ func (a *Analyzer) trackQueryBuilderUse(call *ast.CallExpr, scope *Scope) {
 	if !ok || !member.Object.IsQueryBuilderType() {
 		return
 	}
-	if next, chained := a.callTarget.(*ast.MemberExpr); member.Field != "offset" && chained && next.Object == call {
+	if next, chained := a.callTarget().(*ast.MemberExpr); member.Field != "offset" && chained && next.Object == call {
 		return
 	}
 	forgetPreviousOffset(member.Object, scope)
