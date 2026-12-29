@@ -18,6 +18,10 @@ The [support desk fixture](../assets/supportdesk/support.luxo) shows a generated
 
 If `luxo context --help` lists `--behavior`, use `luxo context --behavior` with an entry or field ID such as `api:shop/listOrders` or `field:shop/Order.status`. For a field, follow `behavior.entries[].id` and `uses` to the relevant source locations. Run a second query with `--from <known-good-revision>` to compare with a baseline. Check `behavior.incomplete`, `behavior.unresolvedEntries` and `storage[].unknown`. For an `unknown` step whose `value` is `"native"`, read the Go implementation. Open any requirements linked from the optional root `luxo.contracts.json`, run the associated tests and verify runtime effects separately.
 
+## Run an application test
+
+If the installed CLI lists `luxo test`, run `luxo test TestName --json` from the application module for an exact top-level Go test. To check several tests at once, pass their names in a single command, such as `luxo test TestCreate TestCancel --json`. Use `--gen` only when the task calls for regenerating files. Omit all names for the module suite. Read the exit code, `status` and package-qualified test names. Treat missing, skipped or incomplete results as unverified. Report the selected scope separately from a full run. `luxo changes tests` only plans a comparison.
+
 ## Keep data and compatibility
 
 Run `luxo lint --json` and `luxo context <name>` with the project compiler. Use `luxo gen --check` to verify generated files. With two generated v3 application snapshots, `luxo changes --base-dir <base> --target-dir <target>` prints a JSON report. Read `unknowns` and check `implementation` for hand-written code changes even if there is no `behavior` item. If contract references are invalid, check the IDs in the affected snapshot's `luxo.contracts.json` before relying on `affected`. Confirm the actual deployment separately.

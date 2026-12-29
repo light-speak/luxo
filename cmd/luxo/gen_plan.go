@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -26,6 +27,10 @@ type generationNotice struct {
 // Use the writer lock for preparation as well as publication. Stable IDs and
 // stale output decisions must describe the same prior generation.
 func executeGenerationPlan(ctx context.Context, prepare func(*generationPlan) error) error {
+	return executeGenerationPlanWithOutput(ctx, os.Stdout, prepare)
+}
+
+func executeGenerationPlanWithOutput(ctx context.Context, output io.Writer, prepare func(*generationPlan) error) error {
 	var plan generationPlan
 	if err := withGenerationProject(ctx, func(root *os.Root) error {
 		if err := prepare(&plan); err != nil {
@@ -39,12 +44,12 @@ func executeGenerationPlan(ctx context.Context, prepare func(*generationPlan) er
 		return err
 	}
 	for _, notice := range plan.notices {
-		writeGenerationNotice(notice)
+		writeGenerationNotice(output, notice)
 	}
 	return nil
 }
 
-func writeGenerationNotice(notice generationNotice) {
+func writeGenerationNotice(output io.Writer, notice generationNotice) {
 	var storage [256]byte
 	line := storage[:0]
 	if size := len(notice.mark) + len(notice.path) + 4; size > len(storage) {
@@ -55,7 +60,7 @@ func writeGenerationNotice(notice generationNotice) {
 	line = append(line, ' ')
 	line = append(line, notice.path...)
 	line = append(line, '\n')
-	_, _ = os.Stdout.Write(line)
+	_, _ = output.Write(line)
 }
 
 // Planning uses cwd-relative paths; publication must use that same locked root.

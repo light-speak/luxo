@@ -60,15 +60,16 @@ func runGen(cmd *cobra.Command, _ []string) error {
 	if cmd != nil && cmd.Context() != nil {
 		ctx = cmd.Context()
 	}
+	options := generationOptions{allowBreaking: allowBreaking, baseLockPath: baseLockPath}
 	if checkGeneration {
-		return checkGeneratedFiles(ctx)
+		if err := checkGeneratedFilesWithOptions(ctx, options); err != nil {
+			return err
+		}
+		fmt.Println("Generated outputs match / 生成产物与源码一致")
+		return nil
 	}
-	var total, origins int
-	if err := executeGenerationPlan(ctx, func(plan *generationPlan) error {
-		var err error
-		total, origins, err = planGeneration(plan)
-		return err
-	}); err != nil {
+	total, origins, err := generateProject(ctx, os.Stdout, options)
+	if err != nil {
 		return err
 	}
 	green := "\033[32m"
@@ -80,8 +81,31 @@ func runGen(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-func planGeneration(plan *generationPlan) (int, int, error) {
-	backends, err := generationBackends()
+type generationOptions struct {
+	allowBreaking bool
+	baseLockPath  string
+	observePlan   func(*generationPlan)
+}
+
+func generateProject(ctx context.Context, output io.Writer, options generationOptions) (total, origins int, err error) {
+	err = executeGenerationPlanWithOutput(ctx, output, func(plan *generationPlan) error {
+		var planErr error
+		total, origins, planErr = planGenerationWithOptions(plan, options)
+		return planErr
+	})
+	return total, origins, err
+}
+
+func planGenerationWithOptions(plan *generationPlan, options generationOptions) (int, int, error) {
+	// Generation can run before application tests in the same process. Do not
+	// export the application's credentials or tool settings to child processes.
+	values, err := luxenv.ReadFile(".env")
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return 0, 0, fmt.Errorf("load generation environment: %w", err)
+	}
+	get := func(key string) string { return luxenv.GetOrDefault(key, values[key]) }
+	driver := get("DATABASE_DRIVER")
+	backends, err := selectGenerationBackends(get)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -104,7 +128,7 @@ func planGeneration(plan *generationPlan) (int, int, error) {
 		return 0, 0, err
 	}
 
-	if err := checkStoredEncryption(result); err != nil {
+	if err := checkStoredEncryption(result, driver); err != nil {
 		return 0, 0, err
 	}
 	modulePath, err := goModulePath()
@@ -112,13 +136,13 @@ func planGeneration(plan *generationPlan) (int, int, error) {
 		return 0, 0, err
 	}
 
-	lf, contract, err := plan.prepareUpdatedLockFile(files)
+	lf, contract, err := plan.prepareUpdatedLockFileWithOptions(files, options)
 	if err != nil {
 		return 0, 0, err
 	}
 
 	ids := lf.IDs()
-	generator, err := contract.NewGenerator(ids, codegen.DBDriver(os.Getenv("DATABASE_DRIVER")), modulePath)
+	generator, err := contract.NewGenerator(ids, codegen.DBDriver(driver), modulePath)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -146,10 +170,13 @@ func planGeneration(plan *generationPlan) (int, int, error) {
 		return 0, 0, fmt.Errorf("encode luxo.lock: %w", err)
 	}
 	plan.write("luxo.lock", lockData, replaceGeneratedFile, "save luxo.lock / 保存 luxo.lock 失败", generatedFileReady)
+	if options.observePlan != nil {
+		options.observePlan(plan)
+	}
 	return totalFiles, len(schemaFiles), nil
 }
 
-func checkStoredEncryption(result *semantic.Result) error {
+func checkStoredEncryption(result *semantic.Result, driver string) error {
 	const path = "migrations/.state.json"
 	state, err := codegen.LoadState(path)
 	if err != nil {
@@ -158,7 +185,7 @@ func checkStoredEncryption(result *semantic.Result) error {
 	if !state.HasEncryptedColumns() {
 		return nil
 	}
-	dialect, err := loadDialect()
+	dialect, err := dialectForDriver(driver)
 	if err != nil {
 		return err
 	}
@@ -220,12 +247,16 @@ func generationBackends() (codegen.EntryBackends, error) {
 	if err := loadGenerationEnvironment(".env"); err != nil {
 		return codegen.EntryBackends{}, err
 	}
+	return selectGenerationBackends(os.Getenv)
+}
+
+func selectGenerationBackends(get func(string) string) (codegen.EntryBackends, error) {
 	selected := codegen.EntryBackends{
-		Events: os.Getenv("LUXO_EVENT_BACKEND"),
-		Queue:  os.Getenv("LUXO_QUEUE_BACKEND"),
-		Cache:  os.Getenv("LUXO_CACHE_BACKEND"),
+		Events: get("LUXO_EVENT_BACKEND"),
+		Queue:  get("LUXO_QUEUE_BACKEND"),
+		Cache:  get("LUXO_CACHE_BACKEND"),
 	}
-	if backend := os.Getenv("LUXO_RATE_LIMIT_BACKEND"); backend != "" {
+	if backend := get("LUXO_RATE_LIMIT_BACKEND"); backend != "" {
 		return selectRateLimit(selected, backend)
 	}
 	return selected, nil
@@ -332,7 +363,7 @@ func loadCachePolicies(path string) (*cachepolicy.Catalog, error) {
 	return cachepolicy.Load(path)
 }
 
-func (p *generationPlan) prepareUpdatedLockFile(files []*ast.File) (*lockfile.LockFile, *codegen.WirePlan, error) {
+func (p *generationPlan) prepareUpdatedLockFileWithOptions(files []*ast.File, options generationOptions) (*lockfile.LockFile, *codegen.WirePlan, error) {
 	lf, input, err := lockfile.LoadSnapshot("luxo.lock")
 	if err != nil {
 		return nil, nil, fmt.Errorf("load luxo.lock: %w", err)
@@ -341,16 +372,16 @@ func (p *generationPlan) prepareUpdatedLockFile(files []*ast.File) (*lockfile.Lo
 	if err != nil {
 		return nil, nil, fmt.Errorf("compile wire contract: %w", err)
 	}
-	if err := validateWireCompatibility(lf, plan.Catalog, allowBreaking); err != nil {
+	if err := validateWireCompatibility(lf, plan.Catalog, options.allowBreaking); err != nil {
 		return nil, nil, err
 	}
 	var base *lockfile.LockFile
-	if baseLockPath != "" {
-		base, err = lockfile.LoadExisting(baseLockPath)
+	if options.baseLockPath != "" {
+		base, err = lockfile.LoadExisting(options.baseLockPath)
 		if err != nil {
-			return nil, nil, fmt.Errorf("load baseline %s: %w", baseLockPath, err)
+			return nil, nil, fmt.Errorf("load baseline %s: %w", options.baseLockPath, err)
 		}
-		if err := validateWireCompatibility(base, plan.Catalog, allowBreaking); err != nil {
+		if err := validateWireCompatibility(base, plan.Catalog, options.allowBreaking); err != nil {
 			return nil, nil, err
 		}
 	}

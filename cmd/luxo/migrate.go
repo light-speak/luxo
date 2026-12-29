@@ -727,6 +727,10 @@ func runMigrateStatus(cmd *cobra.Command, args []string) error {
 // loadDialect returns the SQL dialect based on DATABASE_DRIVER env.
 func loadDialect() (lux.Dialect, error) {
 	driver, _ := env.Get("DATABASE_DRIVER")
+	return dialectForDriver(driver)
+}
+
+func dialectForDriver(driver string) (lux.Dialect, error) {
 	switch driver {
 	case "", "pg", "postgres", "postgresql":
 		return pg.Dialect{}, nil

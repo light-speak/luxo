@@ -9,6 +9,33 @@ import (
 	"testing"
 )
 
+func TestReadFileDoesNotExportValues(t *testing.T) {
+	t.Setenv("LUXO_TEST_SETTING", "process")
+	path := writeEnvFile(t, "# generated project\nLUXO_TEST_SETTING='file' # comment\nLUXO_TEST_SETTING=later\nEMPTY=\n")
+	values, err := ReadFile(path)
+	if err != nil || len(values) != 2 || values["LUXO_TEST_SETTING"] != "file" || values["EMPTY"] != "" {
+		t.Fatalf("read values: %#v, %v", values, err)
+	}
+	if os.Getenv("LUXO_TEST_SETTING") != "process" {
+		t.Fatal("read exported a variable")
+	}
+	path = writeEnvFile(t, "App_Mode=first\nAPP_MODE=last\n")
+	values, err = readFile(path, true)
+	if err != nil || len(values) != 1 || values["APP_MODE"] != "first" {
+		t.Fatalf("Windows key matching: %#v, %v", values, err)
+	}
+	values, err = readFile(path, false)
+	if err != nil || len(values) != 2 || values["APP_MODE"] != "last" {
+		t.Fatalf("case-sensitive key matching: %#v, %v", values, err)
+	}
+	for _, line := range []string{"missing equals", "MODE=private\x00data", "BAD\x00KEY=value"} {
+		values, err := ReadFile(writeEnvFile(t, "VALID=value\n"+line))
+		if err == nil || values != nil || !strings.Contains(err.Error(), ":2:") || strings.Contains(err.Error(), "private") {
+			t.Fatalf("expected a redacted error and no partial values, got %v, %v", values, err)
+		}
+	}
+}
+
 func TestLoadReportsSetenvFailure(t *testing.T) {
 	for _, line := range []string{"LUXO_INVALID\x00KEY=value", "LUXO_INVALID_VALUE=private\x00value"} {
 		t.Run(strings.SplitN(line, "=", 2)[0], func(t *testing.T) {
