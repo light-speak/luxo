@@ -184,7 +184,7 @@ func TestProjectionLiteralStartsWithoutQueryStorage(t *testing.T) {
 		t.Fatal("missing literal owner")
 	}
 	object := value[0].demand.object
-	if len(object.fields) != 0 || len(object.keys) != 0 {
+	if len(object.fields) != 0 || len(object.index) != 0 {
 		t.Fatal("literal without sources allocated query field slots")
 	}
 	member := &ast.MemberExpr{Field: "row"}

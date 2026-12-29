@@ -23,7 +23,7 @@ func TestProjectionAwaitRepeatedAliases(t *testing.T) {
 		if !a.assignObject(base, member, values, stmt) {
 			t.Fatal("assignment was not tracked")
 		}
-		stored := target.fields["article"]
+		stored := target.values("article")
 		if len(stored) != 2 || stored[0].demand.object != from || stored[1].demand.object != other {
 			t.Fatalf("duplicated or lost aliases in shared slot: %d", len(stored))
 		}
@@ -121,7 +121,7 @@ func TestProjectionAwaitReplayOnlyBindsInputsOfTheNestedGroup(t *testing.T) {
 				t.Fatalf("lost the shared input on pass %d", round)
 			}
 			for _, origin := range scope["used"] {
-				if _, written := origin.demand.object.fields["later"]; written {
+				if _, written := origin.demand.object.get("later"); written {
 					t.Fatalf("a later statement contaminated the nested group on pass %d", round)
 				}
 			}
@@ -147,7 +147,7 @@ func TestProjectionAwaitCaptureAliases(t *testing.T) {
 	child.set("owner", nil)
 	saved := snapshot[0].demand.object
 	shared := snapshot[1].demand.object
-	if saved == original || shared == child || saved.base[0].demand != query || saved.initial.fields["left"][0].demand.object != shared || saved.fields["right"][0].demand.object != shared || shared.fields["owner"][0].demand.object != saved {
+	if saved == original || shared == child || saved.base[0].demand != query || saved.initial.values("left")[0].demand.object != shared || saved.values("right")[0].demand.object != shared || shared.values("owner")[0].demand.object != saved {
 		t.Fatal("capturing nested tasks must freeze slots but keep query and alias identity")
 	}
 }
@@ -455,12 +455,12 @@ func TestProjectionAwaitWideGroup(t *testing.T) {
 	for i := range 12 {
 		name := strconv.Itoa(i)
 		tasks.restore(i, i)
-		origins := saved.fields[name]
+		origins := saved.values(name)
 		if len(origins) != 1 || origins[0].demand.object != snapshot.objects[right.demand.object] {
 			t.Fatalf("task %d did not see its sibling's isolated write", i)
 		}
 		tasks.restore(i, -1)
-		if len(saved.fields[name]) != 2 {
+		if len(saved.values(name)) != 2 {
 			t.Fatalf("task %d did not join both writes", i)
 		}
 	}
@@ -478,6 +478,6 @@ func TestProjectionAwaitSmallGroup(t *testing.T) {
 	}
 	tasks.restore(0, 0)
 	if len(owner.fields) != 6 {
-		t.Fatalf("expected only the six fields written by task 0, got %v", owner.keys)
+		t.Fatalf("expected only the six fields written by task 0, got %v", owner.fields)
 	}
 }

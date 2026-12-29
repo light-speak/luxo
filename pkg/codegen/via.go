@@ -148,7 +148,7 @@ func writeViaLoaders(b *strings.Builder, model *ast.ModelDecl, rels []Relation, 
 		b.WriteString("var selected []*selection.Field\nif direct!=nil{selected=direct.Children}\n")
 		for i, p := range projections {
 			fmt.Fprintf(b, "if alias%d!=nil{\nextra:=[]*selection.Field{{Name:%q,Children:alias%d}}\n", i, p.member, i)
-			b.WriteString("if selected==nil{selected=extra}else{selected=selection.Merge(selected,extra)}\n}\n")
+			b.WriteString("if selected==nil{selected=extra}else{selected=selection.MergeReadOnly(selected,extra)}\n}\n")
 		}
 		fmt.Fprintf(b, "resultMap, err := app.loaders.%s.LoadAll(ctx, keys, selected)\nif err != nil{return err}\n", loader)
 		writeViaNested(b, root, computed[root.TargetName])

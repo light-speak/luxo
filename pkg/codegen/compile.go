@@ -154,7 +154,7 @@ func (g *GeneratorContext) compileNamedAPIBody(b *strings.Builder, api *ast.ApiD
 	}
 	registerCallableParams(c, api.Params)
 	c.planAPIQueries()
-	c.loadSelections = c.querySelections.loadProjections(api.Body, models, api.ReturnType)
+	c.loadSelections = c.querySelections.loadProjections(api.Body, g.querySources(models, c.functions), api.ReturnType)
 	g.writeLoadProjectionBindings(b, api.Body, c.loadSelections)
 	plan := c.responseAggregates
 	if plan != nil && c.needsAggregateReadBindings() {
@@ -406,12 +406,11 @@ func (c *compiler) useFunctionQueryMetadata(fn *ast.FnDecl) {
 	if c.clientSelection == functionSelectionParameter {
 		result = fn.ReturnType
 	}
-	plan := c.generator.bindingPlan
-	forward := result != nil && (plan == nil || len(plan.computed) != 0)
-	queries := aggregateSites(nil).analyzeQueries(fn.Body, fn.ReturnType, c.models, c.functions, forward, fn.Params...)
+	sources := c.generator.querySources(c.models, c.functions)
+	queries := aggregateSites(nil).analyzeQueries(fn.Body, fn.ReturnType, sources, fn.Params...)
 	c.generator.queryWritebacks.merge(fn.Body, queries, c.models)
 	c.querySelections = queries
-	c.loadSelections = queries.loadProjections(fn.Body, c.models, result)
+	c.loadSelections = queries.loadProjections(fn.Body, sources, result)
 	c.queryRelations = queries.relations(c.models)
 }
 
@@ -3022,13 +3021,16 @@ func projectionSelection(projection loadProjection, client string) string {
 }
 
 func mergeReadSelection(projection loadProjection, client string) string {
+	if projection.shared {
+		return "selection.MergeReadOnly(" + client + ", " + projection.logic + ")"
+	}
 	if projection.logic == "[]*selection.Field{}" {
 		return client
 	}
 	if single := projection.singleColumn(); single != "" {
 		return "selection.EnsureField(" + client + ", " + strconv.Quote(single) + ")"
 	}
-	return "selection.Merge(" + client + ", " + projection.logic + ")"
+	return readSelectionMerge(client) + client + ", " + projection.logic + ")"
 }
 
 func (c *compiler) isRemoteModel(modelName string) bool {

@@ -16,12 +16,14 @@ type loadProjection struct {
 	logic           string
 	client          bool
 	responseOnly    bool
+	shared          bool
 	columns         [][]string
-	clientSelection *loadClientSelection
+	clientSelection *loadSelectionMapping
 }
 
-type loadClientSelection struct {
-	paths []loadClientPath
+type loadSelectionMapping struct {
+	paths    []loadClientPath
+	branches *nativeBranches
 }
 
 type loadClientPath struct{ source, response []string }
@@ -38,13 +40,18 @@ func projectionForDemand(demand *loadDemand, paths [][]string) loadProjection {
 	projection.columns = paths
 	projection.logic = "nil"
 	if !demand.whole {
-		projection.logic = compileSelectionLiteral(paths)
+		if branches := demand.branches(); branches != nil {
+			projection.logic = compileNativeSelection(paths, branches)
+			projection.shared = true
+		} else {
+			projection.logic = compileSelectionLiteral(paths)
+		}
 	}
 	return projection
 }
 
 func (demand *loadDemand) clientProjection() loadProjection {
-	return loadProjection{client: demand.client, responseOnly: demand.responseOnly, clientSelection: demand.clientSelection}
+	return loadProjection{client: demand.client, responseOnly: demand.responseOnly, clientSelection: demand.clientPaths()}
 }
 
 // Batch functions receive immutable selection metadata. Bind fixed projections
@@ -77,14 +84,18 @@ type loadOrigin struct {
 }
 
 type loadDemand struct {
-	model           string
-	paths           [][]string
-	client          bool
-	whole           bool
-	stored          bool // This invocation assigns the source to a caller-visible field.
-	responseOnly    bool // This read can defer client aggregates until the response.
-	object          *loadObject
-	clientSelection *loadClientSelection
+	model          string
+	paths          [][]string
+	client         bool
+	whole          bool
+	stored         bool // This invocation assigns the source to a caller-visible field.
+	responseOnly   bool // This read can defer client aggregates until the response.
+	opaqueMembers  bool // Native model fields have unknown origins until assigned.
+	nativeSummary  bool // Multiple unopened descendants may share this typed slot.
+	nativeIndirect bool // Reached by a native return without a source-level member read.
+	nativeList     bool // A native call can return pointers to rows of this query.
+	object         *loadObject
+	mapping        *loadSelectionMapping
 }
 
 type loadReturnFlow struct {
@@ -92,7 +103,24 @@ type loadReturnFlow struct {
 	origins []loadOrigin
 }
 
+// A record can carry a model across a native call without being a
+// database model itself. Keep the two declaration tables distinct.
+type querySources struct {
+	models    map[string]*ast.ModelDecl
+	records   map[string]*ast.TypeDecl
+	functions map[string]*ast.FnDecl
+}
+
+func (g *GeneratorContext) querySources(models map[string]*ast.ModelDecl, functions map[string]*ast.FnDecl) querySources {
+	s := querySources{models: models, functions: functions}
+	if g != nil {
+		s.records = g.typeDeclarations
+	}
+	return s
+}
+
 type loadDemandAnalysis struct {
+	records        map[string]*ast.TypeDecl
 	models         map[string]*ast.ModelDecl
 	resultType     *ast.TypeRef
 	demands        map[*ast.NamedArg]*loadDemand
@@ -102,13 +130,14 @@ type loadDemandAnalysis struct {
 	parameterReads map[*ast.FnDecl][]*loadDemand
 	functions      map[string]*ast.FnDecl
 	loopYields     []loadOrigin
+	presenceReads  []loadOrigin
 	objectStorage  bool
 	storageWrites  bool
-	forwardReturns bool
 	controlDepth   int
 	valueReturns   loadReturnFlow
 	params         []*ast.ParamDecl
 	external       map[*loadObject]bool
+	nativeState    *loadNativeState
 	repeated       *loadRepetition
 	writebacks     *loadWritebacks
 	awaitTypes     generationTypes
@@ -120,10 +149,11 @@ type loadDemandAnalysis struct {
 type queryDemands map[ast.Expr]*loadDemand
 
 func analyzeQueryDemand(body *ast.Block, resultType *ast.TypeRef, models map[string]*ast.ModelDecl, functions map[string]*ast.FnDecl, params ...*ast.ParamDecl) queryDemands {
-	return aggregateSites(nil).analyzeQueries(body, resultType, models, functions, false, params...)
+	return aggregateSites(nil).analyzeQueries(body, resultType, querySources{models: models, functions: functions}, params...)
 }
 
-func (sites aggregateSites) analyzeQueries(body *ast.Block, resultType *ast.TypeRef, models map[string]*ast.ModelDecl, functions map[string]*ast.FnDecl, forwardReturns bool, params ...*ast.ParamDecl) queryDemands {
+func (sites aggregateSites) analyzeQueries(body *ast.Block, resultType *ast.TypeRef, sources querySources, params ...*ast.ParamDecl) queryDemands {
+	models, functions := sources.models, sources.functions
 	found := false
 	storage, writes := walkLoadInputs(body, func(expr ast.Expr) {
 		if call, ok := expr.(*ast.CallExpr); ok && !found {
@@ -136,8 +166,8 @@ func (sites aggregateSites) analyzeQueries(body *ast.Block, resultType *ast.Type
 	if !writes {
 		params = nil
 	}
-	analysis := loadDemandAnalysis{models: models, resultType: resultType, functions: functions,
-		objectStorage: storage, storageWrites: writes, queries: make(queryDemands), params: params, sites: sites, forwardReturns: forwardReturns}
+	analysis := loadDemandAnalysis{records: sources.records, models: models, resultType: resultType, functions: functions,
+		objectStorage: storage, storageWrites: writes, queries: make(queryDemands), params: params, sites: sites}
 	analysis.block(body, nil, true, resultType != nil)
 	return analysis.queries
 }
@@ -179,6 +209,15 @@ func (c *compiler) compiledQueryColumns(model string, projection loadProjection,
 	return selector + "(" + client + queryColumnArguments(projection.columns) + ")"
 }
 
+// A helper or writeback can receive a graph with shared descendants.
+// Preserve that sharing even when this particular callee has no branches.
+func readSelectionMerge(client string) string {
+	if client == "req.Select" {
+		return "selection.Merge("
+	}
+	return "selection.MergeReadOnly("
+}
+
 func compiledClientSelection(projection loadProjection, client string) string {
 	if projection.clientSelection == nil {
 		return client
@@ -186,7 +225,7 @@ func compiledClientSelection(projection loadProjection, client string) string {
 	var expression strings.Builder
 	paths := projection.clientSelection.paths
 	for index := 1; index < len(paths); index++ {
-		expression.WriteString("selection.Merge(")
+		expression.WriteString(readSelectionMerge(client))
 	}
 	for index, path := range paths {
 		if index > 0 {
@@ -350,13 +389,14 @@ func (c *compiler) writeStoredColumns(b *strings.Builder, model *ast.ModelDecl, 
 }
 
 func analyzeLoadProjections(body *ast.Block, models map[string]*ast.ModelDecl, resultType *ast.TypeRef) map[*ast.NamedArg]loadProjection {
-	return queryDemands(nil).loadProjections(body, models, resultType)
+	return queryDemands(nil).loadProjections(body, querySources{models: models}, resultType)
 }
 
-func (queries queryDemands) loadProjections(body *ast.Block, models map[string]*ast.ModelDecl, resultType *ast.TypeRef) map[*ast.NamedArg]loadProjection {
+func (queries queryDemands) loadProjections(body *ast.Block, sources querySources, resultType *ast.TypeRef) map[*ast.NamedArg]loadProjection {
+	models, functions := sources.models, sources.functions
 	var projections map[*ast.NamedArg]loadProjection
 	found := false
-	storage, _ := walkLoadInputs(body, func(expr ast.Expr) {
+	storage, writes := walkLoadInputs(body, func(expr ast.Expr) {
 		name, load := directLoadModel(expr)
 		if !load {
 			return
@@ -379,7 +419,16 @@ func (queries queryDemands) loadProjections(body *ast.Block, models map[string]*
 	if !found {
 		return projections
 	}
-	analysis := loadDemandAnalysis{models: models, resultType: resultType, demands: make(map[*ast.NamedArg]*loadDemand), objectStorage: storage}
+	analysis := loadDemandAnalysis{records: sources.records, models: models, resultType: resultType, demands: make(map[*ast.NamedArg]*loadDemand),
+		functions: functions, objectStorage: storage, storageWrites: writes}
+	if storage && writes {
+		for _, demand := range queries {
+			if demand.nativeList {
+				analysis.nativeState = &loadNativeState{queries: queries}
+				break
+			}
+		}
+	}
 	result := analysis.block(body, nil, true, resultType != nil)
 	if resultType == nil {
 		analysis.consume(result)
@@ -420,6 +469,9 @@ func (a *loadDemandAnalysis) block(body *ast.Block, bindings map[string][]loadOr
 		}
 	}
 	a.scopes = a.scopes[:len(a.scopes)-1]
+	if len(a.scopes) == 0 && len(a.presenceReads) != 0 {
+		a.resolvePresence()
+	}
 	result = append(result, a.valueReturns.origins...)
 	a.valueReturns = parent
 	return result
@@ -671,10 +723,34 @@ func (a *loadDemandAnalysis) loopValueBody(loop *ast.ForStmt, bindings map[strin
 
 func (a *loadDemandAnalysis) presence(origins []loadOrigin) {
 	for _, origin := range origins {
-		if len(origin.path) > 0 {
-			a.consume([]loadOrigin{origin})
+		if object := origin.demand.object; object != nil {
+			// The row's existence depends on its base, never on the
+			// fields later assigned to that row.
+			a.presence(object.base)
+		} else if len(origin.path) > 0 || origin.demand.nativeSummary {
+			// Only stored relations require an identity column. A record
+			// field is already present and selecting its entire subtree
+			// would mask narrower reads made through that field.
+			if !selectionPathCovered(origin.path, origin.demand.paths) && a.originModel(origin) != nil {
+				a.presenceReads = append(a.presenceReads, origin)
+			}
 		}
 	}
+}
+
+// A read below a relation also proves its presence. Resolve the deepest
+// checks first, once we know which values the rest of the body consumes.
+// An explicit ID read stays in the projection regardless of source order.
+func (a *loadDemandAnalysis) resolvePresence() {
+	slices.SortFunc(a.presenceReads, func(left, right loadOrigin) int {
+		return len(right.path) - len(left.path)
+	})
+	for _, origin := range a.presenceReads {
+		if !selectionPathCovered(origin.path, origin.demand.paths) {
+			a.add(origin, []string{primaryKeyFieldName(a.originModel(origin))})
+		}
+	}
+	a.presenceReads = nil
 }
 
 func (a *loadDemandAnalysis) returnedAt(result ast.Expr, origins []loadOrigin, path []string, seen map[*loadObject]bool) {
@@ -682,8 +758,8 @@ func (a *loadDemandAnalysis) returnedAt(result ast.Expr, origins []loadOrigin, p
 		if origin.demand.object != nil {
 			object := origin.demand.object
 			if seen[object] {
-				a.consumeOrigins(object.base, seen)
-				object.eachField(func(fields []loadOrigin) { a.consumeOrigins(fields, seen) })
+				a.consumeOrigins(object.base, seen, false)
+				object.eachField(func(fields []loadOrigin) { a.consumeOrigins(fields, seen, false) })
 				continue
 			}
 			if seen == nil {
@@ -698,7 +774,7 @@ func (a *loadDemandAnalysis) returnedAt(result ast.Expr, origins []loadOrigin, p
 			continue
 		}
 		demand := origin.demand
-		if a.models[demand.model] == nil || len(origin.path) == 0 && (len(path) != 0 || a.resultType != nil && demand.model == a.resultType.Name) {
+		if a.models[demand.model] == nil || !demand.nativeSummary && len(origin.path) == 0 && (len(path) != 0 || a.resultType != nil && demand.model == a.resultType.Name) {
 			demand.addClientPath(origin.path, path)
 			if a.sites != nil {
 				a.sites.record(result, demand, origin.path, path)
@@ -709,44 +785,61 @@ func (a *loadDemandAnalysis) returnedAt(result ast.Expr, origins []loadOrigin, p
 	}
 }
 
+func (demand *loadDemand) clientPaths() *loadSelectionMapping {
+	if demand.mapping != nil && len(demand.mapping.paths) > 0 {
+		return demand.mapping
+	}
+	return nil
+}
+
 func (demand *loadDemand) addClientPath(source, response []string) {
 	if len(source) == 0 && len(response) == 0 {
-		demand.client, demand.clientSelection = true, nil
+		demand.client = true
+		if demand.mapping != nil {
+			demand.mapping.paths = nil
+		}
 		return
 	}
-	if demand.client && demand.clientSelection == nil {
+	if demand.client && demand.clientPaths() == nil {
 		return
 	}
 	demand.client = true
-	if demand.clientSelection == nil {
-		demand.clientSelection = &loadClientSelection{}
+	if demand.mapping == nil {
+		demand.mapping = &loadSelectionMapping{}
 	}
-	for _, previous := range demand.clientSelection.paths {
+	for _, previous := range demand.mapping.paths {
 		if slices.Equal(previous.source, source) && slices.Equal(previous.response, response) {
 			return
 		}
 	}
-	demand.clientSelection.paths = append(demand.clientSelection.paths, loadClientPath{slices.Clone(source), slices.Clone(response)})
+	demand.mapping.paths = append(demand.mapping.paths, loadClientPath{slices.Clone(source), slices.Clone(response)})
 }
 
 func (a *loadDemandAnalysis) consume(origins []loadOrigin) {
-	a.consumeOrigins(origins, nil)
+	a.consumeOrigins(origins, nil, false)
 }
 
-func (a *loadDemandAnalysis) consumeOrigins(origins []loadOrigin, seen map[*loadObject]bool) {
+func (a *loadDemandAnalysis) consumeOrigins(origins []loadOrigin, seen map[*loadObject]bool, native bool) {
 	for _, origin := range origins {
-		if origin.demand.object != nil {
+		if object := origin.demand.object; object != nil {
+			// Opaque rows without a query or materialized slot have
+			// nothing to read and cannot introduce a traversal cycle.
+			if len(object.base) == 0 && len(object.fields) == 0 && (object.initial == nil || len(object.initial.fields) == 0) {
+				continue
+			}
 			if seen == nil {
 				seen = make(map[*loadObject]bool)
 			}
-			if !seen[origin.demand.object] {
-				seen[origin.demand.object] = true
-				a.consumeOrigins(origin.demand.object.base, seen)
-				origin.demand.object.eachField(func(fields []loadOrigin) { a.consumeOrigins(fields, seen) })
+			if !seen[object] {
+				seen[object] = true
+				a.consumeOrigins(object.base, seen, native)
+				object.eachField(func(fields []loadOrigin) { a.consumeOrigins(fields, seen, native) })
 			}
 			continue
 		}
-		if a.models[origin.demand.model] == nil {
+		if native && a.records[origin.demand.model] != nil {
+			a.nativeRecordRead(origin)
+		} else if a.models[origin.demand.model] == nil {
 			a.add(origin, nil)
 		} else if model := a.originModel(origin); model != nil {
 			// Passing an object to an opaque/native consumer promises its declared

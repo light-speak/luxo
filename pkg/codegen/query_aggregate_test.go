@@ -55,7 +55,7 @@ api mixedResult(): Pair { return withRead(Ledger.find(1)) }`)
 		if want == 0 {
 			continue
 		}
-		queries := aggregateSites(nil).analyzeQueries(api.Body, api.ReturnType, models, fns, true)
+		queries := aggregateSites(nil).analyzeQueries(api.Body, api.ReturnType, querySources{models: models, functions: fns})
 		if len(queries) != want {
 			t.Errorf("%s: planned %d sources for %d reads", api.Name, len(queries), want)
 		}
@@ -83,7 +83,7 @@ fn keep(target: Ledger): Ledger { return target }`)
 	empty := &ast.CallExpr{Func: &ast.MemberExpr{Object: &ast.Ident{Name: "Ledger"}, Field: "load"}}
 	body := &ast.Block{Stmts: []ast.Stmt{&ast.ExprStmt{Expr: empty}}}
 	queries := queryDemands{empty: {model: "Ledger", client: true}}
-	if len(queries.loadProjections(body, models, &ast.TypeRef{Name: "Ledger"})) != 0 {
+	if len(queries.loadProjections(body, querySources{models: models}, &ast.TypeRef{Name: "Ledger"})) != 0 {
 		t.Fatal("load without an argument should not bind a projection")
 	}
 }
@@ -262,14 +262,14 @@ sealed Outcome { Valid(value: Ledger) Skipped }
 	if err := g.prepareSealeds(input); err != nil {
 		t.Fatal(err)
 	}
-	paths := &loadClientSelection{paths: []loadClientPath{
+	paths := &loadSelectionMapping{paths: []loadClientPath{
 		{response: []string{"target"}},
 		{response: []string{"missing"}},
 		{response: []string{"label"}},
 		{response: []string{"target", "id"}},
 	}}
 	// A partially known path cannot defer all of the original query's fields.
-	partial := &loadDemand{client: true, model: "Ledger", clientSelection: paths}
+	partial := &loadDemand{client: true, model: "Ledger", mapping: paths}
 	plan.collect(queryDemands{
 		&ast.CallExpr{}: partial,
 		&ast.CallExpr{}: {client: true, model: "Ledger"},
@@ -296,7 +296,7 @@ sealed Outcome { Valid(value: Ledger) Skipped }
 	c.responseAggregates = &aggregateResponsePlan{}
 	for _, model := range []string{"Ledger", "Summary"} {
 		call := &ast.CallExpr{Func: &ast.Ident{Name: "native"}}
-		demand := &loadDemand{model: model, client: true, clientSelection: paths}
+		demand := &loadDemand{model: model, client: true, mapping: paths}
 		projection := projectionForDemand(demand, nil)
 		if c.readSelection(call, demand, projection) != projectionSelection(projection, "req.Select") {
 			t.Fatalf("unverified path for %s should keep the full selection", model)

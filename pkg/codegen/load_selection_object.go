@@ -14,13 +14,27 @@ import (
 type loadObject struct {
 	loadObjectFields
 	origin  loadDemand
-	initial *loadObjectFields
+	initial *loadInitial
 	base    []loadOrigin
 }
 
+// Keep native aliases with the shared, lazily materialized initial
+// fields. Ordinary model wrappers need neither the alias set nor a map.
+type loadInitial struct {
+	loadObjectFields
+	native *nativeReference
+}
+
+type loadObjectSlot struct {
+	name    string
+	origins []loadOrigin
+}
+
+// Keep fields in assignment order. Most wrappers have one or two slots,
+// so only wide objects pay for a name index.
 type loadObjectFields struct {
-	fields map[string][]loadOrigin
-	keys   []string
+	fields []loadObjectSlot
+	index  map[string]int
 }
 
 func newLoadObject(base []loadOrigin) *loadObject {
@@ -33,9 +47,9 @@ func loadObjectOrigin(object *loadObject) loadOrigin {
 	return loadOrigin{demand: &object.origin}
 }
 
-func (object *loadObject) initialFields() *loadObjectFields {
+func (object *loadObject) initialFields() *loadInitial {
 	if object.initial == nil {
-		object.initial = &loadObjectFields{}
+		object.initial = &loadInitial{}
 	}
 	return object.initial
 }
@@ -61,14 +75,49 @@ func walkLoadInputs(body *ast.Block, visit func(ast.Expr)) (storage, writes bool
 	return storage, writes
 }
 
+func (object *loadObjectFields) position(name string) int {
+	if object.index != nil {
+		return object.index[name] - 1
+	}
+	for i := range object.fields {
+		if object.fields[i].name == name {
+			return i
+		}
+	}
+	return -1
+}
+
+func (object *loadObjectFields) get(name string) ([]loadOrigin, bool) {
+	index := object.position(name)
+	if index < 0 {
+		return nil, false
+	}
+	return object.fields[index].origins, true
+}
+
+func (object *loadObjectFields) values(name string) []loadOrigin {
+	origins, _ := object.get(name)
+	return origins
+}
+
 func (object *loadObjectFields) set(name string, value []loadOrigin) {
-	if object.fields == nil {
-		object.fields = make(map[string][]loadOrigin)
+	if i := object.position(name); i >= 0 {
+		object.fields[i].origins = value
+		return
 	}
-	if _, exists := object.fields[name]; !exists {
-		object.keys = append(object.keys, name)
+	object.fields = append(object.fields, loadObjectSlot{name, value})
+	if object.index != nil {
+		object.index[name] = len(object.fields)
+	} else if len(object.fields) > 8 {
+		object.index = make(map[string]int, len(object.fields))
+		for i := range object.fields {
+			object.index[object.fields[i].name] = i + 1
+		}
 	}
-	object.fields[name] = value
+}
+
+func (object loadObjectFields) clone() loadObjectFields {
+	return loadObjectFields{fields: slices.Clone(object.fields), index: maps.Clone(object.index)}
 }
 
 func (object *loadObject) eachField(visit func([]loadOrigin)) {
@@ -76,15 +125,15 @@ func (object *loadObject) eachField(visit func([]loadOrigin)) {
 }
 
 func (object *loadObject) eachNamedField(visit func(string, []loadOrigin)) {
-	for _, name := range object.keys {
-		visit(name, object.fields[name])
+	for _, field := range object.fields {
+		visit(field.name, field.origins)
 	}
 	if object.initial == nil {
 		return
 	}
-	for _, name := range object.initial.keys {
-		if _, overridden := object.fields[name]; !overridden {
-			visit(name, object.initial.fields[name])
+	for _, field := range object.initial.fields {
+		if object.position(field.name) < 0 {
+			visit(field.name, field.origins)
 		}
 	}
 }
@@ -187,7 +236,7 @@ func bindFreshLoadAliases(scope map[string][]loadOrigin, names []string, bound [
 
 func (object *loadObject) shareInitialSlots() {
 	// Each owner can override the shared initialization in its private slots.
-	object.initial = &loadObjectFields{fields: object.fields, keys: object.keys}
+	object.initial = &loadInitial{loadObjectFields: object.loadObjectFields}
 	object.loadObjectFields = loadObjectFields{}
 }
 
@@ -217,8 +266,7 @@ func copyLoadObjectSlots(origins []loadOrigin, shareFresh bool) []loadOrigin {
 			object.initialFields()
 		}
 		copy := *object
-		copy.fields = maps.Clone(copy.fields)
-		copy.keys = slices.Clone(copy.keys)
+		copy.loadObjectFields = object.loadObjectFields.clone()
 		copy.origin.object = &copy
 		bound[index].demand = &copy.origin
 	}
@@ -267,12 +315,20 @@ func (a *loadDemandAnalysis) lookupObject(expression *ast.Ident) []loadOrigin {
 }
 
 func (a *loadDemandAnalysis) objectField(object *loadObject, member *ast.MemberExpr) []loadOrigin {
-	if origins, exists := object.fields[member.Field]; exists {
+	if origins, exists := object.get(member.Field); exists {
 		return origins
 	}
-	initial := object.initialFields()
-	if origins, exists := initial.fields[member.Field]; exists {
-		return origins
+	return a.initialObjectField(object, member)
+}
+
+func (a *loadDemandAnalysis) initialObjectField(object *loadObject, member *ast.MemberExpr) []loadOrigin {
+	if object.origin.opaqueMembers && a.nativeDecl(member.GetTypeTag()) == nil {
+		return nil
+	}
+	if initial := object.initial; initial != nil {
+		if origins, exists := initial.get(member.Field); exists {
+			return origins
+		}
 	}
 	var origins []loadOrigin
 	if len(object.base) != 0 {
@@ -280,14 +336,24 @@ func (a *loadDemandAnalysis) objectField(object *loadObject, member *ast.MemberE
 		origins = a.memberOrigins(object.base, member)
 	}
 	_, external := a.external[object]
-	if (!member.IsListType() || external) && inferred.StructuredType(member.GetTypeTag()) {
+	if (object.origin.opaqueMembers || !member.IsListType() || external) && inferred.StructuredType(member.GetTypeTag()) {
 		child := newLoadObject(origins)
 		if external {
 			a.markExternal(child, true)
 		}
 		origins = []loadOrigin{loadObjectOrigin(child)}
+		child.origin.opaqueMembers = object.origin.opaqueMembers
+		if initial := object.initial; initial != nil && initial.native != nil {
+			// Resolve references against the same input graph, while retaining
+			// the concrete member and its exact path back to a database query.
+			child.initialFields().native = initial.native
+			initial.set(member.Field, origins)
+			origins = a.nativeAliases(initial.native, a.nativeDecl(member.GetTypeTag()), origins)
+		}
 	}
-	initial.set(member.Field, origins)
+	if len(origins) != 0 {
+		object.initialFields().set(member.Field, origins)
+	}
 	return origins
 }
 
@@ -297,18 +363,32 @@ func mergeLoadOrigins(previous, next []loadOrigin) []loadOrigin {
 	if len(previous) == 0 && len(next) <= 1 {
 		return slices.Clip(next)
 	}
-	result := previous
-	for _, value := range next {
-		if hasLoadOrigin(result, value) {
+	for i, value := range next {
+		if !hasLoadOrigin(previous, value) {
+			// Stored slots may still be read by other aliases. Allocate
+			// exactly once, after the first new row is known.
+			combined := make([]loadOrigin, len(previous)+1, len(previous)+len(next)-i)
+			copy(combined, previous)
+			combined[len(previous)] = value
+			return appendDistinctOrigins(combined, next[i+1:])
+		}
+	}
+	return previous
+}
+
+// The caller owns the unused capacity. Reuse it when accumulating several
+// alias sets, but never write into another slot's backing array.
+func appendDistinctOrigins(dst, next []loadOrigin) []loadOrigin {
+	for i, value := range next {
+		if hasLoadOrigin(dst, value) {
 			continue
 		}
-		if len(result) == len(previous) {
-			result = make([]loadOrigin, len(previous), len(previous)+len(next))
-			copy(result, previous)
+		if len(dst) == cap(dst) {
+			dst = slices.Grow(dst, len(next)-i)
 		}
-		result = append(result, value)
+		dst = append(dst, value)
 	}
-	return result
+	return dst
 }
 
 func hasLoadOrigin(origins []loadOrigin, value loadOrigin) bool {
@@ -329,7 +409,8 @@ func (a *loadDemandAnalysis) assignObject(base []loadOrigin, member *ast.MemberE
 			a.consume(bound)
 			a.propagateExternal(bound)
 		}
-		merge := a.controlDepth != 0 || statement.Op != "="
+		// A write through one possible alias cannot replace every target.
+		merge := len(base) > 1 || len(object.base) > 0 && object.base[0].demand.nativeSummary || object.origin.nativeSummary || a.controlDepth != 0 || statement.Op != "="
 		var prior []loadOrigin
 		if merge {
 			prior = a.objectField(object, member)

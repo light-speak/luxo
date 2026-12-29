@@ -14,7 +14,8 @@ import (
 func loadDemandFixture(t *testing.T, body, resultType string) *GenerateResult {
 	t.Helper()
 	return loadDemandModuleFixture(t, `api lookup(id: Int): `+resultType+` { `+body+` }
-fn identity(value: Product): Product { return value }`)
+fn identity(value: Product): Product { return value }
+fn nativeIdentity(value: Product): Result<Product> @native`)
 }
 
 func loadDemandModuleFixture(t *testing.T, declarations string) *GenerateResult {
@@ -72,7 +73,8 @@ func TestGeneratedRemoteLoadDemand(t *testing.T) {
 		"returned_many_logic": `val product = (Product.load(id) ?: throw error.NotFound) if product.price < 0 || product.name == "" { throw error.NotFound } return product`,
 		"nested_alias":        `val product = (Product.load(id) ?: throw error.NotFound) if id > 0 { val alias = product return alias.name } return ""`,
 		"shadow":              `val product = (Product.load(id) ?: throw error.NotFound) if id > 0 { val product = (Product.load(id + 1) ?: throw error.NotFound) if product.price < 0 { throw error.NotFound } } return product.name`,
-		"opaque_function":     `val product = (Product.load(id) ?: throw error.NotFound) return identity(product).name`,
+		"local_identity":      `val product = (Product.load(id) ?: throw error.NotFound) return identity(product).name`,
+		"opaque_function":     `val product = (Product.load(id) ?: throw error.NotFound) val copy = nativeIdentity(product)? return copy.name`,
 		"mutation":            `var product = (Product.load(id) ?: throw error.NotFound) product = (Product.load(id + 1) ?: throw error.NotFound) return product.name`,
 		"when_capture":        `val it = (Product.load(id) ?: throw error.NotFound) return when { true -> { it.name } else -> "" }`,
 	} {
@@ -129,8 +131,14 @@ func TestLoadFailureHasNoPartialResult(t *testing.T){
  req:=&api.Request{Params:map[string]json.RawMessage{"id":json.RawMessage("42")},Buf:&api.ResponseBuf{}}
  if err:=handleLookup(app)(t.Context(),req);!errors.Is(err,failure)||len(req.Buf.B)!=0{t.Fatal("load failure produced success or partial data",err,req.Buf.B)}
 }
+type nativeProductResolver struct{}
+func (nativeProductResolver) NativeIdentity(_ context.Context, product Product) (Product,error) {
+ if product.Price != 99 { return Product{}, errors.New("native argument lost its declared price") }
+ return product,nil
+}
 func assertDemandResult(t *testing.T,app *App){
  t.Helper()
+ app.Resolver=nativeProductResolver{}
  req:=&api.Request{Params:map[string]json.RawMessage{"id":json.RawMessage("42")},Buf:&api.ResponseBuf{}}
  if RETURN_MODEL {req.Select=[]*selection.Field{{Name:"name"}};mask,err:=codec.FieldMaskSet(nil,2);if err!=nil{t.Fatal(err)};mask,err=codec.AppendSelectionMask(nil,mask,nil);if err!=nil{t.Fatal(err)};req.FieldMask=mask}
  if err:=handleLookup(app)(t.Context(),req);err!=nil{t.Fatal(err)}

@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -1012,5 +1013,185 @@ func TestProjectionExternalStorageTraversesNestedAliases(t *testing.T) {
 	}
 	if analysis.hasExternalStorage([]loadOrigin{loadObjectOrigin(newLoadObject(nil))}) {
 		t.Fatal("independent storage unexpectedly aliases a caller")
+	}
+}
+
+func TestProjectionRelationPresenceRequiresOnlyMissingIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, use string
+		want      [][]string
+	}{
+		{"check only", "return article.author != null", [][]string{{"author", "id"}}},
+		{"checked then read", "val author = article.author ?: throw error.NotFound return author.name == \"ok\"", [][]string{{"author", "name"}}},
+		{"read then checked", "val name = article.author?.name return name != null && article.author != null", [][]string{{"author", "name"}}},
+		{"also reads id", "val author = article.author ?: throw error.NotFound return author.name == \"ok\" && author.id == 1", [][]string{{"author", "id"}, {"author", "name"}}},
+		{"nested check", "val author = article.author ?: throw error.NotFound return author.publisher != null", [][]string{{"author", "publisher", "id"}}},
+		{"two branches", "return article.author != null && article.editor?.name == \"ok\"", [][]string{{"author", "id"}, {"editor", "name"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := analyzePermissionFixture(t, `
+model Publisher @noTime { id: Int @id name: String }
+model Author @noTime { id: Int @id name: String publisherId: Int publisher: Publisher? @by(publisherId -> id) }
+model Article @noTime {
+  id: Int @id
+  authorId: Int
+  editorId: Int
+  author: Author? @by(authorId -> id)
+  editor: Author? @by(editorId -> id)
+}
+api probe(): Boolean {
+  val article = Article.find(id: 1)
+  `+tc.use+`
+}`)
+			if len(input.Errors) != 0 {
+				t.Fatal(input.Errors)
+			}
+			models, _ := collectInferredAPIs(input)
+			api := input.Files[0].APIs[0]
+			relations := analyzeQueryDemand(api.Body, api.ReturnType, models, nil).relations(models)
+			if len(relations) != 1 {
+				t.Fatalf("expected one relation projection, got %v", relations)
+			}
+			for _, relation := range relations {
+				if !slices.EqualFunc(relation.columns, tc.want, slices.Equal[[]string]) {
+					t.Fatalf("relation paths = %v, want %v", relation.columns, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestProjectionIdentityArgumentAllocations(t *testing.T) {
+	input := analyzePermissionFixture(t, writebackArticleModels+`
+fn keepRow(value: Article): Article { return value }
+fn returnRow(row: Article): Article { return keepRow(value: row) }
+`)
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	functions := collectFunctionDeclarations(input)
+	models, _ := collectInferredAPIs(input)
+	call := functions["returnRow"].Body.Stmts[0].(*ast.ReturnStmt).Value
+	source := &newLoadObject([]loadOrigin{{demand: &loadDemand{model: "Article"}}}).origin
+	analysis := loadDemandAnalysis{objectStorage: true, models: models, functions: functions, scopes: []map[string][]loadOrigin{{"row": {{demand: source}}}}}
+	var got []loadOrigin
+	allocs := testing.AllocsPerRun(50, func() { got = analysis.expression(call) })
+	if len(got) != 1 || got[0].demand != source || len(got[0].path) != 0 {
+		t.Fatal("returning the argument changed its source")
+	}
+	if allocs != 0 {
+		t.Fatalf("tracing an unchanged model argument made %g allocations", allocs)
+	}
+}
+
+func TestForwardedModelArgumentRequiresExactIdentity(t *testing.T) {
+	article := &ast.TypeRef{Name: "Article"}
+	argument := &ast.Ident{Name: "row"}
+	for _, tc := range []struct {
+		name   string
+		change func(*ast.CallExpr, *ast.FnDecl)
+	}{
+		{"missing input", func(c *ast.CallExpr, f *ast.FnDecl) { c.Args = nil }},
+		{"wrong named input", func(c *ast.CallExpr, f *ast.FnDecl) { c.Args[0].Name = "other" }},
+		{"second parameter", func(c *ast.CallExpr, f *ast.FnDecl) { f.Params = append(f.Params, &ast.ParamDecl{Name: "extra"}) }},
+		{"spread", func(c *ast.CallExpr, f *ast.FnDecl) { f.Params[0].Spread = true }},
+		{"changed shape", func(c *ast.CallExpr, f *ast.FnDecl) { f.ReturnType = &ast.TypeRef{Name: "Article", Nullable: true} }},
+		{"extra operation", func(c *ast.CallExpr, f *ast.FnDecl) { f.Body.Stmts = append(f.Body.Stmts, &ast.ReturnStmt{}) }},
+		{"throw", func(c *ast.CallExpr, f *ast.FnDecl) { f.Body.Stmts[0] = &ast.ThrowStmt{} }},
+		{"different name", func(c *ast.CallExpr, f *ast.FnDecl) {
+			f.Body.Stmts[0] = &ast.ReturnStmt{Value: &ast.Ident{Name: "other"}}
+		}},
+		{"non identifier", func(c *ast.CallExpr, f *ast.FnDecl) { f.Body.Stmts[0] = &ast.ReturnStmt{Value: &ast.CallExpr{}} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &ast.CallExpr{Args: []*ast.NamedArg{{Value: argument}}}
+			f := &ast.FnDecl{Params: []*ast.ParamDecl{{Name: "value", Type: article}}, ReturnType: article, Body: &ast.Block{Stmts: []ast.Stmt{&ast.ReturnStmt{Value: &ast.Ident{Name: "value"}}}}}
+			if forwardedModelArgument(c, f) != argument {
+				t.Fatal("positional identity lost")
+			}
+			tc.change(c, f)
+			if forwardedModelArgument(c, f) != nil {
+				t.Fatal("unexpected forwarding")
+			}
+		})
+	}
+}
+
+func TestProjectionSlotStorage(t *testing.T) {
+	article := []loadOrigin{{demand: &loadDemand{model: "Article"}}}
+	updated := []loadOrigin{{demand: &loadDemand{model: "Author"}}}
+	row := newLoadObject(nil)
+	initial := row.initialFields()
+	initial.set("first", article)
+	initial.set("extra", article)
+	// An explicit empty value must shadow the initial value even if lookup
+	// changes representation as more properties become known.
+	row.set("first", nil)
+	for _, name := range strings.Fields("a b c d e f g h i j k l m n o p") {
+		row.set(name, article)
+	}
+	row.set("first", nil)
+	row.set("d", updated)
+	row.set("p", updated)
+	var names []string
+	row.eachNamedField(func(name string, values []loadOrigin) {
+		names = append(names, name)
+		switch name {
+		case "first":
+			if values != nil {
+				t.Fatalf("explicit empty field inherited %v", values)
+			}
+		case "d", "p":
+			if len(values) != 1 || values[0].demand != updated[0].demand {
+				t.Fatalf("%s lost its replacement", name)
+			}
+		default:
+			if len(values) != 1 || values[0].demand != article[0].demand {
+				t.Fatalf("incorrect source for %s", name)
+			}
+		}
+	})
+	if got := strings.Join(names, " "); got != "first a b c d e f g h i j k l m n o p extra" {
+		t.Fatalf("field order: %s", got)
+	}
+}
+
+func TestProjectionOneSlotAllocations(t *testing.T) {
+	fields := []loadOrigin{{demand: &loadDemand{model: "Article"}}}
+	var got loadObjectFields
+	n := testing.AllocsPerRun(50, func() {
+		got = loadObjectFields{}
+		got.set("article", fields)
+		got.set("article", nil)
+	})
+	if n > 1 {
+		t.Fatalf("one field allocated %g times", n)
+	}
+}
+
+func BenchmarkProjectionSlotStorage(b *testing.B) {
+	for _, width := range []int{1, 4, 8, 16, 128} {
+		b.Run(strconv.Itoa(width), func(b *testing.B) {
+			keys := make([]string, width)
+			for i := range keys {
+				keys[i] = "article" + strconv.Itoa(i)
+			}
+			values := []loadOrigin{{demand: &loadDemand{model: "Article"}}}
+			b.ReportAllocs()
+			for b.Loop() {
+				var row loadObject
+				for _, key := range keys {
+					row.set(key, values)
+				}
+				for _, key := range keys {
+					row.set(key, values)
+				}
+				total := 0
+				row.eachField(func(fields []loadOrigin) { total += len(fields) })
+				if total != width {
+					b.Fatal(total)
+				}
+			}
+		})
 	}
 }

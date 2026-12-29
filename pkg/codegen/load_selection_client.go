@@ -149,6 +149,7 @@ func (w *loadWritebacks) finishClients(body *ast.Block, models map[string]*ast.M
 				queries[expr] = shared
 			}
 			mergeWritebackPaths(shared, demand.paths)
+			shared.includeBranches(demand, nil)
 		})
 		frame.queries = nil
 	}
@@ -176,7 +177,7 @@ func (w *loadWritebacks) routeSelections(models map[string]*ast.ModelDecl) {
 		// Loaders need the relation key in the batch selection itself, before
 		// hydration can run. Always carry their caller's projection.
 		_, loader := directLoadModel(site.expr)
-		if loader || site.demand.client || previous != nil && !slices.EqualFunc(previous.paths, site.demand.paths, slices.Equal[[]string]) {
+		if loader || site.demand.client || previous != nil && (previous.branches() != nil || site.demand.branches() != nil || !slices.EqualFunc(previous.paths, site.demand.paths, slices.Equal[[]string])) {
 			dynamic[site.expr] = true
 		}
 		first[site.expr] = site.demand

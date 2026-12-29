@@ -14,7 +14,7 @@ func (queries queryDemands) relations(models map[string]*ast.ModelDecl) map[ast.
 			continue
 		}
 		paths := relationBusinessPaths(demand, models)
-		if demand.client || len(paths) > 0 {
+		if demand.client || len(paths) > 0 || demand.branches() != nil {
 			if selected == nil {
 				selected = make(map[ast.Expr]loadProjection)
 			}
@@ -115,13 +115,6 @@ func (c *compiler) hydratedQuery(expr ast.Expr, value string) string {
 	if !aggregates && !relations {
 		return value
 	}
-	selection := c.clientSelection
-	if selection == "" {
-		selection = "nil"
-	}
-	if projection.logic != "" {
-		selection = projectionSelection(projection, c.queryClient(expr))
-	}
 	method, prefix, present := "", "*", "result != nil"
 	if resultType.isList {
 		method, prefix, present = "List", "[]*", "len(result) > 0"
@@ -134,12 +127,29 @@ func (c *compiler) hydratedQuery(expr ast.Expr, value string) string {
 	parts := make([]string, 0, 50)
 	parts = append(parts, "func() (", prefix, resultType.name, extra, ", error) {\n", result, " := ", value,
 		"\nif err != nil { return ", failure, " }\n")
+	if projection.shared {
+		// Build the shared suffixes once, after a successful nonempty
+		// query. Both the relation check and the loader borrow this graph.
+		parts = append(parts, "if !(", present, ") { return ", returned, " }\n_readFields := ", projection.logic, "\n")
+		projection.logic = "_readFields"
+	}
+	selection := c.clientSelection
+	if selection == "" {
+		selection = "nil"
+	}
+	if projection.logic != "" {
+		selection = projectionSelection(projection, c.queryClient(expr))
+	}
+	if projection.shared && projection.client {
+		parts = append(parts, "_mergedFields := ", selection, "\n")
+		selection = "_mergedFields"
+	}
 	if aggregates {
 		computedSelection := selection
 		deferred := c.deferQueryResponseAggregates(expr, resultType.name, projection)
 		if deferred {
 			computedSelection = projection.logic
-		} else if projection.client && selection != "nil" && selection != functionSelectionParameter {
+		} else if projection.client && !projection.shared && selection != "nil" && selection != functionSelectionParameter {
 			parts = append(parts, "fields := ", selection, "\n")
 			selection, computedSelection = "fields", "fields"
 		}
@@ -187,7 +197,7 @@ func (c *compiler) queryHydration(expr ast.Expr, model string, projection loadPr
 	if projection.client && ((projection.clientSelection != nil && !projection.responseOnly) || c.clientSelection == functionSelectionParameter || c.generator.writebackFields(expr) != "") {
 		return !load, true
 	}
-	relations = projection.client
+	relations = projection.client || projection.shared
 	for _, path := range projection.columns {
 		if field := modelField(m, path[0]); field != nil && field.Computed != nil {
 			aggregates = !load

@@ -54,18 +54,16 @@ type aggregateResponsePlan struct {
 func (c *compiler) planAPIQueries() {
 	var sites aggregateSites
 	result := c.api.ReturnType
-	forward := false
 	if plan := c.generator.bindingPlan; result != nil && (plan == nil || len(plan.computed) != 0) {
 		container := c.generationTypes().aggregateResponseContainer(result.Name)
-		forward = container || modelHasComputedAggregates(c.models[result.Name])
-		if forward {
+		if container || modelHasComputedAggregates(c.models[result.Name]) {
 			c.deferAggregates = c.mayChangeAggregates(c.api.Body, nil)
 			if container && c.deferAggregates {
 				sites = make(aggregateSites)
 			}
 		}
 	}
-	c.querySelections = sites.analyzeQueries(c.api.Body, result, c.models, c.functions, forward)
+	c.querySelections = sites.analyzeQueries(c.api.Body, result, c.generator.querySources(c.models, c.functions))
 	c.generator.queryWritebacks.merge(c.api.Body, c.querySelections, c.models)
 	// Finish per-read decisions before taking the relation projections.
 	if c.deferAggregates && len(c.querySelections) != 0 {
@@ -175,10 +173,10 @@ func (p *aggregatePlanner) collectOne(expr ast.Expr, demand *loadDemand, handler
 		return
 	}
 	if p.aggregateResponseContainer(demand.model) {
-		p.forward(expr, demand.clientSelection)
+		p.forward(expr, demand.clientPaths())
 		return
 	}
-	selection := demand.clientSelection
+	selection := demand.clientPaths()
 	if selection == nil || !modelHasComputedAggregates(p.models[demand.model]) {
 		return
 	}
@@ -195,7 +193,7 @@ func (p *aggregatePlanner) collectOne(expr ast.Expr, demand *loadDemand, handler
 	}
 }
 
-func (p *aggregatePlanner) forward(expr ast.Expr, selection *loadClientSelection) {
+func (p *aggregatePlanner) forward(expr ast.Expr, selection *loadSelectionMapping) {
 	call, ok := expr.(*ast.CallExpr)
 	if !ok {
 		return
@@ -254,7 +252,7 @@ func (p *aggregatePlanner) helperPaths(fn *ast.FnDecl) []responseAggregate {
 }
 
 func (p *aggregatePlanner) helperQueries(fn *ast.FnDecl) queryDemands {
-	return aggregateSites(nil).analyzeQueries(fn.Body, fn.ReturnType, p.models, p.functions, true, fn.Params...)
+	return aggregateSites(nil).analyzeQueries(fn.Body, fn.ReturnType, p.generator.querySources(p.models, p.functions), fn.Params...)
 }
 
 // A back edge can see an incomplete ancestor. Replay the analyzed return

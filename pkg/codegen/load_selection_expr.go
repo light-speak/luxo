@@ -10,7 +10,13 @@ import (
 
 func (a *loadDemandAnalysis) expression(expr ast.Expr) []loadOrigin {
 	origins := a.expressionValue(expr)
-	if a.objectStorage && len(origins) != 0 && origins[0].demand.object == nil && !expr.IsListType() && inferred.StructuredType(expr.GetTypeTag()) && !expr.IsQueryBuilderType() {
+	if len(origins) == 0 {
+		return origins
+	}
+	if a.nativeState != nil && len(a.nativeState.rows) != 0 {
+		origins = a.nativeListOrigins(origins, false)
+	}
+	if a.objectStorage && origins[0].demand.object == nil && !expr.IsListType() && inferred.StructuredType(expr.GetTypeTag()) && !expr.IsQueryBuilderType() {
 		return []loadOrigin{loadObjectOrigin(newLoadObject(origins))}
 	}
 	return origins
@@ -33,7 +39,11 @@ func (a *loadDemandAnalysis) expressionValue(expr ast.Expr) []loadOrigin {
 		}
 		a.consume(origins)
 	case *ast.ElvisExpr:
-		return append(slices.Clone(a.expression(value.Left)), a.expression(value.Right)...)
+		left := a.expression(value.Left)
+		if inferred.StructuredType(value.Left.GetTypeTag()) {
+			a.presence(left)
+		}
+		return append(slices.Clone(left), a.conditionalExpression(value.Right)...)
 	case *ast.LambdaExpr:
 		return a.conditionalBlock(value.Body, lambdaOriginBindings(value, nil), true, false)
 	case *ast.ListExpr:
@@ -91,7 +101,20 @@ func (a *loadDemandAnalysis) binary(value *ast.BinaryExpr) {
 		return
 	}
 	a.consume(a.expression(value.Left))
+	if value.Op == "&&" || value.Op == "||" {
+		a.consume(a.conditionalExpression(value.Right))
+		return
+	}
 	a.consume(a.expression(value.Right))
+}
+
+// Elvis and boolean short-circuiting can skip the entire right operand.
+// A write in that operand cannot replace the caller's only possible input.
+func (a *loadDemandAnalysis) conditionalExpression(expr ast.Expr) []loadOrigin {
+	a.controlDepth++
+	origins := a.expression(expr)
+	a.controlDepth--
+	return origins
 }
 
 // Model equality reads identity. Scalar constructor arguments already record
@@ -138,12 +161,15 @@ func (a *loadDemandAnalysis) call(call *ast.CallExpr) []loadOrigin {
 			return origins
 		}
 	}
-	if a.forwardReturns {
-		if id, ok := call.Func.(*ast.Ident); ok {
-			fn := a.functions[id.Name]
-			if isCompiledLocalFunction(fn) && returnsStructuredValue(fn) && traceStructuredArguments(fn, a.models) {
-				return a.forwardedResults(call, fn)
-			}
+	if id, ok := call.Func.(*ast.Ident); ok {
+		fn := a.functions[id.Name]
+		// A helper can return an argument to a later caller, including
+		// through a scalar reader. Trace that input at this invocation.
+		if a.writebacks == nil && isCompiledLocalFunction(fn) && returnsStructuredValue(fn) && traceStructuredArguments(fn, a.models) {
+			return a.forwardedResults(call, fn)
+		}
+		if values, handled := a.nativeWriteback(call, fn); handled {
+			return values
 		}
 	}
 	external := a.consumeCallArguments(call)
@@ -167,10 +193,36 @@ func (a *loadDemandAnalysis) call(call *ast.CallExpr) []loadOrigin {
 	return nil
 }
 
+// An exact identity cannot read another row or write through its argument.
+// The caller has already ruled out services and native functions.
+func forwardedModelArgument(call *ast.CallExpr, fn *ast.FnDecl) ast.Expr {
+	if len(call.Args) != 1 || len(fn.Params) != 1 || len(fn.Body.Stmts) != 1 {
+		return nil
+	}
+	param, arg := fn.Params[0], call.Args[0]
+	if param.Spread || arg.Name != "" && arg.Name != param.Name || !sameTypeRef(param.Type, fn.ReturnType) {
+		return nil
+	}
+	ret, ok := fn.Body.Stmts[0].(*ast.ReturnStmt)
+	if !ok {
+		return nil
+	}
+	id, ok := ret.Value.(*ast.Ident)
+	if !ok || id.Name != param.Name {
+		return nil
+	}
+	return arg.Value
+}
+
 // The call is still the source of reads made inside the helper. In addition,
 // trace its returned arguments back to this invocation's actual reads. Using
 // the ordinary writeback frames keeps lexical copies and recursion separate.
 func (a *loadDemandAnalysis) forwardedResults(call *ast.CallExpr, fn *ast.FnDecl) []loadOrigin {
+	if len(a.external) == 0 && a.models[fn.ReturnType.Name] != nil {
+		if arg := forwardedModelArgument(call, fn); arg != nil {
+			return a.expression(arg)
+		}
+	}
 	bindings := a.writebackArguments(call, fn)
 	external := false
 	if len(a.external) != 0 {
@@ -181,14 +233,17 @@ func (a *loadDemandAnalysis) forwardedResults(call *ast.CallExpr, fn *ast.FnDecl
 			}
 		}
 	}
-	calls := &writebackCalls{inputsOnly: true, current: &writebackInvocation{}}
-	trace := loadDemandAnalysis{models: a.models, functions: a.functions, controlDepth: a.controlDepth,
-		writebacks: &loadWritebacks{calls: calls}}
-	origins := trace.traceBoundCall(call, fn, bindings)
-	if !calls.readsInside && !external {
+	origins, readsInside := a.traceInputCall(call, fn, bindings)
+	if !readsInside && !external {
 		return origins
 	}
-	source := loadOrigin{demand: a.callDemand(call)}
+	demand := a.callDemand(call)
+	if demand == nil {
+		// Parameter and load analysis only follow the caller's arguments.
+		// The helper plans its own reads in its own compilation.
+		return origins
+	}
+	source := loadOrigin{demand: demand}
 	// A base query alongside a returned object needs its own writable slots.
 	// Otherwise a later assignment loses the actual source of that field.
 	if external || a.objectStorage && !call.IsListType() && len(origins) > 0 && origins[0].demand.object != nil {
@@ -201,6 +256,26 @@ func (a *loadDemandAnalysis) forwardedResults(call *ast.CallExpr, fn *ast.FnDecl
 	return append(origins, source)
 }
 
+func (a *loadDemandAnalysis) traceInputCall(call *ast.CallExpr, fn *ast.FnDecl, bindings map[string][]loadOrigin) ([]loadOrigin, bool) {
+	calls := &writebackCalls{inputsOnly: true, current: &writebackInvocation{}}
+	trace := loadDemandAnalysis{records: a.records, models: a.models, functions: a.functions, controlDepth: a.controlDepth,
+		writebacks: &loadWritebacks{calls: calls}, nativeState: a.nativeState}
+	origins := trace.traceBoundCall(call, fn, bindings)
+	a.nativeState = trace.nativeState
+	return origins, calls.readsInside
+}
+
+func loadArgumentIndex(fn *ast.FnDecl, arg *ast.NamedArg, next *int) int {
+	if arg.Name != "" && fn != nil {
+		return slices.IndexFunc(fn.Params, func(p *ast.ParamDecl) bool { return p.Name == arg.Name })
+	}
+	index := *next
+	if fn != nil && index < len(fn.Params) && !fn.Params[index].Spread {
+		*next = index + 1
+	}
+	return index
+}
+
 // A scalar helper cannot return a model alias. Trace its parameter reads
 // with the same lexical rules as the caller. Other calls consume the model.
 func (a *loadDemandAnalysis) consumeCallArguments(call *ast.CallExpr) bool {
@@ -208,16 +283,12 @@ func (a *loadDemandAnalysis) consumeCallArguments(call *ast.CallExpr) bool {
 	if ident, ok := call.Func.(*ast.Ident); ok {
 		fn = a.functions[ident.Name]
 	}
+	var bound map[string][]loadOrigin
 	external := false
 	next := 0
 	for _, arg := range call.Args {
 		origins := a.expression(arg.Value)
-		index := next
-		if arg.Name == "" {
-			next++
-		} else if fn != nil {
-			index = slices.IndexFunc(fn.Params, func(p *ast.ParamDecl) bool { return p.Name == arg.Name })
-		}
+		index := loadArgumentIndex(fn, arg, &next)
 		if len(origins) == 0 {
 			continue
 		}
@@ -228,6 +299,16 @@ func (a *loadDemandAnalysis) consumeCallArguments(call *ast.CallExpr) bool {
 			a.consume(origins)
 			continue
 		}
+		// A cached path describes the original row. Once a relation has
+		// its own slots, follow the actual objects passed to this call.
+		if index >= 0 && index < len(fn.Params) && slices.ContainsFunc(origins, needsBoundReads) {
+			if bound == nil {
+				bound = make(map[string][]loadOrigin)
+			}
+			param := fn.Params[index]
+			bound[param.Name] = a.bindObject(origins, arg.Value, param.Type)
+			continue
+		}
 		reads := a.functionParameterReads(fn)
 		if index < 0 || index >= len(reads) || reads[index] == nil {
 			a.consume(origins)
@@ -235,11 +316,24 @@ func (a *loadDemandAnalysis) consumeCallArguments(call *ast.CallExpr) bool {
 		}
 		a.applyParameterReads(origins, reads[index])
 	}
+	if bound != nil {
+		values, _ := a.traceInputCall(call, fn, bound)
+		a.consume(values)
+	}
 	return external
+}
+
+func needsBoundReads(origin loadOrigin) bool {
+	object := origin.demand.object
+	return object != nil && (len(object.base) == 0 || object.initial != nil || len(object.fields) != 0)
 }
 
 func (a *loadDemandAnalysis) applyParameterReads(origins []loadOrigin, reads *loadDemand) {
 	for _, origin := range origins {
+		if object := origin.demand.object; object != nil {
+			a.applyParameterReads(object.base, reads)
+			continue
+		}
 		if a.originModel(origin) != a.models[reads.model] {
 			a.consume([]loadOrigin{origin})
 			continue
@@ -250,6 +344,7 @@ func (a *loadDemandAnalysis) applyParameterReads(origins []loadOrigin, reads *lo
 		for _, path := range reads.paths {
 			a.add(origin, path)
 		}
+		origin.demand.includeBranches(reads, origin.path)
 	}
 }
 
@@ -273,7 +368,7 @@ func (a *loadDemandAnalysis) functionParameterReads(fn *ast.FnDecl) []*loadDeman
 			bindings[param.Name] = []loadOrigin{{demand: reads[i]}}
 		}
 	}
-	child := loadDemandAnalysis{models: a.models, functions: a.functions, parameterReads: a.parameterReads}
+	child := loadDemandAnalysis{records: a.records, models: a.models, functions: a.functions, parameterReads: a.parameterReads}
 	child.consume(child.block(fn.Body, bindings, true, false))
 	a.parameterReads[fn] = reads
 	return reads
@@ -341,6 +436,12 @@ func (a *loadDemandAnalysis) callDemand(call *ast.CallExpr) *loadDemand {
 			a.demands[argument] = &loadDemand{model: model}
 		}
 		return a.demands[argument]
+	} else if a.nativeState != nil {
+		// Load projection runs independently of query selection. Give it an
+		// separate origin for queries whose rows or list members reach native code.
+		if demand := a.nativeState.queries[call]; demand != nil && demand.nativeList {
+			return &loadDemand{model: demand.model}
+		}
 	}
 	return nil
 }
@@ -356,8 +457,15 @@ func (a *loadDemandAnalysis) member(member *ast.MemberExpr) []loadOrigin {
 func (a *loadDemandAnalysis) memberOrigins(origins []loadOrigin, member *ast.MemberExpr) []loadOrigin {
 	result := make([]loadOrigin, 0, len(origins))
 	for _, origin := range origins {
-		if origin.demand.object != nil {
-			result = append(result, a.objectField(origin.demand.object, member)...)
+		if object := origin.demand.object; object != nil {
+			fields := a.objectField(object, member)
+			// Different native returns often share a pointer. A following
+			// member read needs each possible row only once.
+			if object.origin.opaqueMembers && len(origins) > 1 {
+				result = appendDistinctOrigins(result, fields)
+			} else {
+				result = append(result, fields...)
+			}
 			continue
 		}
 		path := append(slices.Clone(origin.path), member.Field)
