@@ -800,20 +800,20 @@ func TestNativeHolderHTTP(t *testing.T) {
   {"nativeCopyWrappedID", "4", 2},
   {"nativeCopyWrappedRecursive", "\"North\"", 3},
   {"nativeCopyWrappedLoad", "\"North\"", 3},
-  {"nativeFresh", "\"North\"", 0},
+  {"nativeFresh", "\"North\"", 6},
   {"directNativeValue", "\"North\"", 3},
   {"directNativePointer", "\"North\"", 3},
   {"directNativeLoadID", "1", 1},
   {"directNativeLoad", "\"North\"", 3},
   {"nativeAlias", "\"North\"", 3},
-  {"nativeNestedAlias", "\"South\"", 0},
+  {"nativeNestedAlias", "\"South\"", 5},
   {"nativeNullable", "\"North\"", 3},
   {"nativeScalar", "\"North\"", 3},
   {"nativeName", "\"North\"", 3},
   {"nativeAwaitName", "\"North\"", 3},
   {"nativeID", "1", 1},
-  {"nativeNestedInput", "\"South\"", 0},
-  {"nativeNestedOutput", "\"South\"", 0},
+  {"nativeNestedInput", "\"South\"", 5},
+  {"nativeNestedOutput", "\"South\"", 5},
   {"nativeEnvelopeWriteCopy", "\"North\"", 3},
   {"nativeEnvelopeReadCopy", "\"North\"", 3},
   {"nativeEnvelopeWithoutCopy", "\"North\"", 3},
@@ -864,7 +864,6 @@ func TestNativeHolderHTTP(t *testing.T) {
     t.Errorf("expected 200 %s, got %v", test.data, err)
    }
    if test.name == "nativeEmptyList" && len(sql) != 0 { t.Fatalf("empty list queried the database: %v", sql) }
-   if test.reads == 0 { return }
    if len(sql) != test.reads { t.Fatalf("expected %d SELECTs, got %d", test.reads, len(sql)) }
    if test.name == "nativeQueryRecursivePath" {
     for _, table := range []string{"native_steps", "authors", "publishers"} {
@@ -910,6 +909,12 @@ func TestNativeHolderHTTP(t *testing.T) {
     return
    }
    tables := []string{"FROM \"articles\"", "FROM \"authors\"", "FROM \"publishers\""}
+   switch test.name {
+   case "nativeFresh":
+    tables = append(tables, tables...)
+   case "nativeNestedAlias", "nativeNestedInput", "nativeNestedOutput":
+    tables = append(tables, tables[1:]...)
+   }
    for i, want := range tables[:min(len(sql), len(tables))] {
     if !strings.Contains(sql[i], want) { t.Fatalf("query %d should read %s", i, want) }
    }
