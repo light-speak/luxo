@@ -188,6 +188,225 @@ func TestSameSelection(t *testing.T) {
 	}
 }
 
+func TestSameSelectionSharedTrees(t *testing.T) {
+	left := sharedBatchSelection(12, "id")
+	right := sharedBatchSelection(12, "id")
+	if !sameSelection(left, right) || !sameSelection(left, left) {
+		t.Fatal("equivalent shared selections must compare equal")
+	}
+	if sameSelection(left, sharedBatchSelection(12, "title")) {
+		t.Fatal("comparison missed a different shared leaf")
+	}
+	batch := batch[int, int]{}
+	batch.add(1, left)
+	batch.add(2, right)
+	if &batch.fields[0] != &left[0] {
+		t.Fatal("an equal selection replaced the first caller's selection")
+	}
+
+	// These children start at the same element but contain different fields.
+	withExtra := []*selection.Field{{Name: "id"}, {Name: "name"}}
+	short := []*selection.Field{{Name: "nested", Children: withExtra[:1]}}
+	long := []*selection.Field{{Name: "nested", Children: withExtra}}
+	if sameSelection(short, long) {
+		t.Fatal("comparison confused slices with the same start and different lengths")
+	}
+}
+
+func TestSameSelectionDistantSharedPairs(t *testing.T) {
+	leftPrefix := []*selection.Field{{Name: "id"}}
+	rightPrefix := []*selection.Field{{Name: "id"}}
+	for range 24 {
+		leftPrefix = []*selection.Field{{Name: "next", Children: leftPrefix}}
+		rightPrefix = []*selection.Field{{Name: "next", Children: rightPrefix}}
+	}
+	leftFields := []*selection.Field{{Name: "id"}, {Name: "name"}}
+	rightFields := []*selection.Field{{Name: "id"}, {Name: "title"}}
+	left := []*selection.Field{
+		{Name: "prefix", Children: leftPrefix},
+		{Name: "first", Children: leftFields[:1]},
+		{Name: "middle", Children: []*selection.Field{{Name: "id"}}},
+		{Name: "last", Children: leftFields[:1]},
+	}
+	right := []*selection.Field{
+		{Name: "prefix", Children: rightPrefix},
+		{Name: "first", Children: rightFields[:1]},
+		{Name: "middle", Children: []*selection.Field{{Name: "id"}}},
+		{Name: "last", Children: rightFields[:1]},
+	}
+	if !sameSelection(left, right) {
+		t.Fatal("equivalent pair was lost after other comparisons")
+	}
+	left[3].Children, right[3].Children = leftFields, rightFields
+	if sameSelection(left, right) {
+		t.Fatal("a cached comparison of shorter slices hid the different fields")
+	}
+	right[3].Children = nil
+	if sameSelection(left, right) {
+		t.Fatal("a populated child selection compared equal to a leaf")
+	}
+}
+
+func TestSameSelectionSharesShallowFields(t *testing.T) {
+	field := &selection.Field{Name: "id"}
+	for _, width := range []int{1, 17} {
+		left := make([]*selection.Field, width)
+		right := make([]*selection.Field, width)
+		for i := range left {
+			left[i], right[i] = field, field
+		}
+		if !sameSelection([]*selection.Field{{Name: "nested", Children: left}}, []*selection.Field{{Name: "nested", Children: right}}) {
+			t.Fatalf("separate slices holding %d shared fields must compare equal", width)
+		}
+	}
+}
+
+func TestBatchMergesSharedSelections(t *testing.T) {
+	const depth = 4
+	left := sharedBatchSelection(depth, "id")
+	right := sharedBatchSelection(depth, "title")
+	leftBefore, rightBefore := selection.Format(left), selection.Format(right)
+	batch := batch[int, int]{}
+	batch.add(1, left)
+	batch.add(2, right)
+	merged := batch.mergedSelection()
+	for range depth {
+		if len(merged) != 2 || merged[0].Name != "left" || merged[1].Name != "right" {
+			t.Fatal("merged selection lost a branch")
+		}
+		left, right := merged[0].Children, merged[1].Children
+		if len(left) == 0 || len(right) == 0 || &left[0] != &right[0] {
+			t.Fatal("batch expanded a shared selection subtree")
+		}
+		merged = left
+	}
+	if got := selection.Format(merged); got != "id,title" {
+		t.Fatalf("merged selection leaf = %q", got)
+	}
+	if selection.Format(left) != leftBefore || selection.Format(right) != rightBefore {
+		t.Fatal("merging modified an input selection")
+	}
+}
+
+func TestSameSelectionShallowAllocation(t *testing.T) {
+	left := []*selection.Field{{Name: "id"}, {Name: "nested", Children: []*selection.Field{{Name: "name"}}}}
+	right := []*selection.Field{{Name: "id"}, {Name: "nested", Children: []*selection.Field{{Name: "name"}}}}
+	if allocs := testing.AllocsPerRun(100, func() {
+		if !sameSelection(left, right) {
+			t.Fatal("equivalent selections must compare equal")
+		}
+	}); allocs != 0 {
+		t.Fatalf("shallow equal selections made %v allocations", allocs)
+	}
+}
+
+func TestSameSelectionWideSiblings(t *testing.T) {
+	left, right := wideSiblings(), wideSiblings()
+	if allocs := testing.AllocsPerRun(100, func() {
+		if !sameSelection(left, right) {
+			t.Fatal("equal sibling selections did not match")
+		}
+	}); allocs != 0 {
+		t.Fatalf("comparing independent shallow siblings made %v allocations", allocs)
+	}
+	right[len(right)-1].Children[1].Name = "other"
+	if sameSelection(left, right) {
+		t.Fatal("last sibling mismatch was missed")
+	}
+}
+
+func wideSiblings() []*selection.Field {
+	fields := make([]*selection.Field, 24)
+	for i := range fields {
+		fields[i] = &selection.Field{
+			Name:     fmt.Sprintf("owner%d", i),
+			Children: []*selection.Field{{Name: "id"}, {Name: "name"}},
+		}
+	}
+	return fields
+}
+
+func sharedBatchSelection(depth int, leaf string) []*selection.Field {
+	fields := []*selection.Field{{Name: leaf}}
+	for range depth {
+		fields = []*selection.Field{{Name: "left", Children: fields}, {Name: "right", Children: fields}}
+	}
+	return fields
+}
+
+func TestBatchSelectionDistinguishesAllFromEmpty(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		depth  int
+		shared bool
+	}{
+		{name: "root-child", depth: 1},
+		{name: "nested-child", depth: 2},
+		{name: "shared-children", depth: 5, shared: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			all := &selection.Field{Name: "target"}
+			empty := &selection.Field{Name: "target", Children: []*selection.Field{}}
+			wrap := func(field *selection.Field) []*selection.Field {
+				fields := []*selection.Field{field}
+				for range test.depth - 1 {
+					children := fields
+					fields = []*selection.Field{{Name: "left", Children: children}}
+					if test.shared {
+						fields = append(fields, &selection.Field{Name: "right", Children: children})
+					}
+				}
+				return fields
+			}
+			for _, order := range []struct {
+				name          string
+				first, second *selection.Field
+			}{
+				{name: "empty-first", first: empty, second: all},
+				{name: "all-first", first: all, second: empty},
+			} {
+				t.Run(order.name, func(t *testing.T) {
+					left, right := wrap(order.first), wrap(order.second)
+					batch := batch[int, int]{}
+					batch.add(1, left)
+					batch.add(2, right)
+					leaves := 0
+					var assertAll func([]*selection.Field)
+					assertAll = func(fields []*selection.Field) {
+						for _, field := range fields {
+							if field.Name == "target" {
+								leaves++
+								if field.Children != nil {
+									t.Error("the explicit empty selection hid select-all")
+								}
+							} else {
+								assertAll(field.Children)
+							}
+						}
+					}
+					assertAll(batch.mergedSelection())
+					wantLeaves := 1
+					if test.shared {
+						wantLeaves <<= test.depth - 1
+					}
+					if leaves != wantLeaves {
+						t.Errorf("merged selection retained %d leaves, want %d", leaves, wantLeaves)
+					}
+					if sameSelection(left, right) {
+						t.Error("select-all and explicit empty compared equal")
+					}
+					if all.Children != nil || empty.Children == nil {
+						t.Fatal("batch changed an input field")
+					}
+				})
+			}
+		})
+	}
+	if sameSelection(nil, []*selection.Field{}) || sameSelection([]*selection.Field{}, nil) {
+		t.Fatal("select-all and explicit empty compared equal at the root")
+	}
+}
+
 func TestBatchSelectionBecomesAllAfterPartial(t *testing.T) {
 	var requestScope context.Context = testScope(t, t.Context())
 

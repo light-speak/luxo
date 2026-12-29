@@ -77,3 +77,22 @@ func BenchmarkWithColumn(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkMergeReadOnly(b *testing.B) {
+	b.Run("SharedBranches", func(b *testing.B) {
+		left := sharedBinarySelection(16, "id")
+		right := sharedBinarySelection(16, "title")
+		b.ReportAllocs()
+		for b.Loop() {
+			MergeReadOnly(left, right)
+		}
+	})
+	b.Run("Ordinary", func(b *testing.B) {
+		left := []*Field{{Name: "id"}, {Name: "owner", Children: []*Field{{Name: "name"}}}}
+		right := []*Field{{Name: "owner", Children: []*Field{{Name: "email"}}}, {Name: "title"}}
+		b.ReportAllocs()
+		for b.Loop() {
+			MergeReadOnly(left, right)
+		}
+	})
+}
