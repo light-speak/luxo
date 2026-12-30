@@ -357,7 +357,15 @@ func GenerateEntryFileChecked(result *semantic.Result, modulePath string, option
 	if err != nil {
 		return nil, err
 	}
-	source := emitEntryFile(modules, modulePath, backends, planEmbeddedLoaders(result, modules))
+	return emitCompiledEntryFile(result, modules, modulePath, backends)
+}
+
+func emitCompiledEntryFile(result *semantic.Result, modules []moduleInfo, modulePath string, backends EntryBackends) ([]byte, error) {
+	embedded, err := planEmbeddedLoaders(result, modules, modulePath)
+	if err != nil {
+		return nil, err
+	}
+	source := emitEntryFile(modules, modulePath, backends, embedded)
 	if source == nil {
 		return nil, nil
 	}

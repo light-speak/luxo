@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"math/bits"
-	"net/http"
 	"sort"
 
 	"github.com/light-speak/luxo/internal/rpcmask"
@@ -646,7 +645,7 @@ func (d RemoteDefaults) SelectToBatchFieldMask(fields []*selection.Field, model 
 	mask, err := selectToFieldMask(fields, model, schema, 0, &preparation)
 	if err == errSelectionMaskBudget {
 		message := fmt.Sprintf("field mask expansion exceeds limit %d", rpcmask.ExpandedLimit)
-		return nil, luxerrors.New("BadRequest", http.StatusBadRequest, message)
+		return nil, luxerrors.New("BadRequest", 400, message)
 	}
 	return mask, err
 }

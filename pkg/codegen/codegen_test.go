@@ -1285,7 +1285,7 @@ func TestEmbeddedOutputUsesOnlyTheSelectedOwners(t *testing.T) {
 	}
 	w := writeJSONContext{}
 	w.ids.ModelFields = map[string]map[string]int{"Line": {"label": 2}, "Note": {"label": 2}}
-	w.collectEmbeddedOutput(stubs, nil)
+	w.collectEmbeddedOutput(stubs, nil, embeddedPolicyStore)
 	if w.embeddedOutput != nil || w.embeddedModels != nil {
 		t.Fatal("a projection without owner policies reserved callbacks")
 	}
@@ -1293,8 +1293,8 @@ func TestEmbeddedOutputUsesOnlyTheSelectedOwners(t *testing.T) {
 	w.collectEmbeddedOutput(stubs, map[string]embeddedProjection{
 		"Invoice": {owner: &ast.ModelDecl{Name: "Invoice"}},
 		"Line":    {outputFields: map[string]*ast.FieldDecl{"label": owner.Models[0].Fields[1]}},
-	})
-	if !w.embeddedOutput[label].value || !w.embeddedModels["Line"] || w.embeddedOutput[other].exists() || w.embeddedModels["Note"] {
+	}, embeddedPolicyStore)
+	if !w.embeddedOutput[label].value || w.embeddedModels["Line"] != embeddedPolicyStore || w.embeddedOutput[other].exists() || w.embeddedModels["Note"] != "" {
 		t.Fatalf("output policies leaked or disappeared: %v", w.embeddedModels)
 	}
 }

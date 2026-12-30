@@ -1386,7 +1386,7 @@ func TestFederationReadsPreserveSoftDeleteCondition(t *testing.T) {
 		for _, resolver := range []bool{false, true} {
 			var source strings.Builder
 			if resolver {
-				g.generateResolveHandler(&source, resolveEndpoint{model: model, modelName: "Post", tableName: "posts", fkField: "userId", fkColumn: "user_id", scanFn: "scanPost", keyType: "Int", keyGoType: "int64"}, nil)
+				g.generateResolveHandler(&source, resolveEndpoint{model: model, modelName: "Post", tableName: "posts", fkField: "userId", fkColumn: "user_id", keyType: "Int", keyGoType: "int64"}, nil)
 			} else {
 				g.generateBatchLoadHandlers(&source, []*ast.ModelDecl{model})
 			}
@@ -1414,7 +1414,7 @@ func TestGeneratedFederationSoftDeletePG(t *testing.T) {
 	g := generatorWithModelFieldIDs(map[string]map[string]int{"Probe": {"id": 1, "ownerId": 2, "deletedAt": 3}})
 	var source strings.Builder
 	source.WriteString("package generated\nimport(\"context\";\"fmt\";\"github.com/light-speak/luxo/pkg/lux\";\"github.com/light-speak/luxo/pkg/lux/api\";\"github.com/light-speak/luxo/pkg/lux/codec\";\"github.com/light-speak/luxo/pkg/lux/selection\")\n")
-	ep := resolveEndpoint{model: model, modelName: "Probe", tableName: "probes", fkField: "ownerId", fkColumn: "owner_id", scanFn: "scanProbe", keyType: "Int", keyGoType: "int64"}
+	ep := resolveEndpoint{model: model, modelName: "Probe", tableName: "probes", fkField: "ownerId", fkColumn: "owner_id", keyType: "Int", keyGoType: "int64"}
 	g.generateResolveHandler(&source, ep, nil)
 	generateResolveGroupWriter(&source, ep)
 	source.WriteString(`type localProbeLoader struct { load func(context.Context,[]int64,[]*selection.Field)(map[int64]*Probe,error) }

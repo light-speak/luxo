@@ -56,7 +56,8 @@ func (g *GeneratorContext) writeRowReaderHeader(b *strings.Builder, m *ast.Model
 	}
 	// A successful input replaces the entire value, including any prior save
 	// snapshot. Required and defaulted fields are always assigned by the reader.
-	if input && len(tracked) < len(m.Fields) {
+	owner := g.decodedOwnerState(name)
+	if input && (len(tracked) < len(m.Fields) || owner != nil) {
 		writeStringParts(b, "\t*", recv, " = ", name, "{}\n")
 	} else if debug := g.debugColumns(name); debug != nil {
 		if input {
@@ -64,6 +65,9 @@ func (g *GeneratorContext) writeRowReaderHeader(b *strings.Builder, m *ast.Model
 		} else {
 			debug.writeStart(b, recv)
 		}
+	}
+	if !input {
+		owner.writeStart(b, recv)
 	}
 }
 
@@ -133,6 +137,7 @@ func writeRowReadArena(b *strings.Builder, useArena bool) {
 
 func (g *GeneratorContext) writeRowReadFields(b *strings.Builder, m *ast.ModelDecl, recv string, tracked []rowInputField, enums map[string]bool, input, useArena bool, debug *columnOmissions) {
 	index := 0
+	owner := g.decodedOwnerState(m.Name)
 	for _, f := range m.Fields {
 		fieldID := g.readableObjectFieldID(m.Name, f)
 		if fieldID == 0 {
@@ -142,6 +147,7 @@ func (g *GeneratorContext) writeRowReadFields(b *strings.Builder, m *ast.ModelDe
 		goField := recv + "." + str.Capitalize(f.Name)
 		fmt.Fprintf(b, "\t\tcase %d:\n", fieldID)
 		g.batchPresence(m.Name).writePresent(b, recv, f.Name)
+		owner.writePresent(b, recv, f.Name)
 		debug.writePresent(b, recv, f.Name)
 		if index < len(tracked) && tracked[index].field == f {
 			fmt.Fprintf(b, "\t\t\t_inputSeen%d |= %#x\n", index/64, uint64(1)<<(index%64))

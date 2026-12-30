@@ -7,12 +7,113 @@ import (
 
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/lux/str"
+	"github.com/light-speak/luxo/pkg/semantic"
 )
+
+const (
+	embeddedPolicyType  = "EmbeddedOutputPolicies"
+	embeddedPolicyBind  = "BindEmbeddedOutputPolicies"
+	embeddedPolicyStore = "embeddedOutputPolicies"
+)
+
+// Keep the entry's cross-package names exported when business declarations
+// occupy the usual names. Packages without projections use no binding names.
+func (g *GeneratorContext) embeddedBindingSuffix(result *semantic.Result, enums map[string]bool) string {
+	if !g.needsEmbeddedLoaders(result.Files) {
+		return ""
+	}
+	symbols := g.embeddedBindingSymbols(result)
+	hasOutput, checkedOutput := false, false
+	for suffix := ""; ; suffix += "_" {
+		if symbols.contains("EmbeddedLoaderBindings"+suffix) || symbols.contains("NewEmbeddedLoaders"+suffix) {
+			continue
+		}
+		if (!checkedOutput || hasOutput) && (symbols.contains(embeddedPolicyType+suffix) ||
+			symbols.contains(embeddedPolicyBind+suffix) || symbols.contains(embeddedPolicyStore+suffix)) {
+			if !checkedOutput {
+				hasOutput = g.hasEmbeddedOutputPolicies(result.Files, enums)
+				checkedOutput = true
+			}
+			if hasOutput {
+				continue
+			}
+		}
+		return suffix
+	}
+}
+
+func (g *GeneratorContext) embeddedBindingSymbols(result *semantic.Result) *bindingSymbolPlan {
+	if g.bindingPlan != nil {
+		return g.bindingPlan
+	}
+	local := g.withModelReferences(result)
+	symbols := &bindingSymbolPlan{models: local.modelDeclarations, types: local.typeDeclarations}
+	symbols.addDeclarations(result)
+	return symbols
+}
+
+func (g *GeneratorContext) hasEmbeddedOutputPolicies(files []*ast.File, enums map[string]bool) bool {
+	for _, file := range files {
+		for _, extension := range file.Extends {
+			owner := g.events.ModelModule[extension.Name]
+			fields := g.events.embeddedModels[extension.Name].outputFields
+			if len(fields) == 0 || owner == moduleNameFromFile(file.Name) {
+				continue
+			}
+			for _, field := range g.extendStubModel(extension).Fields {
+				if projectedOutputPolicy(extension.Name, field, fields[field.Name], enums).exists() {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (w *writeJSONContext) embeddedAtomicName() string {
+	symbols := w.bindingTypes(nil, w.enums)
+	name := "atomic"
+	for symbols.contains(name) {
+		name += "_"
+	}
+	return name
+}
 
 type embeddedOutputPolicy struct {
 	name       string
 	visibility bool
 	value      bool
+	omission   int
+}
+
+// A local row contains raw values. An RPC response has already applied the
+// owner's transforms, and an omitted visible field is different from null.
+// Reserve bit zero for the wire origin and one bit per protected column.
+func ownerOutputState(model *ast.ModelDecl, fields map[string]*ast.FieldDecl) *columnOmissions {
+	if len(fields) == 0 {
+		return nil
+	}
+	var state *columnOmissions
+	for _, f := range model.Fields {
+		owner := fields[f.Name]
+		if owner == nil || f.Type == nil || hasDirective(f.Directives, "hidden") || hasDirective(f.Directives, "internal") {
+			continue
+		}
+		if state == nil {
+			state = &columnOmissions{marker: "luxoOwnerOutput", index: map[string]int{"": 0}}
+		}
+		if hasDirective(owner.Directives, "visible") {
+			state.index[f.Name] = len(state.index)
+		}
+	}
+	return state
+}
+
+func (g *GeneratorContext) decodedOwnerState(model string) *columnOmissions {
+	if g.bindingPlan == nil || g.bindingPlan.storedBatch == nil {
+		return nil
+	}
+	return g.bindingPlan.storedBatch.output[model]
 }
 
 func embeddedPolicyFor(field *ast.FieldDecl) embeddedOutputPolicy {
@@ -56,7 +157,7 @@ func embeddedPolicyMethod(model *ast.ModelDecl, field, kind string) string {
 	}
 }
 
-func (w *writeJSONContext) collectEmbeddedOutput(stubs []*ast.ModelDecl, projections map[string]embeddedProjection) {
+func (w *writeJSONContext) collectEmbeddedOutput(stubs []*ast.ModelDecl, projections map[string]embeddedProjection, store string) {
 	for _, model := range stubs {
 		fields := projections[model.Name].outputFields
 		if len(fields) == 0 {
@@ -70,11 +171,14 @@ func (w *writeJSONContext) collectEmbeddedOutput(stubs []*ast.ModelDecl, project
 			}
 			if w.embeddedOutput == nil {
 				w.embeddedOutput = make(map[*ast.FieldDecl]embeddedOutputPolicy)
-				w.embeddedModels = make(map[string]bool)
+				w.embeddedModels = make(map[string]string)
+			}
+			if policy.visibility {
+				policy.omission = w.decodedOwnerState(model.Name).index[field.Name]
 			}
 			w.embeddedOutput[field] = policy
 			if w.modelFieldID(model.Name, field.Name) != 0 {
-				w.embeddedModels[model.Name] = true
+				w.embeddedModels[model.Name] = store
 			}
 		}
 	}
@@ -107,11 +211,13 @@ func (w *writeJSONContext) embeddedOutputModel(model *ast.ModelDecl) *ast.ModelD
 	return &output
 }
 
-func (w *writeJSONContext) writeEmbeddedOutputBindings(b *strings.Builder, stubs []*ast.ModelDecl, enums map[string]bool) generatedImports {
+func (w *writeJSONContext) writeEmbeddedOutputBindings(b *strings.Builder, stubs []*ast.ModelDecl, enums map[string]bool, suffix string) generatedImports {
 	if len(w.embeddedOutput) == 0 {
 		return 0
 	}
-	b.WriteString("type EmbeddedOutputPolicies struct {\n")
+	policyType := embeddedPolicyType + suffix
+	store := embeddedPolicyStore + suffix
+	writeStringParts(b, "type ", policyType, " struct {\n")
 	var checks strings.Builder
 	var imports generatedImports
 	for _, model := range stubs {
@@ -129,10 +235,10 @@ func (w *writeJSONContext) writeEmbeddedOutputBindings(b *strings.Builder, stubs
 			}
 		}
 	}
-	b.WriteString("}\n\nvar embeddedOutputPolicies atomic.Pointer[EmbeddedOutputPolicies]\n\n")
-	b.WriteString("func BindEmbeddedOutputPolicies(policies EmbeddedOutputPolicies) error {\n")
+	writeStringParts(b, "}\n\nvar ", store, " ", w.embeddedAtomicName(), ".Pointer[", policyType, "]\n\n")
+	writeStringParts(b, "func ", embeddedPolicyBind, suffix, "(policies ", policyType, ") error {\n")
 	b.WriteString(checks.String())
-	b.WriteString("\tembeddedOutputPolicies.Store(&policies)\n\treturn nil\n}\n\n")
+	writeStringParts(b, "\t", store, ".Store(&policies)\n\treturn nil\n}\n\n")
 	return imports
 }
 
@@ -181,12 +287,20 @@ func (w *writeJSONContext) writeOwnerOutputPolicies(b *strings.Builder, model *a
 	return imports
 }
 
-func (w *writeJSONContext) writeProjectedVisibility(b *strings.Builder, field *ast.FieldDecl, current, indent string) string {
+func (w *writeJSONContext) writeProjectedVisibility(b *strings.Builder, field *ast.FieldDecl, current, indent, receiver string) string {
 	policy := w.embeddedOutput[field]
 	if !policy.visibility {
 		return current
 	}
-	fmt.Fprintf(b, "%s_embeddedVisible := true\n%sif _embeddedPolicies != nil {\n", indent, indent)
+	byteIndex, mask := policy.omission/8, 1<<(policy.omission%8)
+	if receiver == "" {
+		// Columns have one presence bit for the entire list. Never invent
+		// a value for an omitted cell, even in a list from multiple reads.
+		fmt.Fprintf(b, "%s_embeddedVisible := true\n%sfor i := range items { if items[i].luxoOwnerOutput[%d] & %#x != 0 { _embeddedVisible = false; break } }\n", indent, indent, byteIndex, mask)
+	} else {
+		fmt.Fprintf(b, "%s_embeddedVisible := %s.luxoOwnerOutput[%d] & %#x == 0\n", indent, receiver, byteIndex, mask)
+	}
+	fmt.Fprintf(b, "%sif _embeddedVisible && _embeddedPolicies != nil {\n", indent)
 	fmt.Fprintf(b, "%s\t_visible, err := _embeddedPolicies.Visible%s(buf)\n%s\tif err != nil { return err }\n", indent, policy.name, indent)
 	fmt.Fprintf(b, "%s\t_embeddedVisible = _visible\n%s}\n", indent, indent)
 	if current == "" {
@@ -195,12 +309,12 @@ func (w *writeJSONContext) writeProjectedVisibility(b *strings.Builder, field *a
 	return "_embeddedVisible && (" + current + ")"
 }
 
-func (w *writeJSONContext) writeProjectedValue(b *strings.Builder, field *ast.FieldDecl, source, indent string) string {
+func (w *writeJSONContext) writeProjectedValue(b *strings.Builder, field *ast.FieldDecl, source, indent, receiver string) string {
 	policy := w.embeddedOutput[field]
 	if !policy.value {
 		return source
 	}
-	fmt.Fprintf(b, "%s_embeddedValue := %s\n%sif _embeddedPolicies != nil {\n", indent, source, indent)
+	fmt.Fprintf(b, "%s_embeddedValue := %s\n%sif _embeddedPolicies != nil && %s.luxoOwnerOutput[0] & 1 == 0 {\n", indent, source, indent, receiver)
 	fmt.Fprintf(b, "%s\t_value, err := _embeddedPolicies.Value%s(_embeddedValue)\n%s\tif err != nil { return err }\n", indent, policy.name, indent)
 	fmt.Fprintf(b, "%s\t_embeddedValue = _value\n%s}\n", indent, indent)
 	return "_embeddedValue"

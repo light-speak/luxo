@@ -102,7 +102,8 @@ func TestGeneratedEmbeddedAndRemoteOwnerRelationSelectionBatches(t *testing.T) {
 		"owner": `
 model Parent @noTime {
   id: Int @id
-  label: String
+  label: String @transform { it + "-shown" }
+  detail: String? @visible(1 == 2)
   bucket: Int
   profile: Profile? @by(id -> parentId)
 }
@@ -110,8 +111,13 @@ model Profile @noTime { id: Int @id parentId: Int }
 model Badge @noTime { id: Int @id label: String }
 `,
 		"reader": `
-extend Parent { label: String bucket: Int profile: Profile? @by(id -> parentId) }
-extend Profile {}
+type NewEmbeddedLoaders { flag: Boolean }
+type BindEmbeddedOutputPolicies { flag: Boolean }
+type storedBatchProjectionParent { flag: Boolean }
+type storedBatchProjections { flag: Boolean }
+type luxoRemoteDefaults { flag: Boolean }
+extend Parent { label: String bucket: Int detail: String? profile: Profile? @by(id -> parentId) }
+extend Profile { parentId: Int }
 extend Badge { label: String }
 model Article @noTime { id: Int @id parentId: Int parent: Parent? @by(parentId -> id) }
 api readArticle(id: Int): Article? { return Article.find(id) }
@@ -174,10 +180,10 @@ func TestOwnerRelationSelectionBatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(db.Close)
-	const seed = "CREATE TABLE parents(id bigint PRIMARY KEY, label text NOT NULL, bucket bigint NOT NULL);" +
+	const seed = "CREATE TABLE parents(id bigint PRIMARY KEY, label text NOT NULL, bucket bigint NOT NULL, detail text);" +
 		"CREATE TABLE profiles(id bigint PRIMARY KEY, parent_id bigint NOT NULL);" +
 		"CREATE TABLE badges(id bigint PRIMARY KEY, label text NOT NULL);" +
-		"INSERT INTO parents VALUES (1,'one',1),(2,'two',2);" +
+		"INSERT INTO parents VALUES (1,'one',1,'private-1'),(2,'two',2,'private-2');" +
 		"INSERT INTO profiles VALUES (10,1),(11,1),(20,2);" +
 		"INSERT INTO badges VALUES (1,'one'),(2,'two')"
 	if _, err := pg.Exec(t.Context(), db, seed); err != nil {
@@ -185,8 +191,9 @@ func TestOwnerRelationSelectionBatches(t *testing.T) {
 	}
 
 	cfg := dataloader.Config{Wait: time.Minute, MaxBatch: 2}
-	t.Run("embedded", func(t *testing.T) { checkEmbeddedOwnerBatches(t, db, cfg) })
 	t.Run("rpc", func(t *testing.T) { checkRemoteOwnerBatches(t, db, cfg) })
+	t.Run("embedded", func(t *testing.T) { checkEmbeddedOwnerBatches(t, db, cfg) })
+	t.Run("rpc alongside embedded", func(t *testing.T) { checkRemoteOwnerBatches(t, db, cfg) })
 }
 
 func checkEmbeddedOwnerBatches(t *testing.T, db *pg.DB, cfg dataloader.Config) {
@@ -316,13 +323,13 @@ func checkRemoteOwnerBatches(t *testing.T, db *pg.DB, cfg dataloader.Config) {
 
 	t.Run("primary key", func(t *testing.T) {
 		assertRemoteOwnerHTTPPairs(t, service, primary, "readParentPair",
-			` + "`" + `{"summary":{"label":"one"},"detail":{"label":"two"}}` + "`" + `,
-			` + "`" + `{"summary":{"label":"one"},"detail":{"profile":{"id":20}}}` + "`" + `)
+			` + "`" + `{"summary":{"label":"one-shown"},"detail":{"label":"two-shown"}}` + "`" + `,
+			` + "`" + `{"summary":{"label":"one-shown"},"detail":{"profile":{"id":20}}}` + "`" + `)
 	})
 	t.Run("named", func(t *testing.T) {
 		assertRemoteOwnerHTTPPairs(t, service, named, "readParentBuckets",
-			` + "`" + `{"summary":[{"label":"one"}],"detail":[{"label":"two"}]}` + "`" + `,
-			` + "`" + `{"summary":[{"label":"one"}],"detail":[{"profile":{"id":20}}]}` + "`" + `)
+			` + "`" + `{"summary":[{"label":"one-shown"}],"detail":[{"label":"two-shown"}]}` + "`" + `,
+			` + "`" + `{"summary":[{"label":"one-shown"}],"detail":[{"profile":{"id":20}}]}` + "`" + `)
 	})
 	t.Run("belongs to", func(t *testing.T) {
 		assertRemoteOwnerRelationPairs(t, primary, loaders.ArticleParent)
@@ -362,7 +369,7 @@ func assertRemoteOwnerHTTPPairs(t *testing.T, service *api.Router, stats *remote
 	}
 	t.Run("matching selections share one call", func(t *testing.T) {
 		before := stats.calls.Load()
-		out := request(t, 2, "summary{label},detail{label}")
+		out := request(t, 2, "summary{label,detail},detail{label,detail}")
 		if got := stats.calls.Load()-before; out.Code != http.StatusOK || got != 1 ||
 			!strings.Contains(out.Body.String(), ` + "`" + `"data":` + "`" + `+same) {
 			t.Fatalf("owner calls %d, HTTP %d: %s", got, out.Code, out.Body)
@@ -396,13 +403,13 @@ func assertRemoteOwnerRelationPairs(t *testing.T, stats *remoteOwnerBatchStats, 
 		check func(*reader.Parent) bool
 		calls int64
 	}{
-		{"matching selections share one call", label, func(row *reader.Parent) bool { return row.Label == "two" }, 1},
+		{"matching selections share one call", label, func(row *reader.Parent) bool { return row.Label == "two-shown" }, 1},
 		{"different selections leave the unselected relation alone", profile, func(row *reader.Parent) bool { return row.Profile != nil && row.Profile.Id == 20 }, 2},
 	} {
 		t.Run(sample.name, func(t *testing.T) {
 			before := stats.calls.Load()
 			first, second := loadOwnerPair(t, t.Context(), loader.Load, label, sample.second, 2, nil)
-			if got := stats.calls.Load()-before; first == nil || second == nil || first.Label != "one" || first.Profile != nil || !sample.check(second) || got != sample.calls {
+			if got := stats.calls.Load()-before; first == nil || second == nil || first.Label != "one-shown" || first.Profile != nil || !sample.check(second) || got != sample.calls {
 				t.Fatalf("owner calls %d, rows %#v %#v", got, first, second)
 			}
 		})

@@ -20,6 +20,13 @@ func generateWriteJSONFile(result *semantic.Result, packageName string, enums ma
 }
 
 func (g *GeneratorContext) generateWriteJSONFile(result *semantic.Result, packageName string, enums map[string]bool) []byte {
+	if g.bindingSource != result && g.needsEmbeddedLoaders(result.Files) {
+		g = g.bindingContext(result, enums)
+	}
+	return g.generateWriteJSONFileWithBindings(result, packageName, enums, g.embeddedBindingSuffix(result, enums))
+}
+
+func (g *GeneratorContext) generateWriteJSONFileWithBindings(result *semantic.Result, packageName string, enums map[string]bool, embeddedSuffix string) []byte {
 	result = g.withoutValueAliases(result)
 	var models []*ast.ModelDecl
 	for _, file := range result.Files {
@@ -79,7 +86,7 @@ func (g *GeneratorContext) generateWriteJSONFile(result *semantic.Result, packag
 	writers.GeneratorContext = *g
 	embedded := g.needsEmbeddedLoaders(result.Files)
 	if embedded {
-		writers.collectEmbeddedOutput(stubs, g.events.embeddedModels)
+		writers.collectEmbeddedOutput(stubs, g.events.embeddedModels, embeddedPolicyStore+embeddedSuffix)
 	}
 	var input strings.Builder
 	// Each declaration emits both an object reader and a list reader, even
@@ -98,7 +105,7 @@ func (g *GeneratorContext) generateWriteJSONFile(result *semantic.Result, packag
 	var b strings.Builder
 	// Row and column codecs cover the same declarations as the JSON readers.
 	b.Grow(initialSourceSize(2 * int64(input.Len())))
-	needs.outputImports |= writers.writeEmbeddedOutputBindings(&b, stubs, enums)
+	needs.outputImports |= writers.writeEmbeddedOutputBindings(&b, stubs, enums, embeddedSuffix)
 	for _, m := range models {
 		writers.generateWriteLuxo(&b, m, enums, modelNames)
 		needs.outputImports |= writers.writeOwnerOutputPolicies(&b, m, enums)
@@ -282,7 +289,12 @@ func (w *writeJSONContext) writeWriteJSONImports(b *strings.Builder, needs write
 		b.WriteString("\t\"strings\"\n")
 	}
 	if len(w.embeddedOutput) != 0 {
-		b.WriteString("\t\"sync/atomic\"\n")
+		b.WriteByte('\t')
+		if name := w.embeddedAtomicName(); name != "atomic" {
+			b.WriteString(name)
+			b.WriteByte(' ')
+		}
+		b.WriteString("\"sync/atomic\"\n")
 	}
 	if needs.time {
 		b.WriteString("\t\"time\"\n")
@@ -467,14 +479,14 @@ func (g *writeJSONContext) generateWriteLuxo(b *strings.Builder, m *ast.ModelDec
 	// directive-aware path even when the field mask is empty.
 	hasRelations := g.hasWriteRelation(m, enums)
 	compact := !hasRelations && g.useByteRowProjection(m)
-	embedded := g.embeddedModels[m.Name]
-	if embedded {
-		b.WriteString("\t_embeddedPolicies := embeddedOutputPolicies.Load()\n")
+	store := g.embeddedModels[m.Name]
+	if store != "" {
+		writeStringParts(b, "\t_embeddedPolicies := ", store, ".Load()\n")
 	}
 	if !hasOutputDirectives(m) && !compact {
 		b.WriteString("\tif len(mask) == 0")
-		if embedded {
-			b.WriteString(" && _embeddedPolicies == nil")
+		if store != "" {
+			writeStringParts(b, " && _embeddedPolicies == nil && ", recv, ".luxoOwnerOutput[0] & 1 == 0")
 		}
 		b.WriteString(" {\n")
 		g.writeArenaLenCalc(b, m, recv, enums, false, "\t\t", false)
@@ -514,7 +526,7 @@ func (g *writeJSONContext) generateWriteLuxo(b *strings.Builder, m *ast.ModelDec
 		}
 
 		// @visible: conditional field visibility based on identity
-		hasVisible := g.writeVisibleDirectiveWithEnums(b, f, enums)
+		hasVisible := g.writeVisibleDirectiveWithEnums(b, f, enums, recv)
 
 		goField := recv + "." + str.Capitalize(f.Name)
 		baseType := f.Type.Name
@@ -523,7 +535,7 @@ func (g *writeJSONContext) generateWriteLuxo(b *strings.Builder, m *ast.ModelDec
 			g.writeNestedRowField(b, f, fieldID, goField, "selectionMask", "\t\t", nestedModelTarget(f.Type.Name, modelSets), g.isModelReference(f.Type.Name))
 		} else {
 			// @transform: apply value transformation before writing
-			goField = g.writeProjectedValue(b, f, goField, "\t\t")
+			goField = g.writeProjectedValue(b, f, goField, "\t\t", recv)
 			goField = g.writeFieldTransform(b, f, goField, "		")
 
 			// @mask: apply masking before writing string fields
@@ -1065,9 +1077,9 @@ func writeVisibleDirectiveWithEnums(b *strings.Builder, f *ast.FieldDecl, enums 
 	return true
 }
 
-func (w *writeJSONContext) writeVisibleDirectiveWithEnums(b *strings.Builder, f *ast.FieldDecl, enums map[string]bool) bool {
+func (w *writeJSONContext) writeVisibleDirectiveWithEnums(b *strings.Builder, f *ast.FieldDecl, enums map[string]bool, receiver string) bool {
 	cond := w.writeVisibleConditionAt(b, f, enums, "\t")
-	cond = w.writeProjectedVisibility(b, f, cond, "\t")
+	cond = w.writeProjectedVisibility(b, f, cond, "\t", receiver)
 	if cond == "" {
 		return false
 	}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/light-speak/luxo/internal/inferred"
@@ -136,6 +137,14 @@ func loaderNameFromLoadCall(lc loadCallInfo) string {
 		name += str.Capitalize(arg)
 	}
 	return name
+}
+
+func namedLoadKeyType(loaderName string) string {
+	name := loaderName + "Key"
+	if normalizedGoNameIsExported(name) {
+		return name
+	}
+	return embeddedBindingFieldName(name)
 }
 
 func loadServiceName(lc loadCallInfo) string {
@@ -309,7 +318,7 @@ func recordLoadCallExpr(expr ast.Expr, seen map[string]bool, calls *[]loadCallIn
 		return
 	}
 	member, ok := call.Func.(*ast.MemberExpr)
-	if !ok || member.Field != "load" {
+	if !ok || member.Field != "load" || member.DeclaredField {
 		return
 	}
 	ident, ok := member.Object.(*ast.Ident)
@@ -317,8 +326,12 @@ func recordLoadCallExpr(expr ast.Expr, seen map[string]bool, calls *[]loadCallIn
 		return
 	}
 	modelName := ident.Name
-	// First char uppercase = model type
-	if len(modelName) == 0 || modelName[0] < 'A' || modelName[0] > 'Z' {
+	if tagged := ident.GetTypeTag(); tagged != "" {
+		if !ident.IsModelType() || ident.IsQueryBuilderType() || tagged != modelName || !call.IsModelType() || call.GetTypeTag() != modelName {
+			return
+		}
+	} else if len(modelName) == 0 || modelName[0] < 'A' || modelName[0] > 'Z' {
+		// Keep the spelling rule only for callers supplying untyped syntax.
 		return
 	}
 
@@ -432,13 +445,21 @@ type generatedLoaders struct {
 // Keep the source-only entry point available when the loader benchmark
 // compiles independently. Full generation also needs the transaction bindings.
 func (g *GeneratorContext) generateDataLoaderFile(result *semantic.Result, packageName string, enums, softModels map[string]bool) []byte {
-	return g.emitDataLoaders(result, packageName, enums, softModels).source
+	if g.bindingSource != result && g.needsEmbeddedLoaders(result.Files) {
+		g = g.withModelReferences(result)
+		g.prepareBindingSymbols(result, enums, softModels)
+	}
+	return g.emitDataLoaders(result, packageName, enums, softModels, g.embeddedBindingSuffix(result, enums)).source
 }
 
-func (g *GeneratorContext) emitDataLoaders(result *semantic.Result, packageName string, enums map[string]bool, externalSoftModels map[string]bool) generatedLoaders {
+func (g *GeneratorContext) emitDataLoaders(result *semantic.Result, packageName string, enums map[string]bool, externalSoftModels map[string]bool, embeddedSuffix string) generatedLoaders {
 	var inputs dataLoaderInputs
-	if g.bindingPlan != nil && g.bindingPlan.source == result && g.bindingPlan.loaders != nil {
-		inputs = *g.bindingPlan.loaders
+	plan := g.bindingPlan
+	if g.bindingSource != result {
+		plan = nil
+	}
+	if plan != nil && plan.loaders != nil {
+		inputs = *plan.loaders
 	} else {
 		inputs = g.collectDataLoaderInputs(result, enums, externalSoftModels)
 	}
@@ -446,9 +467,10 @@ func (g *GeneratorContext) emitDataLoaders(result *semantic.Result, packageName 
 		return generatedLoaders{}
 	}
 	extensions := g.planExtensionLoads(result, inputs)
+	extensions.embeddedSuffix = embeddedSuffix
 	embedded := g.needsEmbeddedLoaders(result.Files)
 	if embedded || !extensions.plain() {
-		extensions.avoidPrivateNameConflicts(g.bindingPlan)
+		extensions.avoidPrivateNameConflicts(plan)
 	}
 	needsUUID := g.dataLoaderNeedsUUID(inputs.relations, inputs.pkModels, inputs.loadCalls)
 
@@ -462,7 +484,12 @@ func (g *GeneratorContext) emitDataLoaders(result *semantic.Result, packageName 
 	b.WriteString("\n\t\"github.com/light-speak/luxo/pkg/lux\"\n")
 	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/dataloader\"\n")
 	if len(extensions.local) > 0 {
-		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/errors\"\n")
+		b.WriteByte('\t')
+		if extensions.prefix != "" {
+			b.WriteString(extensions.prefix)
+			b.WriteString("errors ")
+		}
+		b.WriteString("\"github.com/light-speak/luxo/pkg/lux/errors\"\n")
 	}
 	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/selection\"\n")
 	if needsUUID {
@@ -482,7 +509,7 @@ func (g *GeneratorContext) emitDataLoaders(result *semantic.Result, packageName 
 	g.generateExtendLoaderTypes(&b, inputs.pkModels, seenTypes)
 	generateNamedLoaderTypes(&b, inputs.loadCalls, seenTypes)
 	computed := g.generateLoadersStruct(&b, inputs, extensions)
-	if plan := g.bindingPlan; plan != nil && plan.source == result {
+	if plan != nil {
 		for _, loader := range computed {
 			name := loader.model.Name
 			g.addComputedBindingSymbol(name)
@@ -491,7 +518,9 @@ func (g *GeneratorContext) emitDataLoaders(result *semantic.Result, packageName 
 	}
 	g.generateDefaultLoaders(&b, inputs.relations, inputs.softModels, inputs.pkModels, inputs.loadCalls, computed, embedded, extensions)
 	g.generateRemoteLoaders(&b, result, inputs, computed, extensions)
-	g.writeStoredBatchProjections(&b, result, enums)
+	if plan != nil && plan.storedBatch != nil {
+		g.writeStoredBatchProjections(&b, plan.storedBatch, enums)
+	}
 
 	return generatedLoaders{source: []byte(b.String()), computed: len(computed) > 0, embeddedOwner: g.ownsEmbeddedLoaders(result.Files)}
 }
@@ -503,11 +532,16 @@ func (g *GeneratorContext) usesStoredBatchProjection(model *ast.ModelDecl) bool 
 	return g.events.embedsModelRelations(&ast.ExtendDecl{Name: model.Name, Fields: model.Fields})
 }
 
-// Nil on a model or relation selects its visible stored fields. Expand only
-// the consumer's declared view, before another caller merges its selections.
-func (g *GeneratorContext) writeStoredBatchProjections(b *strings.Builder, result *semantic.Result, enums map[string]bool) {
-	if g.events == nil || len(g.events.embeddedModels) == 0 {
-		return
+type storedBatchProjectionPlan struct {
+	prefix string
+	models []*ast.ModelDecl
+	views  map[string]bool // The value is true for a model read directly through this view.
+	output map[string]*columnOmissions
+}
+
+func (g *GeneratorContext) planStoredBatchProjections(result *semantic.Result, symbols *bindingSymbolPlan) *storedBatchProjectionPlan {
+	if !g.needsEmbeddedLoaders(result.Files) {
+		return nil
 	}
 	_, owned := collectHandlerModels(result)
 	models := g.collectSelectionModels(result, owned)
@@ -516,27 +550,42 @@ func (g *GeneratorContext) writeStoredBatchProjections(b *strings.Builder, resul
 		available[model.Name] = model
 	}
 	views := make(map[string]bool)
+	var output map[string]*columnOmissions
 	for _, model := range models {
+		if g.modelDeclarations[model.Name] == nil {
+			if state := ownerOutputState(model, g.events.embeddedModels[model.Name].outputFields); state != nil {
+				if output == nil {
+					output = make(map[string]*columnOmissions)
+				}
+				output[model.Name] = state
+			}
+		}
 		if g.usesStoredBatchProjection(model) {
 			addStoredBatchProjection(model, available, views)
+			views[model.Name] = true
 		}
 	}
-	var relations strings.Builder
-	for _, model := range models {
-		if views[model.Name] {
-			g.writeStoredBatchProjection(b, &relations, model, enums, views)
-		}
+	if len(views) == 0 && len(output) == 0 {
+		return nil
 	}
-	if relations.Len() != 0 {
-		fmt.Fprintf(b, "\nfunc init() {\n%s}\n", relations.String())
+	models = slices.DeleteFunc(models, func(model *ast.ModelDecl) bool {
+		_, used := views[model.Name]
+		return !used
+	})
+	// Use the same prefix for roots and children, including cycles. Only
+	// move the package symbols when this module actually has a collision.
+	prefix := "storedBatchProjection"
+	for slices.ContainsFunc(models, func(m *ast.ModelDecl) bool { return symbols.contains(prefix + m.Name) }) {
+		prefix = "_" + prefix
 	}
+	return &storedBatchProjectionPlan{prefix: prefix, models: models, views: views, output: output}
 }
 
 func addStoredBatchProjection(model *ast.ModelDecl, available map[string]*ast.ModelDecl, views map[string]bool) {
-	if views[model.Name] {
+	if _, planned := views[model.Name]; planned {
 		return
 	}
-	views[model.Name] = true
+	views[model.Name] = false
 	for _, field := range model.Fields {
 		if field.Type != nil && available[field.Type.Name] != nil {
 			addStoredBatchProjection(available[field.Type.Name], available, views)
@@ -544,9 +593,20 @@ func addStoredBatchProjection(model *ast.ModelDecl, available map[string]*ast.Mo
 	}
 }
 
-func (g *GeneratorContext) writeStoredBatchProjection(b, relations *strings.Builder, model *ast.ModelDecl, enums, views map[string]bool) {
-	name := "storedBatchProjection" + model.Name
-	fmt.Fprintf(b, "\nvar %s = selection.ReadProjection{Stored: []*selection.Field{\n", name)
+// Nil on a model or relation selects its visible stored fields. Expand only
+// the consumer's declared view, before another caller merges its selections.
+func (g *GeneratorContext) writeStoredBatchProjections(b *strings.Builder, plan *storedBatchProjectionPlan, enums map[string]bool) {
+	var relations strings.Builder
+	for _, model := range plan.models {
+		g.writeStoredBatchProjection(b, &relations, plan, model, enums)
+	}
+	if relations.Len() != 0 {
+		writeStringParts(b, "\nfunc init() {\n", relations.String(), "}\n")
+	}
+}
+
+func (g *GeneratorContext) writeStoredBatchProjection(b, relations *strings.Builder, plan *storedBatchProjectionPlan, model *ast.ModelDecl, enums map[string]bool) {
+	writeStringParts(b, "\nvar ", plan.prefix, model.Name, " = selection.ReadProjection{Stored: []*selection.Field{\n")
 	policies := g.projectionFields(model.Name)
 	children := 0
 	for _, field := range model.Fields {
@@ -554,13 +614,17 @@ func (g *GeneratorContext) writeStoredBatchProjection(b, relations *strings.Buil
 			continue
 		}
 		if !isRelationField(field, enums) {
-			fmt.Fprintf(b, "\t{Name: %q},\n", field.Name)
-		} else if views[field.Type.Name] {
-			fmt.Fprintf(relations, "\t%s.Children[%q] = storedBatchProjection%s\n", name, field.Name, field.Type.Name)
+			b.WriteString("\t{Name: ")
+			writeGoString(b, field.Name)
+			b.WriteString("},\n")
+		} else if _, used := plan.views[field.Type.Name]; used {
+			writeStringParts(relations, "\t", plan.prefix, model.Name, ".Children[")
+			writeGoString(relations, field.Name)
+			writeStringParts(relations, "] = ", plan.prefix, field.Type.Name, "\n")
 			children++
 		}
 	}
-	fmt.Fprintf(b, "}, Children: make(map[string]selection.ReadProjection, %d)}\n", children)
+	writeStringParts(b, "}, Children: make(map[string]selection.ReadProjection, ", strconv.Itoa(children), ")}\n")
 }
 
 func (g *GeneratorContext) needsEmbeddedLoaders(files []*ast.File) bool {
@@ -676,6 +740,21 @@ func (g *GeneratorContext) generateExtendLoaderTypes(b *strings.Builder, extendM
 	}
 }
 
+// Composite loader keys cross package boundaries; their source names still
+// identify the model fields and the parameters sent on the wire.
+func namedLoadKeyField(fields []string, field string) string {
+	if !strings.HasPrefix(field, "_") {
+		return str.Capitalize(field)
+	}
+	name := "LuxoKey" + strconv.Itoa(len(field)) + field
+	for slices.ContainsFunc(fields, func(other string) bool {
+		return str.Capitalize(other) == name
+	}) {
+		name += "_"
+	}
+	return name
+}
+
 func generateNamedLoaderTypes(b *strings.Builder, loadCalls []loadCallInfo, seenTypes map[string]bool) {
 	for _, lc := range loadCalls {
 		loaderName := loaderNameFromLoadCall(lc)
@@ -691,12 +770,12 @@ func generateNamedLoaderTypes(b *strings.Builder, loadCalls []loadCallInfo, seen
 			fmt.Fprintf(b, "type %s = dataloader.BatchFn[%s, []*%s]\n\n", typeName, lc.argTypes[0], lc.modelName)
 		} else {
 			// Composite key: generate key struct + BatchFn
-			keyType := loaderName + "Key"
+			keyType := namedLoadKeyType(loaderName)
 			fmt.Fprintf(b, "// %s is the composite key for %s.load(%s).\n", keyType, lc.modelName, strings.Join(lc.argNames, ", "))
 			fmt.Fprintf(b, "type %s struct {\n", keyType)
 			for i, arg := range lc.argNames {
 				// Field type resolved from the model declaration (FK → int64, etc.).
-				fmt.Fprintf(b, "\t%s %s\n", str.Capitalize(arg), lc.argTypes[i])
+				fmt.Fprintf(b, "\t%s %s\n", namedLoadKeyField(lc.argNames, arg), lc.argTypes[i])
 			}
 			fmt.Fprintf(b, "}\n\n")
 			fmt.Fprintf(b, "// %s is the batch function for %s.load(%s).\n", typeName, lc.modelName, strings.Join(lc.argNames, ", "))
@@ -805,9 +884,11 @@ func (g *GeneratorContext) loaderBindingSlots(entries []loaderEntry, extends []s
 	}
 	for _, call := range calls {
 		name := loaderNameFromLoadCall(call)
-		key := name + "Key"
+		var key string
 		if len(call.argNames) == 1 {
 			key = call.argTypes[0]
+		} else {
+			key = namedLoadKeyType(name)
 		}
 		slots = append(slots, loaderBindingSlot{name, fmt.Sprintf("*dataloader.Loader[%s, []*%s]", key, call.modelName)})
 	}
@@ -856,9 +937,12 @@ func (g *GeneratorContext) generateDefaultLoaders(b *strings.Builder, allRelatio
 	b.WriteString("func NewDefaultLoaders(app *App, cfg dataloader.Config) Loaders {\n")
 	constructor := "NewDefaultLoaders(tx, cfg)"
 	if embedded {
-		b.WriteString("\treturn NewEmbeddedLoaders(app, cfg, EmbeddedLoaderBindings{})\n}\n\n")
-		g.writeEmbeddedLoaderBindings(b, allRelations, extendModels, fkLoadCalls)
+		fmt.Fprintf(b, "\treturn NewEmbeddedLoaders%s(app, cfg, EmbeddedLoaderBindings%s{})\n}\n\n", extensions.embeddedSuffix, extensions.embeddedSuffix)
+		g.writeEmbeddedLoaderBindings(b, allRelations, extendModels, fkLoadCalls, extensions.embeddedSuffix)
 		constructor = "NewEmbeddedLoaders(tx, cfg, bindings)"
+		if extensions.embeddedSuffix != "" {
+			constructor = "NewEmbeddedLoaders" + extensions.embeddedSuffix + "(tx, cfg, bindings)"
+		}
 	}
 	extensions.startConstructor(b, false)
 
@@ -906,16 +990,16 @@ func (g *GeneratorContext) generateDefaultLoaders(b *strings.Builder, allRelatio
 	}
 }
 
-func (g *GeneratorContext) writeEmbeddedLoaderBindings(b *strings.Builder, relations []modelRelations, models []string, calls []loadCallInfo) {
-	b.WriteString("// EmbeddedLoaderBindings replaces batch reads selected by the application entry.\ntype EmbeddedLoaderBindings struct {\n")
+func (g *GeneratorContext) writeEmbeddedLoaderBindings(b *strings.Builder, relations []modelRelations, models []string, calls []loadCallInfo, suffix string) {
+	fmt.Fprintf(b, "// EmbeddedLoaderBindings%s replaces batch reads selected by the application entry.\ntype EmbeddedLoaderBindings%s struct {\n", suffix, suffix)
 	for _, slot := range g.loaderBindingSlots(deduplicateLoaders(relations), models, calls) {
 		batch := strings.Replace(slot.valueType, "*dataloader.Loader[", "dataloader.BatchFn[", 1)
-		fmt.Fprintf(b, "\t%s func(*App, %s) %s\n", slot.name, batch, batch)
+		fmt.Fprintf(b, "\t%s func(*App, %s) %s\n", embeddedBindingFieldName(slot.name), batch, batch)
 	}
 	b.WriteString("}\n\n")
-	b.WriteString(`// NewEmbeddedLoaders preserves the application's batch bindings across transactions.
-func NewEmbeddedLoaders(app *App, cfg dataloader.Config, bindings EmbeddedLoaderBindings) Loaders {
-`)
+	fmt.Fprintf(b, `// NewEmbeddedLoaders%s preserves the application's batch bindings across transactions.
+func NewEmbeddedLoaders%s(app *App, cfg dataloader.Config, bindings EmbeddedLoaderBindings%s) Loaders {
+`, suffix, suffix, suffix)
 }
 
 func (plan loaderProjectionPlan) writeDefaultBatch(b *strings.Builder, embedded bool, name string, emit func(*strings.Builder)) {
@@ -925,7 +1009,7 @@ func (plan loaderProjectionPlan) writeDefaultBatch(b *strings.Builder, embedded 
 	}
 	var batch strings.Builder
 	emit(&batch)
-	fmt.Fprintf(b, "\t\t%sbindEmbeddedBatch(app, bindings.%s,\n%s),\n", plan.prefix, name, strings.TrimSuffix(batch.String(), ",\n"))
+	fmt.Fprintf(b, "\t\t%sbindEmbeddedBatch(app, bindings.%s,\n%s),\n", plan.prefix, embeddedBindingFieldName(name), strings.TrimSuffix(batch.String(), ",\n"))
 }
 
 const embeddedBatchBinder = `
@@ -975,7 +1059,7 @@ func (g *GeneratorContext) generateFKLoadBatchFunc(b *strings.Builder, lc loadCa
 		fmt.Fprintf(b, "\t\t},\n")
 	} else {
 		// Multi-condition: composite key
-		keyType := loaderName + "Key"
+		keyType := namedLoadKeyType(loaderName)
 		fmt.Fprintf(b, "\t\tfunc(ctx context.Context, keys []%s, selected []*selection.Field) (map[%s][]*%s, error) {\n", keyType, keyType, lc.modelName)
 		fmt.Fprintf(b, "\t\t\tfields := %s(selected)\n", g.loadSQLColumnSelector(lc.modelName))
 
@@ -998,7 +1082,7 @@ func (g *GeneratorContext) generateFKLoadBatchFunc(b *strings.Builder, lc loadCa
 			if i > 0 {
 				b.WriteString(", ")
 			}
-			fmt.Fprintf(b, "%s: row.%s", str.Capitalize(arg), str.Capitalize(arg))
+			fmt.Fprintf(b, "%s: row.%s", namedLoadKeyField(lc.argNames, arg), str.Capitalize(arg))
 		}
 		fmt.Fprintf(b, "}\n")
 		fmt.Fprintf(b, "\t\t\t\tresult[key] = append(result[key], row)\n")
@@ -1031,9 +1115,9 @@ func (g *GeneratorContext) generateCompositeLoadConditions(b *strings.Builder, i
 	fmt.Fprintf(b, "%s%s\n", indent, loop)
 	fmt.Fprintf(b, "%s\tgroups[i] = lux.AllOf(\n", indent)
 	for i, argName := range call.argNames {
-		valueExpr := "k." + str.Capitalize(argName)
-		if parallelKeys {
-			valueExpr = argName + "Keys[i]"
+		valueExpr := argName + "Keys[i]"
+		if !parallelKeys {
+			valueExpr = "k." + namedLoadKeyField(call.argNames, argName)
 		}
 		fmt.Fprintf(b, "%s\t\tlux.New%s(%q).Eq(%s),\n", indent,
 			goTypeToCondField(call.argTypes[i]), g.sqlColumn(argName), valueExpr)
@@ -1152,7 +1236,7 @@ func (g *GeneratorContext) generateRemoteNamedLoadBatchFunc(b *strings.Builder, 
 	loaderName := loaderNameFromLoadCall(call)
 	keyType := call.argTypes[0]
 	if len(call.argNames) > 1 {
-		keyType = loaderName + "Key"
+		keyType = namedLoadKeyType(loaderName)
 	}
 	fmt.Fprintf(b, "\t\t// %s: RPC named load (cluster mode)\n", loaderName)
 	fmt.Fprintf(b, "\t\tfunc(ctx context.Context, keys []%s, fields []*selection.Field) (map[%s][]*%s, error) {\n", keyType, keyType, call.modelName)
@@ -1166,7 +1250,7 @@ func (g *GeneratorContext) generateRemoteNamedLoadBatchFunc(b *strings.Builder, 
 		}
 		b.WriteString("\t\t\tfor i, key := range keys {\n")
 		for _, argName := range call.argNames {
-			fmt.Fprintf(b, "\t\t\t\t%sKeys[i] = key.%s\n", argName, str.Capitalize(argName))
+			fmt.Fprintf(b, "\t\t\t\t%sKeys[i] = key.%s\n", argName, namedLoadKeyField(call.argNames, argName))
 		}
 		b.WriteString("\t\t\t}\n")
 	}
@@ -1323,7 +1407,13 @@ func (g *GeneratorContext) writeRemoteDefaults(b *strings.Builder, result *seman
 	if len(targets) == 0 {
 		return "schema"
 	}
-	b.WriteString("var luxoRemoteDefaults = schema.RemoteDefaults{\n")
+	name := "luxoRemoteDefaults"
+	for g.bindingPlan != nil && g.bindingPlan.contains(name) {
+		name = "_" + name
+	}
+	b.WriteString("var ")
+	b.WriteString(name)
+	b.WriteString(" = schema.RemoteDefaults{\n")
 	for _, name := range slices.Sorted(maps.Keys(targets)) {
 		fmt.Fprintf(b, "\t%q: {", name)
 		for _, id := range targets[name] {
@@ -1332,7 +1422,7 @@ func (g *GeneratorContext) writeRemoteDefaults(b *strings.Builder, result *seman
 		b.WriteString("},\n")
 	}
 	b.WriteString("}\n\n")
-	return "luxoRemoteDefaults"
+	return name
 }
 
 func (g *GeneratorContext) remoteDefaultIDs(result *semantic.Result, name string, owner *wire.Object) []int {

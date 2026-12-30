@@ -68,8 +68,8 @@ func (g *writeJSONContext) generateDirectColumnar(b *strings.Builder, model *ast
 	if strings.HasPrefix(itemsType, "[]*") {
 		b.WriteString("\tfor _, item := range items { if item == nil { return codec.ErrNullModelElement } }\n")
 	}
-	if g.embeddedModels[model.Name] {
-		b.WriteString("\t_embeddedPolicies := embeddedOutputPolicies.Load()\n")
+	if store := g.embeddedModels[model.Name]; store != "" {
+		writeStringParts(b, "\t_embeddedPolicies := ", store, ".Load()\n")
 	}
 	hasStrings, hasVisibility := false, false
 	for _, field := range fields {
@@ -124,7 +124,7 @@ func (g *writeJSONContext) writeDirectColumn(b *strings.Builder, column directCo
 		fmt.Fprintf(b, "\tif codec.FieldMaskHas(mask, %d) {\n", column.id)
 	}
 	visible := g.writeVisibleConditionAt(b, column.field, enums, "\t\t")
-	visible = g.writeProjectedVisibility(b, column.field, visible, "\t\t")
+	visible = g.writeProjectedVisibility(b, column.field, visible, "\t\t", "")
 	if visible != "" {
 		fmt.Fprintf(b, "\t\tif %s {\n", visible)
 	}
@@ -139,7 +139,7 @@ func (g *writeJSONContext) writeDirectColumn(b *strings.Builder, column directCo
 	} else {
 		b.WriteString("\t\tfor range items {\n")
 	}
-	source := g.writeProjectedValue(b, column.field, "items[_row]."+str.Capitalize(column.field.Name), "\t\t\t")
+	source := g.writeProjectedValue(b, column.field, "items[_row]."+str.Capitalize(column.field.Name), "\t\t\t", "items[_row]")
 	g.writeDirectColumnValue(b, column, enums, childMask, source)
 	b.WriteString("\t\t}\n")
 	if visible != "" {

@@ -167,7 +167,7 @@ type writeJSONContext struct {
 	visibleFunctions map[string]*ast.FnDecl
 	visibleTargets   map[string]string
 	embeddedOutput   map[*ast.FieldDecl]embeddedOutputPolicy
-	embeddedModels   map[string]bool
+	embeddedModels   map[string]string
 }
 
 type visibleConditionPlan struct {

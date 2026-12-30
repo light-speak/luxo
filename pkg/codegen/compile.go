@@ -155,7 +155,7 @@ func (g *GeneratorContext) compileNamedAPIBody(b *strings.Builder, api *ast.ApiD
 	registerCallableParams(c, api.Params)
 	c.planAPIQueries()
 	c.loadSelections = c.querySelections.loadProjections(api.Body, g.querySources(models, c.functions), api.ReturnType)
-	g.writeLoadProjectionBindings(b, api.Body, c.loadSelections, c.models)
+	g.writeLoadProjectionBindings(b, api.Body, c.loadSelections)
 	if c.relationWalk != nil {
 		c.relationWalk.writeResponseProjection(c, b)
 	}
@@ -3004,13 +3004,13 @@ func (c *compiler) compileLoad(b *strings.Builder, modelName string, args []*ast
 	} else {
 		// Composite key: Post.load(userId: x, type: y)
 		// → app.loaders.PostByUserIdAndType.Load(ctx, PostByUserIdAndTypeKey{UserId: x, Type: y}, nil)
-		keyType := loaderName + "Key"
+		keyType := namedLoadKeyType(loaderName)
 		fmt.Fprintf(b, "app.loaders.%s.Load(ctx, %s{", loaderName, keyType)
 		for i, name := range names {
 			if i > 0 {
 				b.WriteString(", ")
 			}
-			fmt.Fprintf(b, "%s: %s", str.Capitalize(name), vals[i])
+			fmt.Fprintf(b, "%s: %s", namedLoadKeyField(names, name), vals[i])
 		}
 		fmt.Fprintf(b, "}, %s)", fields)
 	}
@@ -3043,7 +3043,7 @@ func (c *compiler) compiledLoadSelection(args []*ast.NamedArg, sources ...ast.Ex
 }
 
 func (c *compiler) storedBatchProjection(model string) string {
-	return storedBatchProjectionName(c.generator, c.models[model])
+	return c.generator.storedBatchProjectionName(model)
 }
 
 func (c *compiler) compiledProjectionSelection(projection loadProjection) string {

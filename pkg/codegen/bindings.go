@@ -269,7 +269,7 @@ func (c *compiler) discardedBindingName() string {
 // A compilation borrows the existing source directories and analysis plans.
 // Only non-invertible names (load keys, snapshot types, imports) need exact keys.
 type bindingSymbolPlan struct {
-	source       *semantic.Result
+	storedBatch  *storedBatchProjectionPlan
 	models       map[string]*ast.ModelDecl
 	types        map[string]*ast.TypeDecl
 	enums        enumSymbols
@@ -318,6 +318,13 @@ func (plan *bindingSymbolPlan) contains(name string) bool {
 	}
 	if plan.object(name) || plan.exact[name] {
 		return true
+	}
+	if batch := plan.storedBatch; batch != nil {
+		if model, ok := strings.CutPrefix(name, batch.prefix); ok {
+			if _, used := batch.views[model]; used {
+				return true
+			}
+		}
 	}
 	if owner, found := strings.CutSuffix(name, "Where"); found && plan.models[owner] != nil {
 		return true
@@ -422,7 +429,7 @@ func (g *GeneratorContext) prepareBindingSymbols(result *semantic.Result, enums 
 	if !g.needsBindingSymbols(result) {
 		return
 	}
-	plan := &bindingSymbolPlan{source: result, models: g.modelDeclarations, types: g.typeDeclarations, enums: g.enumSymbols}
+	plan := &bindingSymbolPlan{models: g.modelDeclarations, types: g.typeDeclarations, enums: g.enumSymbols}
 	if len(plan.models) != 0 {
 		loaders := g.collectDataLoaderInputs(result, enums, softModels)
 		plan.loaders = &loaders
@@ -435,6 +442,7 @@ func (g *GeneratorContext) prepareBindingSymbols(result *semantic.Result, enums 
 	g.bindingPlan = plan
 	plan.addDeclarations(result)
 	plan.addLoadAndStreamSymbols()
+	plan.storedBatch = g.planStoredBatchProjections(result, plan)
 }
 
 func (plan *bindingSymbolPlan) addDeclarations(result *semantic.Result) {
@@ -476,7 +484,7 @@ func (plan *bindingSymbolPlan) addLoadAndStreamSymbols() {
 	if plan.loaders != nil {
 		for _, call := range plan.loaders.loadCalls {
 			if len(call.argNames) > 1 {
-				plan.addExact(loaderNameFromLoadCall(call) + "Key")
+				plan.addExact(namedLoadKeyType(loaderNameFromLoadCall(call)))
 			}
 		}
 	}

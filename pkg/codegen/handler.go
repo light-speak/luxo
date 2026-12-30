@@ -1687,10 +1687,31 @@ func (g *GeneratorContext) writeEmbeddedNamedLoad(b *strings.Builder, model *ast
 	for i, argName := range call.argNames {
 		fmt.Fprintf(b, ", %sKeys []%s", argName, call.argTypes[i])
 	}
+	private := embeddedPrivateLookup(model, call)
+	if private {
+		fmt.Fprintf(b, ", visit func(*%s, int) error", model.Name)
+	}
 	fmt.Fprintf(b, ") ([]*%s, error) {\n", model.Name)
 	g.writeNamedBatchSelection(b, model.Name, call, "selected", "\t")
 	g.writeOwnedBatchRows(b, model, enums, "selected", "\t")
+	if private {
+		writeEmbeddedNamedVisit(b, call, loaderName)
+	}
 	b.WriteString("\treturn rows, nil\n}\n\n")
+}
+
+// Resolve hidden grouping values to positions in the caller's original keys.
+func writeEmbeddedNamedVisit(b *strings.Builder, call loadCallInfo, loaderName string) {
+	keyType := call.argTypes[0]
+	if len(call.argNames) > 1 {
+		keyType = "load" + loaderName + "Key"
+	}
+	first := call.argNames[0]
+	fmt.Fprintf(b, "\tkeyIndexes := make(map[%s]int, len(%sKeys))\n", keyType, first)
+	fmt.Fprintf(b, "\tfor i := range %sKeys { keyIndexes[%s] = i }\n", first, requestLoadKeyExpr(call, keyType))
+	b.WriteString("\tfor _, row := range rows {\n")
+	fmt.Fprintf(b, "\t\tif index, ok := keyIndexes[%s]; ok {\n", loadKeyExpr(call, "row."))
+	b.WriteString("\t\t\tif err := visit(row, index); err != nil { return nil, err }\n\t\t}\n\t}\n")
 }
 
 func (g *GeneratorContext) writeNamedBatchSelection(b *strings.Builder, model string, call loadCallInfo, selected, indent string) {

@@ -84,7 +84,7 @@ type EventContext struct {
 	remoteLoadCalls map[string][]loadCallInfo
 	// Presence requests a cross-module primary-key endpoint. Most models need no field rules.
 	remoteModels map[string]projectionFields
-	// Only projects with cross-module relation projections need embedded bindings.
+	// Embedded model projections and private types exposed to the combined entry.
 	embeddedModels map[string]embeddedProjection
 	// ModulePath is the Go module import path prefix (e.g., "github.com/luxo-studio/service")
 	ModulePath string
@@ -154,6 +154,7 @@ func buildEventContext(allFiles []*ast.File, modulePath string, counts projectDe
 	}
 	ctx.recordEmbeddedLoadOwners(allFiles)
 	ctx.recordProjectedFieldPolicies(allFiles)
+	ctx.recordEmbeddedTypeExports(allFiles)
 	seenLoads := make(map[string]bool)
 	for _, call := range collectLoadCalls(&semantic.Result{Files: allFiles}) {
 		owner := ctx.ModelModule[call.modelName]
@@ -174,6 +175,7 @@ func buildEventContext(allFiles []*ast.File, modulePath string, counts projectDe
 		}
 		ctx.remoteLoadCalls[owner] = append(ctx.remoteLoadCalls[owner], call)
 	}
+	ctx.recordEmbeddedPrivateFields(allFiles)
 	return ctx
 }
 
@@ -362,7 +364,8 @@ func (g *GeneratorContext) generateSources(result *semantic.Result, packageName 
 	if dbSrc := g.generateDBFile(result, packageName, enums); dbSrc != nil {
 		gr.Files["db.gen.go"] = dbSrc
 	}
-	loaders := g.emitDataLoaders(result, packageName, enums, softModels)
+	embeddedSuffix := g.embeddedBindingSuffix(result, enums)
+	loaders := g.emitDataLoaders(result, packageName, enums, softModels, embeddedSuffix)
 	if loaders.source != nil {
 		gr.Files["dataloader.gen.go"] = loaders.source
 	}
@@ -404,7 +407,7 @@ func (g *GeneratorContext) generateSources(result *semantic.Result, packageName 
 	}
 
 	// writejson.gen.go — per-model WriteLuxo + ReadLuxo + WriteColumnar for binary serialization
-	if wjSrc := g.generateWriteJSONFile(result, packageName, enums); wjSrc != nil {
+	if wjSrc := g.generateWriteJSONFileWithBindings(result, packageName, enums, embeddedSuffix); wjSrc != nil {
 		gr.Files["writejson.gen.go"] = wjSrc
 	}
 
@@ -479,6 +482,7 @@ func (g *GeneratorContext) generateModelFile(result *semantic.Result, packageNam
 			} else {
 				generateEnum(&b, e)
 			}
+			g.writeEmbeddedTypeExport(&b, e.Name)
 			b.WriteByte('\n')
 		}
 	}
@@ -498,7 +502,10 @@ func (g *GeneratorContext) generateModelFile(result *semantic.Result, packageNam
 				continue
 			}
 			extendDone[ext.Name] = true
-			g.generateExtendStub(&b, ext, enums)
+			stub := g.extendStubModel(ext)
+			g.writeExtendStub(&b, stub, enums)
+			g.writeEmbeddedPrivateFieldMethods(&b, file.Name, stub, enums)
+			g.writeEmbeddedTypeExport(&b, ext.Name)
 			b.WriteByte('\n')
 		}
 	}
@@ -528,6 +535,8 @@ func (g *GeneratorContext) generateModelStructs(b *strings.Builder, result *sema
 				authWriter.objectPrefix = "Auth"
 			}
 			g.generateModel(b, model, enums, authWriter)
+			g.writeEmbeddedTypeExport(b, model.Name)
+			g.writeEmbeddedPrivateFieldMethods(b, file.Name, model, enums)
 			b.WriteByte('\n')
 		}
 	}

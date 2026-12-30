@@ -53,8 +53,10 @@ type projectionPolicy struct {
 
 // A nested projection can have output policies without owning a relation loader.
 type embeddedProjection struct {
-	owner        *ast.ModelDecl
-	outputFields map[string]*ast.FieldDecl
+	owner         *ast.ModelDecl
+	outputFields  map[string]*ast.FieldDecl
+	privateFields map[string]map[string]embeddedFieldAccess
+	publicType    string
 }
 
 func (context *EventContext) recordProjectedFieldPolicies(files []*ast.File) {

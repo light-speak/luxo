@@ -10,7 +10,6 @@ import (
 
 	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
-	"github.com/light-speak/luxo/pkg/lux/str"
 	"github.com/light-speak/luxo/pkg/semantic"
 )
 
@@ -21,38 +20,64 @@ type embeddedLoadBinding struct {
 }
 
 type embeddedLoaderPlan struct {
-	bindings    map[string][]embeddedLoadBinding
-	models      map[string]map[string]*ast.ModelDecl
-	owners      map[string]string
-	projections map[string]embeddedProjection
-	enums       map[string]bool
-	uuid        bool
+	bindings        map[string][]embeddedLoadBinding
+	bindingSuffixes map[string]string
+	models          map[string]map[string]*ast.ModelDecl
+	owners          map[string]string
+	projections     map[string]embeddedProjection
+	enums           map[string]bool
+	uuid            bool
 }
 
-func planEmbeddedLoaders(result *semantic.Result, modules []moduleInfo) embeddedLoaderPlan {
+func planEmbeddedLoaders(result *semantic.Result, modules []moduleInfo, modulePath string) (embeddedLoaderPlan, error) {
 	var plan embeddedLoaderPlan
 	if !mayHaveEmbeddedRelationProjection(result.Files) {
-		return plan
+		return plan, nil
 	}
 	files := mergeModuleExtensions(inferred.ExpandedFiles(result.Files))
 	project := *result
 	project.Files = files
-	g := (&GeneratorContext{events: BuildEventContext(files, "")}).withModelReferences(&project)
+	events := BuildEventContext(files, "")
+	if modulePath != "" {
+		events.SharedEnumPackage = modulePath + "/internal/luxotypes"
+	}
+	g := (&GeneratorContext{events: events}).withModelReferences(&project)
 	if len(g.events.embeddedModels) == 0 {
-		return plan
+		return plan, nil
 	}
 	plan.enums = collectEnums(&project)
 	plan.owners = g.events.ModelModule
 	plan.projections = g.events.embeddedModels
-	plan.models = make(map[string]map[string]*ast.ModelDecl)
 	moduleFiles := make(map[string][]*ast.File)
+	plan.models = g.embeddedModelViews(files, moduleFiles)
+	for _, module := range modules {
+		if !module.hasExtend {
+			continue
+		}
+		view := *result
+		view.Files = moduleFiles[module.name]
+		plan.collect(g, module.name, g.collectDataLoaderInputs(&view, plan.enums, nil))
+		if len(plan.bindings[module.name]) == 0 {
+			continue
+		}
+		if err := plan.planModuleBindingSuffix(g, &view, module.name); err != nil {
+			return embeddedLoaderPlan{}, err
+		}
+	}
+	return plan, nil
+}
+
+func (g *GeneratorContext) embeddedModelViews(files []*ast.File, moduleFiles map[string][]*ast.File) map[string]map[string]*ast.ModelDecl {
+	viewsByModule := make(map[string]map[string]*ast.ModelDecl)
 	for _, file := range files {
 		module := moduleNameFromFile(file.Name)
-		moduleFiles[module] = append(moduleFiles[module], file)
-		views := plan.models[module]
+		if moduleFiles != nil {
+			moduleFiles[module] = append(moduleFiles[module], file)
+		}
+		views := viewsByModule[module]
 		if views == nil {
 			views = make(map[string]*ast.ModelDecl)
-			plan.models[module] = views
+			viewsByModule[module] = views
 		}
 		for _, model := range file.Models {
 			views[model.Name] = model
@@ -63,15 +88,39 @@ func planEmbeddedLoaders(result *semantic.Result, modules []moduleInfo) embedded
 			}
 		}
 	}
-	for _, module := range modules {
-		if !module.hasExtend {
-			continue
-		}
-		view := *result
-		view.Files = moduleFiles[module.name]
-		plan.collect(g, module.name, g.collectDataLoaderInputs(&view, plan.enums, nil))
+	return viewsByModule
+}
+
+func (p embeddedLoaderPlan) canCopyEmbeddedField(copy embeddedModelCopy, field *ast.FieldDecl) bool {
+	if !embeddedCopyField(field) {
+		return false
 	}
-	return plan
+	owner := p.owners[copy.model]
+	if owner == "" || owner == copy.source {
+		return true
+	}
+	original := modelField(p.models[owner][copy.model], field.Name)
+	return original == nil || embeddedCopyField(original)
+}
+
+func (p embeddedLoaderPlan) copiesEmbeddedRelation(copy embeddedModelCopy, model string) bool {
+	return p.models[copy.source][model] != nil && p.models[copy.target][model] != nil
+}
+
+func (p *embeddedLoaderPlan) planModuleBindingSuffix(g *GeneratorContext, view *semantic.Result, module string) error {
+	// A module can emit aliases for shared value types and enums declared in
+	// other modules. Use the same declaration view as package generation.
+	compilation, err := semantic.CompilationView(view)
+	if err != nil {
+		return err
+	}
+	if suffix := g.embeddedBindingSuffix(g.withEnumDependencies(compilation), p.enums); suffix != "" {
+		if p.bindingSuffixes == nil {
+			p.bindingSuffixes = make(map[string]string)
+		}
+		p.bindingSuffixes[module] = suffix
+	}
+	return nil
 }
 
 func mayHaveEmbeddedRelationProjection(files []*ast.File) bool {
@@ -102,7 +151,7 @@ func (p *embeddedLoaderPlan) collect(g *GeneratorContext, module string, inputs 
 		field := loaderNameFromLoadCall(call)
 		key := call.argTypes[0]
 		if len(call.argNames) > 1 {
-			key = module + "_luxo." + field + "Key"
+			key = module + "_luxo." + namedLoadKeyType(field)
 		}
 		p.add(g, module, embeddedLoadBinding{field: field, function: field + "Loader", owner: g.remoteModelModule(call.modelName), model: call.modelName, key: key, call: call})
 	}
@@ -202,10 +251,11 @@ func (p embeddedLoaderPlan) writeModuleBindings(b *bytes.Buffer, module string, 
 		return
 	}
 	p.writeOutputBindings(b, module)
-	fmt.Fprintf(b, "\t%sApp.SetLoaders(%s_luxo.NewEmbeddedLoaders(%sApp, dlCfg, %s_luxo.EmbeddedLoaderBindings{\n", module, module, module, module)
+	suffix := p.bindingSuffixes[module]
+	fmt.Fprintf(b, "\t%sApp.SetLoaders(%s_luxo.NewEmbeddedLoaders%s(%sApp, dlCfg, %s_luxo.EmbeddedLoaderBindings%s{\n", module, module, suffix, module, module, suffix)
 	for _, binding := range bindings {
 		copyName := copies.name(embeddedModelCopy{source: binding.owner, target: module, model: binding.model})
-		binding.write(b, module, copyName)
+		binding.write(b, module, copyName, p)
 	}
 	b.WriteString("\t}))\n")
 }
@@ -219,7 +269,7 @@ func (p embeddedLoaderPlan) writeOutputBindings(b *bytes.Buffer, module string) 
 		if owner == module || model == nil || len(fields) == 0 {
 			continue
 		}
-		receiver := "(*" + owner + "_luxo." + name + ")(nil)"
+		receiver := "(*" + p.qualifiedType(owner, name) + ")(nil)"
 		for _, field := range p.models[module][name].Fields {
 			policy := projectedOutputPolicy(name, field, fields[field.Name], p.enums)
 			if policy.visibility {
@@ -234,7 +284,8 @@ func (p embeddedLoaderPlan) writeOutputBindings(b *bytes.Buffer, module string) 
 		}
 	}
 	if callbacks.Len() != 0 {
-		fmt.Fprintf(b, "\tif err := %s_luxo.BindEmbeddedOutputPolicies(%s_luxo.EmbeddedOutputPolicies{\n", module, module)
+		suffix := p.bindingSuffixes[module]
+		fmt.Fprintf(b, "\tif err := %s_luxo.%s%s(%s_luxo.%s%s{\n", module, embeddedPolicyBind, suffix, module, embeddedPolicyType, suffix)
 		b.Write(callbacks.Bytes())
 		b.WriteString("\t}); err != nil { return err }\n")
 	}
@@ -245,8 +296,8 @@ func (p embeddedLoaderPlan) writeOutputValueBinding(b *bytes.Buffer, method, own
 		b.WriteString(method)
 		return
 	}
-	targetType := module + "_luxo." + field.Name
-	ownerType := owner + "_luxo." + field.Name
+	targetType := p.qualifiedType(module, field.Name)
+	ownerType := p.qualifiedType(owner, field.Name)
 	switch {
 	case field.IsList:
 		fmt.Fprintf(b, "func(raw []%s) ([]%s, error) {\n", targetType, targetType)
@@ -260,13 +311,25 @@ func (p embeddedLoaderPlan) writeOutputValueBinding(b *bytes.Buffer, method, own
 	}
 }
 
-func (load embeddedLoadBinding) write(b *bytes.Buffer, module, copyName string) {
-	value := "*" + module + "_luxo." + load.model
+func (p embeddedLoaderPlan) qualifiedType(module, name string) string {
+	if public := p.projections[name].publicType; public != "" {
+		name = public
+	}
+	return module + "_luxo." + name
+}
+
+func (load embeddedLoadBinding) write(b *bytes.Buffer, module, copyName string, p embeddedLoaderPlan) {
+	model := p.models[load.owner][load.model]
+	value := "*" + p.qualifiedType(module, load.model)
 	named := len(load.call.argNames) != 0
 	if named {
 		value = "[]" + value
 	}
-	fmt.Fprintf(b, "\t\t%s: func(app *%s_luxo.App, fallback %s_luxo.%s) %s_luxo.%s {\n", load.field, module, module, load.function, module, load.function)
+	batch := module + "_luxo." + load.function
+	if !normalizedGoNameIsExported(load.function) {
+		batch = "dataloader.BatchFn[" + load.key + ", " + value + "]"
+	}
+	fmt.Fprintf(b, "\t\t%s: func(app *%s_luxo.App, fallback %s) %s {\n", embeddedBindingFieldName(load.field), module, batch, batch)
 	fmt.Fprintf(b, "\t\t\treturn func(ctx context.Context, keys []%s, selected []*selection.Field) (map[%s]%s, error) {\n", load.key, load.key, value)
 	b.WriteString("\t\t\tif selected == nil || !selection.IncludesAny(selected")
 	for _, relation := range load.relations {
@@ -274,8 +337,18 @@ func (load embeddedLoadBinding) write(b *bytes.Buffer, module, copyName string) 
 	}
 	b.WriteString(") { return fallback(ctx, keys, selected) }\n")
 	fmt.Fprintf(b, "\t\t\towner, err := %sApp.BindEmbeddedLoadDB(app.DB)\n\t\t\tif err != nil { return nil, err }\n", load.owner)
+	if embeddedPrivateLookup(model, load.call) {
+		load.writePrivateNamedGrouping(b, value, copyName, p.qualifiedType(load.owner, load.model))
+	} else {
+		load.writeRowGrouping(b, model, value, copyName, named)
+	}
+	b.WriteString("\t\t\treturn out, nil\n\t\t\t}\n\t\t},\n")
+}
+
+func (load embeddedLoadBinding) writeRowGrouping(b *bytes.Buffer, model *ast.ModelDecl, value, copyName string, named bool) {
 	if named {
-		load.writeNamedCall(b)
+		args := load.writeNamedArguments(b)
+		fmt.Fprintf(b, "\t\t\trows, err := owner.ReadEmbeddedNamed%s(ctx, selected, %s)\n", load.field, args)
 	} else {
 		fmt.Fprintf(b, "\t\t\tselected = selection.EnsureField(selected, %q)\n", load.primary)
 		fmt.Fprintf(b, "\t\t\trows, err := owner.ReadEmbeddedBatch%s(ctx, keys, selected)\n", load.model)
@@ -284,37 +357,45 @@ func (load embeddedLoadBinding) write(b *bytes.Buffer, module, copyName string) 
 	fmt.Fprintf(b, "\t\t\tout := make(map[%s]%s, len(keys))\n\t\t\tfor _, row := range rows {\n", load.key, value)
 	fmt.Fprintf(b, "\t\t\t\tprojected, err := %s(row, selected)\n\t\t\t\tif err != nil { return nil, err }\n", copyName)
 	if named {
-		fmt.Fprintf(b, "\t\t\t\tkey := %s\n\t\t\t\tout[key] = append(out[key], projected)\n", load.resultKey())
+		key := load.resultKey(func(field string) string { return readEmbeddedModelField("row", model, field) })
+		fmt.Fprintf(b, "\t\t\t\tkey := %s\n\t\t\t\tout[key] = append(out[key], projected)\n", key)
 	} else {
-		fmt.Fprintf(b, "\t\t\t\tout[row.%s] = projected\n", str.Capitalize(load.primary))
+		fmt.Fprintf(b, "\t\t\t\tout[%s] = projected\n", readEmbeddedModelField("row", model, load.primary))
 	}
-	b.WriteString("\t\t\t}\n\t\t\treturn out, nil\n\t\t\t}\n\t\t},\n")
+	b.WriteString("\t\t\t}\n")
 }
 
-func (load embeddedLoadBinding) writeNamedCall(b *bytes.Buffer) {
+func (load embeddedLoadBinding) writePrivateNamedGrouping(b *bytes.Buffer, value, copyName, ownerType string) {
+	args := load.writeNamedArguments(b)
+	fmt.Fprintf(b, "\t\t\tout := make(map[%s]%s, len(keys))\n", load.key, value)
+	fmt.Fprintf(b, "\t\t\t_, err = owner.ReadEmbeddedNamed%s(ctx, selected, %s, func(row *%s, index int) error {\n", load.field, args, ownerType)
+	fmt.Fprintf(b, "\t\t\t\tprojected, err := %s(row, selected)\n\t\t\t\tif err != nil { return err }\n", copyName)
+	b.WriteString("\t\t\t\tkey := keys[index]\n\t\t\t\tout[key] = append(out[key], projected)\n")
+	b.WriteString("\t\t\t\treturn nil\n\t\t\t})\n\t\t\tif err != nil { return nil, err }\n")
+}
+
+func (load embeddedLoadBinding) writeNamedArguments(b *bytes.Buffer) string {
 	call := load.call
-	args := "keys"
-	if len(call.argNames) > 1 {
-		var list []string
-		for i, attribute := range call.argNames {
-			name := "arg" + strconv.Itoa(i)
-			fmt.Fprintf(b, "\t\t\t%s := make([]%s, len(keys))\n\t\t\tfor i, key := range keys { %s[i] = key.%s }\n", name, call.argTypes[i], name, str.Capitalize(attribute))
-			list = append(list, name)
-		}
-		args = strings.Join(list, ", ")
+	if len(call.argNames) == 1 {
+		return "keys"
 	}
-	fmt.Fprintf(b, "\t\t\trows, err := owner.ReadEmbeddedNamed%s(ctx, selected, %s)\n", load.field, args)
+	var list []string
+	for i, attribute := range call.argNames {
+		name := "arg" + strconv.Itoa(i)
+		fmt.Fprintf(b, "\t\t\t%s := make([]%s, len(keys))\n\t\t\tfor i, key := range keys { %s[i] = key.%s }\n", name, call.argTypes[i], name, namedLoadKeyField(call.argNames, attribute))
+		list = append(list, name)
+	}
+	return strings.Join(list, ", ")
 }
 
-func (load embeddedLoadBinding) resultKey() string {
+func (load embeddedLoadBinding) resultKey(value func(string) string) string {
 	fields := load.call.argNames
 	if len(fields) == 1 {
-		return "row." + str.Capitalize(fields[0])
+		return value(fields[0])
 	}
 	var values []string
 	for _, field := range fields {
-		name := str.Capitalize(field)
-		values = append(values, name+": row."+name)
+		values = append(values, namedLoadKeyField(fields, field)+": "+value(field))
 	}
 	return load.key + "{" + strings.Join(values, ", ") + "}"
 }
@@ -342,7 +423,9 @@ func (p embeddedLoaderPlan) writeModelCopy(b *bytes.Buffer, copies *embeddedMode
 	for _, field := range source.Fields {
 		fields[field.Name] = field
 	}
-	fmt.Fprintf(b, "\nfunc %s(row *%s_luxo.%s, selected []*selection.Field) (*%s_luxo.%s, error) {\n\tif row == nil { return nil, nil }\n\tout := &%s_luxo.%s{}\n", copies.name(model), model.source, model.model, model.target, model.model, model.target, model.model)
+	sourceType := p.qualifiedType(model.source, model.model)
+	targetType := p.qualifiedType(model.target, model.model)
+	fmt.Fprintf(b, "\nfunc %s(row *%s, selected []*selection.Field) (*%s, error) {\n\tif row == nil { return nil, nil }\n\tout := &%s{}\n", copies.name(model), sourceType, targetType, targetType)
 	for _, field := range target.Fields {
 		original := fields[field.Name]
 		if original == nil {
@@ -350,7 +433,7 @@ func (p embeddedLoaderPlan) writeModelCopy(b *bytes.Buffer, copies *embeddedMode
 			fmt.Fprintf(b, "\tif selected != nil && selection.IncludesAny(selected, %q) { return nil, fmt.Errorf(%q) }\n", field.Name, message)
 			continue
 		}
-		if field.Type != nil && !hasDirective(original.Directives, "hidden") && !hasDirective(original.Directives, "internal") {
+		if field.Type != nil && p.canCopyEmbeddedField(model, original) {
 			p.writeCopiedField(b, copies, model, field)
 		}
 	}
@@ -358,34 +441,37 @@ func (p embeddedLoaderPlan) writeModelCopy(b *bytes.Buffer, copies *embeddedMode
 }
 
 func (p embeddedLoaderPlan) writeCopiedField(b *bytes.Buffer, copies *embeddedModelCopies, model embeddedModelCopy, field *ast.FieldDecl) {
-	name, typ := str.Capitalize(field.Name), field.Type
-	source := "row." + name
-	if p.models[model.source][typ.Name] != nil && p.models[model.target][typ.Name] != nil {
+	name, typ := field.Name, field.Type
+	source := readEmbeddedModelField("row", p.models[model.source][model.model], name)
+	target := p.models[model.target][model.model]
+	store := func(value string) string { return writeEmbeddedModelField("out", target, name, value) }
+	if p.copiesEmbeddedRelation(model, typ.Name) {
 		nameOfCopy := copies.name(embeddedModelCopy{source: model.source, target: model.target, model: typ.Name})
-		fmt.Fprintf(b, "\tif %s != nil {\n\t\tchildren := selection.At(selected, %q)\n", source, field.Name)
+		fmt.Fprintf(b, "\tif %s != nil {\n\t\tchildren := selection.At(selected, %q)\n", source, name)
 		if typ.IsList {
-			fmt.Fprintf(b, "\t\tout.%s = make([]*%s_luxo.%s, len(%s))\n", name, model.target, typ.Name, source)
-			fmt.Fprintf(b, "\t\tfor i, item := range %s {\n\t\t\tprojected, err := %s(item, children)\n\t\t\tif err != nil { return nil, err }\n\t\t\tout.%s[i] = projected\n\t\t}\n", source, nameOfCopy, name)
+			fmt.Fprintf(b, "\t\titems := make([]*%s, len(%s))\n", p.qualifiedType(model.target, typ.Name), source)
+			fmt.Fprintf(b, "\t\tfor i, item := range %s {\n\t\t\tprojected, err := %s(item, children)\n\t\t\tif err != nil { return nil, err }\n\t\t\titems[i] = projected\n\t\t}\n", source, nameOfCopy)
+			fmt.Fprintf(b, "\t\t%s\n", store("items"))
 		} else {
-			fmt.Fprintf(b, "\t\tprojected, err := %s(%s, children)\n\t\tif err != nil { return nil, err }\n\t\tout.%s = projected\n", nameOfCopy, source, name)
+			fmt.Fprintf(b, "\t\tprojected, err := %s(%s, children)\n\t\tif err != nil { return nil, err }\n\t\t%s\n", nameOfCopy, source, store("projected"))
 		}
 		b.WriteString("\t}\n")
 		return
 	}
 	if p.enums[typ.Name] {
-		writeCopiedEnum(b, model.target+"_luxo."+typ.Name, name, typ, source)
+		writeCopiedEnum(b, p.qualifiedType(model.target, typ.Name), typ, source, store)
 		return
 	}
-	fmt.Fprintf(b, "\tout.%s = %s\n", name, source)
+	fmt.Fprintf(b, "\t%s\n", store(source))
 }
 
-func writeCopiedEnum(b *bytes.Buffer, goType, name string, typ *ast.TypeRef, source string) {
+func writeCopiedEnum(b *bytes.Buffer, goType string, typ *ast.TypeRef, source string, store func(string) string) {
 	switch {
 	case typ.IsList:
-		fmt.Fprintf(b, "\tif %s != nil {\n\t\tout.%s = make([]%s, len(%s))\n\t\tfor i, item := range %s { out.%s[i] = %s(item) }\n\t}\n", source, name, goType, source, source, name, goType)
+		fmt.Fprintf(b, "\tif %s != nil {\n\t\titems := make([]%s, len(%s))\n\t\tfor i, item := range %s { items[i] = %s(item) }\n\t\t%s\n\t}\n", source, goType, source, source, goType, store("items"))
 	case typ.Nullable:
-		fmt.Fprintf(b, "\tif %s != nil { value := %s(*%s); out.%s = &value }\n", source, goType, source, name)
+		fmt.Fprintf(b, "\tif %s != nil { value := %s(*%s); %s }\n", source, goType, source, store("&value"))
 	default:
-		fmt.Fprintf(b, "\tout.%s = %s(%s)\n", name, goType, source)
+		fmt.Fprintf(b, "\t%s\n", store(goType+"("+source+")"))
 	}
 }

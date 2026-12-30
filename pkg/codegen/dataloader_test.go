@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"go/format"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -1418,16 +1419,38 @@ func TestScanLoadCallsExpr_NotCall(t *testing.T) {
 }
 
 func TestScanLoadCallsExpr_LowercaseModel(t *testing.T) {
-	seen := make(map[string]bool)
-	var calls []loadCallInfo
-	// lowercase model name — should be skipped
-	expr := &ast.CallExpr{
-		Func: &ast.MemberExpr{Object: &ast.Ident{Name: "user"}, Field: "load"},
-		Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "id"}}},
-	}
-	scanLoadCallsExpr(expr, seen, &calls, nil)
-	if len(calls) != 0 {
-		t.Error("lowercase model name should be skipped")
+	model := ast.TypeTagged{TypeTag: "user", ModelTypeTag: true}
+	for _, sample := range []struct {
+		name, receiver string
+		object, result ast.TypeTagged
+		declaredField  bool
+		want           int
+	}{
+		{name: "model", receiver: "user", object: model, result: model, want: 1},
+		{name: "untyped lowercase", receiver: "user"},
+		{name: "uppercase non-model", receiver: "User", object: ast.TypeTagged{TypeTag: "User"}, result: model},
+		{name: "builder", receiver: "user", object: ast.TypeTagged{TypeTag: "user", ModelTypeTag: true, QueryBuilderTypeTag: true}, result: model},
+		{name: "model value", receiver: "record", object: model, result: model},
+		{name: "non-model result", receiver: "user", object: model, result: ast.TypeTagged{TypeTag: "Int"}},
+		{name: "other model result", receiver: "user", object: model, result: ast.TypeTagged{TypeTag: "Other", ModelTypeTag: true}},
+		{name: "declared member", receiver: "user", object: model, result: model, declaredField: true},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			expr := &ast.CallExpr{
+				TypeTagged: sample.result,
+				Func: &ast.MemberExpr{
+					Object:        &ast.Ident{Name: sample.receiver, TypeTagged: sample.object},
+					Field:         "load",
+					DeclaredField: sample.declaredField,
+				},
+				Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "id"}}},
+			}
+			var calls []loadCallInfo
+			scanLoadCallsExpr(expr, make(map[string]bool), &calls, nil)
+			if len(calls) != sample.want || len(calls) == 1 && calls[0].modelName != sample.receiver {
+				t.Fatalf("load calls = %+v, want %d for %q", calls, sample.want, sample.receiver)
+			}
+		})
 	}
 }
 
@@ -1775,3 +1798,60 @@ func TestStoredBatchProjectionBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestGeneratedStoredBatchProjectionNames(t *testing.T) {
+	project := analyzeEmbeddedModules(t, map[string]string{
+		"owner": `
+model Parent @noTime {
+  id: Int @id
+  profile: Profile? @by(id -> parentId)
+  parent: Parent? @by(id -> id)
+}
+model Profile @noTime { id: Int @id parentId: Int parent: Parent? @by(parentId -> id) }
+`,
+		"reader": `
+type storedBatchProjectionParent { flag: Boolean }
+type _storedBatchProjectionProfile { flag: Boolean }
+extend Parent { profile: Profile? parent: Parent? }
+extend Profile { parent: Parent? }
+api readParent(id: Int): Parent? { return Parent.load(id) }
+fn fetchParent(__storedBatchProjectionParent: Int): Parent? { return Parent.load(__storedBatchProjectionParent) }
+api readParentFromFunction(id: Int): Parent? { return fetchParent(id) }
+`,
+		"readerClean": `
+extend Parent { profile: Profile? }
+extend Profile {}
+api readParentClean(id: Int): Parent? { return Parent.load(id) }
+`,
+	})
+	dir := newGeneratedFixtureDir(t)
+	modules := compileEmbeddedProjectionModules(t, project, dir, "github.com/light-speak/luxo/.tmp/"+filepath.Base(dir))
+	clean := string(modules["readerClean"].Files["dataloader.gen.go"])
+	if !strings.Contains(clean, "var storedBatchProjectionParent = selection.ReadProjection") {
+		t.Fatal("another module's names affected the projection plan")
+	}
+	writeStatelessFixtureFile(t, dir, "reader/projections_test.go", []byte(storedBatchProjectionAssertions))
+	command := generatedCompilationCommand(dir, []string{"./owner", "./reader", "./readerClean"}, false)
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("generated stored projections failed: %v\n%s", err, output)
+	}
+}
+
+const storedBatchProjectionAssertions = `package luxo
+
+import (
+	"testing"
+
+	"github.com/light-speak/luxo/pkg/lux/selection"
+)
+
+func TestProjectionGraph(t *testing.T) {
+	fields, err := selection.Parse("profile{parent},parent{profile,parent}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := selection.Format(__storedBatchProjectionParent.Select(fields)); got != "profile{parent{id}},parent{profile{id},parent{id}}" {
+		t.Fatal(got)
+	}
+}
+`
