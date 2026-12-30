@@ -346,8 +346,11 @@ func TestPerformanceSummaryFailsClosed(t *testing.T) {
 	job := workflow.Jobs["performance"]
 	scope := workflow.Jobs["performance-scope"]
 	event := "(github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && " + scopeGuard("performance") + "))"
-	if scope.If != "${{ !cancelled() && "+event+" }}" || scope.Needs.Value != "pr-test-scope" || job.If != "always() && "+event {
-		t.Fatal("stable performance check must aggregate its jobs even after failure")
+	if scope.If != "${{ !cancelled() && "+event+" }}" || scope.Needs.Value != "pr-test-scope" {
+		t.Fatal("performance planning must respect the selected scope and workflow cancellation")
+	}
+	if job.If != scope.If {
+		t.Fatal("performance must report failed and skipped batches without blocking a superseding run on cancellation")
 	}
 	wantNeeds := "pr-test-scope,project-checks,performance-scope,performance-samples"
 	var needs []string

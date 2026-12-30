@@ -670,7 +670,7 @@ jobs:
 
   performance-scope:
     needs: pr-test-scope
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.performance != 'skip'))) }}
+    if: &run_performance ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.performance != 'skip'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1207,7 +1207,8 @@ jobs:
 
   performance:
     needs: [pr-test-scope, project-checks, performance-scope, performance-samples]
-    if: always() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.performance != 'skip')))
+    # Include failed or skipped dependencies, but let superseded runs release their PR slot.
+    if: *run_performance
     runs-on: ubuntu-latest
     permissions: {}
     steps:
