@@ -265,6 +265,98 @@ func TestDecodeFieldMaskCompactAllocation(t *testing.T) {
 	}
 }
 
+func TestBinarySingleFieldRequestStorage(t *testing.T) {
+	router, model := publicProjectionFixture(t)
+	body := publicProjectionBody(t, router, model, []*selection.Field{{Name: "title"}})
+	var req Request
+	parse := func() {
+		if err := router.Registry.ParseBinaryRequestInto(body, &req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	parse()
+	first := req.Select
+	if len(first) != 1 || first[0].Name != "title" || first[0].Children != nil {
+		t.Fatalf("unexpected decoded field: %+v", first)
+	}
+	allocs := testing.AllocsPerRun(100, parse)
+	first[0].Name = "old request"
+	first[0] = nil
+	if len(req.Select) != 1 || req.Select[0] == nil || req.Select[0].Name != "title" || model.Fields[1].Name != "title" {
+		t.Fatal("request reuse shared a writable field or its pointer slice")
+	}
+	if allocs > 1 {
+		t.Fatalf("single-field request allocated %.0f times, want at most one", allocs)
+	}
+}
+
+func TestBinarySingleFieldAfterAPIReplacement(t *testing.T) {
+	s := schema.New()
+	for _, name := range []string{"Draft", "Published"} {
+		model := &schema.Model{Name: name, Fields: []schema.Field{{ID: 1, Name: name + "Title", Type: schema.FieldString}}}
+		if err := s.RegisterModel(model); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.RegisterAPI(&schema.API{ID: 1, Name: "read", ReturnType: "Draft"}); err != nil {
+		t.Fatal(err)
+	}
+	reg := NewAPIRegistry()
+	if err := reg.SetSchema(s); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Register("read", 1); err != nil {
+		t.Fatal(err)
+	}
+	// Startup may replace an API in the same schema without replacing the registry.
+	if err := s.RegisterAPI(&schema.API{ID: 1, Name: "read", ReturnType: "Published"}); err != nil {
+		t.Fatal(err)
+	}
+	body := testutil.Bytes(t)(EncodeBinaryRequest(1, testSelectionMask([]byte{1}), nil, nil))
+	for _, parse := range []func([]byte, *Request) error{reg.ParseBinaryRequestInto, reg.ParseRPCRequestInto} {
+		var req Request
+		if err := parse(body, &req); err != nil || selection.Format(req.Select) != "PublishedTitle" {
+			t.Errorf("replaced API selected %q, error %v", selection.Format(req.Select), err)
+		}
+	}
+}
+
+func TestBinarySingleFieldUsesCurrentSchema(t *testing.T) {
+	reg := NewAPIRegistry()
+	if err := reg.Register("read", 1); err != nil {
+		t.Fatal(err)
+	}
+	const fieldID = 1001
+	bits := testutil.Bytes(t)(codec.FieldMaskSet(nil, fieldID))
+	mask := testSelectionMask(bits)
+	body := testutil.Bytes(t)(EncodeBinaryRequest(1, mask, nil, nil))
+	var req Request
+	if err := reg.ParseBinaryRequestInto(body, &req); err != nil || req.Select != nil || !bytes.Equal(req.FieldMask, mask) {
+		t.Fatalf("without metadata: fields %v, mask %x, error %v", req.Select, req.FieldMask, err)
+	}
+	for _, name := range []string{"first", "second"} {
+		s := schema.New()
+		model := &schema.Model{Name: "Record", Fields: []schema.Field{
+			{ID: fieldID, Name: name, Type: schema.FieldString},
+			{ID: 1, Name: "id", Type: schema.FieldInt},
+		}}
+		if err := s.RegisterModel(model); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RegisterAPI(&schema.API{ID: 1, Name: "read", ReturnType: model.Name}); err != nil {
+			t.Fatal(err)
+		}
+		if err := reg.SetSchema(s); err != nil {
+			t.Fatal(err)
+		}
+		for _, parse := range []func([]byte, *Request) error{reg.ParseBinaryRequestInto, reg.ParseRPCRequestInto} {
+			if err := parse(body, &req); err != nil || selection.Format(req.Select) != name || !bytes.Equal(req.WireFieldMask(), mask) {
+				t.Fatalf("schema field %q: fields %v, wire mask %x, error %v", name, req.Select, req.WireFieldMask(), err)
+			}
+		}
+	}
+}
+
 func TestDecodeFieldMaskIndependentTrees(t *testing.T) {
 	s, model, mask := selectionFixture(t, 16, 16, 3)
 	first, err := decodeFieldMask(mask, model, s, 0)
