@@ -16,6 +16,111 @@ import (
 	"github.com/light-speak/luxo/pkg/lux/schema"
 )
 
+func TestCanonicalJSONWithoutSelectionUsesOneFrame(t *testing.T) {
+	for _, id := range []int{1, 127, 128, codec.MaxAPIID} {
+		registry := NewAPIRegistry()
+		if err := registry.Register("call", id); err != nil {
+			t.Fatal(err)
+		}
+		req := &Request{API: "call"}
+		want, err := EncodeBinaryRequest(id, nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		allocs := testing.AllocsPerRun(100, func() {
+			err = registry.prepareJSONRequestWithMask(req, nil)
+		})
+		if err != nil || !bytes.Equal(req.binaryRequest, want) || !bytes.Equal(req.binaryParams, want[len(want)-1:]) || req.maskExpanded {
+			t.Fatalf("id %d: frame %x params %x want %x, expanded=%t, err=%v", id, req.binaryRequest, req.binaryParams, want, req.maskExpanded, err)
+		}
+		if allocs > 1 {
+			t.Errorf("id %d: got %v allocations for a header and terminator, want one frame", id, allocs)
+		}
+	}
+}
+
+func TestCanonicalJSONWithoutSelectionKeepsParameterOffsets(t *testing.T) {
+	for _, id := range []int{1, 128, codec.MaxAPIID} {
+		registry := NewAPIRegistry()
+		if err := registry.Register("call", id); err != nil {
+			t.Fatal(err)
+		}
+		meta := []ParamMeta{{Name: "flags", FieldID: 1, Type: "Boolean", IsList: true}}
+		if err := registry.RegisterParams("call", meta); err != nil {
+			t.Fatal(err)
+		}
+		req := &Request{API: "call", Params: make(map[string]json.RawMessage)}
+		var previous, snapshot []byte
+		for _, count := range []int{1, 0, 128, 4096, 1} {
+			flags := make([]bool, count)
+			for i := range flags {
+				flags[i] = i%2 == 0
+			}
+			raw, err := json.Marshal(flags)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Params["flags"] = raw
+			want, err := EncodeBinaryRequest(id, nil, map[string]any{"flags": flags}, meta)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := registry.prepareJSONRequest(req); err != nil {
+				t.Fatal(err)
+			}
+			_, width := codec.ReadVarint(want, 0)
+			if !bytes.Equal(req.binaryRequest, want) || !bytes.Equal(req.binaryParams, want[width+1:]) || !bytes.Equal(previous, snapshot) {
+				t.Fatalf("id %d, %d flags: frame, parameter offset or prior frame changed", id, count)
+			}
+			previous, snapshot = req.binaryRequest, bytes.Clone(req.binaryRequest)
+		}
+		req.Params["flags"] = json.RawMessage("[true, 0]")
+		if registry.prepareJSONRequest(req) == nil || req.binaryRequest != nil || req.binaryParams != nil || !bytes.Equal(previous, snapshot) {
+			t.Fatal("invalid input exposed a partial frame or modified an earlier request")
+		}
+	}
+}
+
+func TestCanonicalJSONMaskOwnership(t *testing.T) {
+	registry := NewAPIRegistry()
+	if err := registry.Register("call", 1); err != nil {
+		t.Fatal(err)
+	}
+	meta := []ParamMeta{{Name: "flags", FieldID: 1, Type: "Boolean", IsList: true}}
+	if err := registry.RegisterParams("call", meta); err != nil {
+		t.Fatal(err)
+	}
+	for _, length := range []int{2, 127, 128} {
+		for _, mode := range []string{"effective", "borrowed", "owned"} {
+			mask := make([]byte, length, length+16)
+			mask[0], mask[length-1] = byte(length-1), 64
+			req := &Request{API: "call", FieldMask: mask, Params: map[string]json.RawMessage{"flags": []byte("[true]")}}
+			var wire []byte
+			if mode != "effective" {
+				wire = mask
+				if mode == "borrowed" {
+					wire = mask[:length:length]
+				}
+				req.FieldMask = []byte{1, 65}
+			}
+			original, effective := bytes.Clone(mask), bytes.Clone(req.FieldMask)
+			want, err := EncodeBinaryRequest(1, mask, map[string]any{"flags": []any{true}}, meta)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := registry.prepareJSONRequestWithMask(req, wire); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(req.binaryRequest, want) || !bytes.Equal(req.binaryParams, []byte{1, 1, 1, 0}) ||
+				!bytes.Equal(req.WireFieldMask(), original) || !bytes.Equal(req.FieldMask, effective) ||
+				req.maskExpanded != (wire != nil) || (mode != "owned" && !bytes.Equal(mask, original)) ||
+				(&req.binaryRequest[0] == &mask[0]) != (mode == "owned") {
+				t.Fatalf("mask length %d, %s: incorrect frame or mask ownership", length, mode)
+			}
+		}
+	}
+}
+
 func TestUUIDCanonicalSharedCases(t *testing.T) {
 	data, err := os.ReadFile("../codec/testdata/protocol-v1.json")
 	if err != nil {
@@ -592,6 +697,27 @@ func TestRawJSONArrayRejectsMalformedInput(t *testing.T) {
 				t.Fatal("invalid array partially modified the encoder")
 			}
 		})
+	}
+}
+
+func TestCanonicalJSONRejectsInvalidParamAfterFlags(t *testing.T) {
+	reg := NewAPIRegistry()
+	if err := reg.Register("call", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.RegisterParams("call", []ParamMeta{
+		{Name: "flags", FieldID: 1, Type: "Boolean", IsList: true},
+		{Name: "doc", FieldID: 2, Type: "JSON", Nullable: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	req := &Request{API: "call", Params: map[string]json.RawMessage{"flags": []byte("[true]"), "doc": []byte("null")}}
+	if err := reg.prepareJSONRequest(req); err != nil || len(req.binaryRequest) == 0 {
+		t.Fatalf("initial frame: %x, err=%v", req.binaryRequest, err)
+	}
+	req.Params["doc"] = json.RawMessage(`{"x":`)
+	if err := reg.prepareJSONRequest(req); err == nil || !strings.Contains(err.Error(), "param doc") || req.binaryParams != nil || req.binaryRequest != nil {
+		t.Fatalf("invalid JSON retained a frame or lost its parameter name: %x, err=%v", req.binaryRequest, err)
 	}
 }
 

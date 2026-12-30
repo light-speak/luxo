@@ -799,6 +799,23 @@ func TestConvertBinaryToJSONScalarListAndEnum(t *testing.T) {
 	}
 }
 
+func TestConvertBinaryToJSONSealed(t *testing.T) {
+	rt := NewRouter()
+	rt.Schema = schema.New()
+	if err := rt.Schema.RegisterSealed(&schema.Sealed{Name: "State", Variants: []schema.Variant{{ID: 1, Name: "Pending"}}}); err != nil {
+		t.Fatal(err)
+	}
+	rt.Schema.APIs["read"] = &schema.API{Name: "read", ReturnType: "State"}
+	rt.Schema.APIs["all"] = &schema.API{Name: "all", ReturnType: "State", ReturnList: true}
+	wire := []byte{1, 2, 0, 0}
+	if got := string(checkedJSON(t)(rt.convertBinaryToJSON("read", wire))); got != `{"Pending":{}}` {
+		t.Fatalf("sealed value = %s", got)
+	}
+	if got := string(checkedJSON(t)(rt.convertBinaryToJSON("all", codec.AppendBytes([]byte{1}, wire)))); got != `[{"Pending":{}}]` {
+		t.Fatalf("sealed list = %s", got)
+	}
+}
+
 func TestConvertBinaryToJSON_NoSchema(t *testing.T) {
 	rt := NewRouter()
 	rt.Schema = nil

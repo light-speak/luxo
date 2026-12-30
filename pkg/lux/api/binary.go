@@ -913,6 +913,9 @@ func isJSONNull(raw []byte) bool {
 }
 
 func encodeBinaryListValue(enc *codec.Encoder, meta ParamMeta, value any) error {
+	if flags, ok := value.([]bool); ok && meta.Type == "Boolean" {
+		return encodeTypedBoolList(enc, flags)
+	}
 	if meta.Type == "JSON" {
 		if documents, ok := value.([]json.RawMessage); ok {
 			return encodeJSONDocuments(enc, meta, documents)
@@ -1009,6 +1012,16 @@ func encodeBinaryStringList(enc *codec.Encoder, meta ParamMeta, values []any, de
 		if err := enc.WriteString(parsed); err != nil {
 			return binaryListElementError(meta, i, value)
 		}
+	}
+	return nil
+}
+
+func encodeTypedBoolList(enc *codec.Encoder, flags []bool) error {
+	if err := enc.WriteArrayHeader(len(flags)); err != nil {
+		return err
+	}
+	for _, flag := range flags {
+		enc.WriteBool(flag)
 	}
 	return nil
 }

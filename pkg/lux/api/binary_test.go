@@ -26,6 +26,44 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+func TestEncodeTypedBooleanArray(t *testing.T) {
+	meta := ParamMeta{Name: "active", Type: "Boolean", FieldID: 2, IsList: true, Nullable: true}
+	value, present, err := decodeJSONTypedParam([]byte("[ true,\nfalse, true ]"), meta)
+	if !present || err != nil || !reflect.DeepEqual(value, []bool{true, false, true}) {
+		t.Fatalf("decoded %T %v, present=%v, err=%v", value, value, present, err)
+	}
+	enc := codec.NewEncoder(make([]byte, 0, 16))
+	allocs := testing.AllocsPerRun(100, func() {
+		enc.Reset()
+		err = encodeBinaryParam(&enc, meta, value)
+	})
+	if err != nil || !bytes.Equal(enc.Bytes(), []byte{2, 1, 3, 1, 0, 1}) || allocs != 0 {
+		t.Fatalf("typed bool list: encoded %x with %v allocations, err=%v", enc.Bytes(), allocs, err)
+	}
+	enc.Reset()
+	if err := encodeBinaryListValue(&enc, meta, make([]bool, codec.MaxArrayElements+1)); err == nil || len(enc.Bytes()) != 0 {
+		t.Fatalf("oversized bool list: encoded %d bytes, err=%v", len(enc.Bytes()), err)
+	}
+}
+
+func TestBooleanArrayReadersAgree(t *testing.T) {
+	meta := ParamMeta{Name: "v", Type: "Boolean", IsList: true}
+	for _, raw := range []string{"[]", "[ false, true ]", "[null]", "[42]", "[{}]", "[\"true\"]"} {
+		want, referenceErr := jsonutil.ParseArray([]byte(raw), jsonutil.ParseBool)
+		input := &Request{Params: map[string]json.RawMessage{"v": []byte(raw)}}
+		local, localErr := input.ParamBoolArray("v")
+		forwarded, present, err := decodeJSONTypedParam([]byte(raw), meta)
+		if referenceErr == nil {
+			if !present || err != nil || localErr != nil ||
+				!reflect.DeepEqual(local, want) || !reflect.DeepEqual(forwarded, want) {
+				t.Errorf("readers disagree on %s: local=%v forwarded=%v", raw, local, forwarded)
+			}
+		} else if present || err == nil || localErr == nil || local != nil || forwarded != nil {
+			t.Errorf("invalid array %s was accepted or returned partial data", raw)
+		}
+	}
+}
+
 func TestEncodeBinaryRequestRejectsOversizedArrays(t *testing.T) {
 	for _, sample := range []struct {
 		kind  string

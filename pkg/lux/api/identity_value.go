@@ -69,7 +69,7 @@ func ReadIdentityEnumArray[T ~string](value auth.ClaimValue) ([]T, error) {
 }
 
 func ReadIdentityBooleanArray(value auth.ClaimValue) ([]bool, error) {
-	return parseParamArray([]byte(value.Raw()), codec.MaxArrayElements, jsonutil.ParseBool)
+	return parseBoolArrayParam([]byte(value.Raw()))
 }
 
 func ReadIdentityFloatArray(value auth.ClaimValue) ([]float64, error) {

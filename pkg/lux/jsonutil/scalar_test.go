@@ -92,6 +92,26 @@ func TestParseArrayBoundedPreservesTokenAndLimitErrors(t *testing.T) {
 	}
 }
 
+func TestParseBoolArrayLimit(t *testing.T) {
+	for _, raw := range []string{" []\n", "[true]", "[false, true,\tfalse]", "[true,]", "[tru]", "[true false]",
+		"null", "[null]", "[1]", "[\"false\"]", "[[]]", "[{}]", "[false]0", "[true, false, \x00]",
+		"[true,[", `[true,{"x":}]`, `[true,{"nested":[true,]}]`} {
+		for _, limit := range []int{0, 1, 3} {
+			checkBoolArrayLimit(t, []byte(raw), limit)
+		}
+	}
+}
+
+func checkBoolArrayLimit(t *testing.T, raw []byte, limit int) {
+	t.Helper()
+	got, err := ParseBoolArrayLimit(raw, limit)
+	want, referenceErr := ParseArrayBounded(raw, limit, ParseBool)
+	if (err == nil) != (referenceErr == nil) || (err != nil && err.Error() != referenceErr.Error()) ||
+		(got == nil) != (want == nil) || !slices.Equal(got, want) {
+		t.Fatalf("%q at %d: got %v, %v; want %v, %v", raw, limit, got, err, want, referenceErr)
+	}
+}
+
 func TestParseFloat64ArrayLimit(t *testing.T) {
 	value, err := ParseFloat64ArrayLimit([]byte(`[1.5,-0,5e-324,1.7976931348623157e308,0e-9999]`), 5)
 	if err != nil || len(value) != 5 || value[0] != 1.5 || !math.Signbit(value[1]) || value[2] != math.SmallestNonzeroFloat64 || value[3] != math.MaxFloat64 || value[4] != 0 {
@@ -557,6 +577,9 @@ func compareStaticScalar[T comparable](t *testing.T, raw []byte, valid bool, par
 }
 
 func FuzzStaticJSONArray(f *testing.F) {
+	f.Add([]byte("[ true, false ]"))
+	f.Add([]byte("[false,null,true]"))
+	f.Add([]byte("[true,]"))
 	for _, raw := range []string{`[]`, `["a","b"]`, `[null]`, `["\uD800"]`, `[]true`, `[["a"]]`, `["",null]`,
 		`["prefix東京","東京","\u6771\u4eac","","東京"]`, `["a","a","\uD800"]`} {
 		f.Add([]byte(raw))
@@ -571,6 +594,7 @@ func FuzzStaticJSONArray(f *testing.F) {
 			t.Fatalf("string array readers disagree: %q", raw)
 		}
 		limit := len(raw) % 17
+		checkBoolArrayLimit(t, raw, limit)
 		bounded, boundedErr := ParseStringArrayLimit(raw, limit)
 		validBounded := err == nil && len(got) <= limit
 		if (boundedErr == nil) != validBounded || (validBounded && !slices.Equal(bounded, got)) || (!validBounded && bounded != nil) {
