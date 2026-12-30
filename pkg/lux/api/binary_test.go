@@ -985,6 +985,63 @@ func TestParseBinaryRequestIntoResetsReusedRequest(t *testing.T) {
 	}
 }
 
+func TestBinaryEmptyParameterSection(t *testing.T) {
+	reg := NewAPIRegistry()
+	meta := []ParamMeta{{Name: "page", Type: "Int", FieldID: 1}, {Name: "pageSize", Type: "Int", FieldID: 2}}
+	s := schema.New()
+	for id, name := range []string{"browse", "required"} {
+		if err := reg.Register(name, id+1); err != nil {
+			t.Fatal(err)
+		}
+		if err := reg.RegisterParams(name, meta); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RegisterAPI(&schema.API{ID: id + 1, Name: name, Paginated: true, DefaultPageSize: 50, Params: []schema.Param{
+			{ID: 1, Name: "page", Type: schema.FieldInt, HasDefault: id == 0},
+			{ID: 2, Name: "pageSize", Type: schema.FieldInt, HasDefault: true},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := reg.SetSchema(s); err != nil {
+		t.Fatal(err)
+	}
+	explicit := mustEncodeBinaryRequest(t, 1, nil, map[string]any{"page": int64(3), "pageSize": int64(0)}, meta)
+	omitted := []byte{1, 0, 0}
+	for _, tc := range []struct {
+		name  string
+		parse func([]byte, *Request) error
+	}{{"public", reg.ParseBinaryRequestInto}, {"rpc", reg.ParseRPCRequestInto}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var req Request
+			if err := tc.parse(explicit, &req); err != nil || req.Page != 3 || req.PageSize != 0 || !req.HasParam("pageSize") {
+				t.Fatalf("explicit page = %d/%d, err = %v", req.Page, req.PageSize, err)
+			}
+			if err := tc.parse(omitted, &req); err != nil {
+				t.Fatal(err)
+			}
+			if req.Page != 1 || req.PageSize != 50 || req.pageSizeSet || req.HasParam("page") || req.HasParam("pageSize") {
+				t.Fatalf("expected defaults on reuse, got %d/%d", req.Page, req.PageSize)
+			}
+			if !bytes.Equal(req.BinaryRequest(), omitted) || !bytes.Equal(req.BinaryParams(), omitted[2:]) {
+				t.Fatal("empty parameter section was not preserved")
+			}
+			req.SetParamSlot(1, int64(25))
+			if !req.HasParam("pageSize") {
+				t.Fatal("lost registered slots")
+			}
+			if err := tc.parse([]byte{2, 0, 0}, &req); err == nil || !strings.Contains(err.Error(), "param page: missing") {
+				t.Fatalf("expected missing page, got %v", err)
+			}
+			for _, bad := range [][]byte{{1, 0}, {1, 0, 1}, {1, 0, 0x80}, {1, 0, 0, 0}, {1, 0, 0, 1}} {
+				if err := tc.parse(bad, &req); err == nil {
+					t.Errorf("accepted malformed parameters %x", bad)
+				}
+			}
+		})
+	}
+}
+
 func TestParseBinaryRequestIntoRejectsNilDestination(t *testing.T) {
 	reg := NewAPIRegistry()
 	if err := reg.ParseBinaryRequestInto([]byte{1, 0, 0}, nil); err == nil {
