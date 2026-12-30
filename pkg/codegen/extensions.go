@@ -51,13 +51,19 @@ type projectionPolicy struct {
 	mask           fieldMaskRule
 }
 
+// A nested projection can have output policies without owning a relation loader.
+type embeddedProjection struct {
+	ownsRelations bool
+	outputFields  map[string]*ast.FieldDecl
+}
+
 func (context *EventContext) recordProjectedFieldPolicies(files []*ast.File) {
-	if len(context.remotePKModels) == 0 {
+	if len(context.remoteModels) == 0 {
 		return
 	}
 	for _, file := range files {
 		for _, model := range file.Models {
-			if !context.remotePKModels[model.Name] {
+			if !context.hasRemotePrimaryKey(model.Name) {
 				continue
 			}
 			for _, field := range model.Fields {
@@ -69,18 +75,15 @@ func (context *EventContext) recordProjectedFieldPolicies(files []*ast.File) {
 }
 
 func (context *EventContext) recordEmbeddedOutputField(model string, field *ast.FieldDecl) {
-	if len(context.embeddedLoadOwners) == 0 || !embeddedPolicyFor(model, field).exists() || hasDirective(field.Directives, "hidden") || hasDirective(field.Directives, "internal") {
+	if len(context.embeddedModels) == 0 || !embeddedPolicyFor(field).exists() || hasDirective(field.Directives, "hidden") || hasDirective(field.Directives, "internal") {
 		return
 	}
-	if context.embeddedOutputFields == nil {
-		context.embeddedOutputFields = make(map[string]map[string]*ast.FieldDecl)
+	projection := context.embeddedModels[model]
+	if projection.outputFields == nil {
+		projection.outputFields = make(map[string]*ast.FieldDecl)
+		context.embeddedModels[model] = projection
 	}
-	fields := context.embeddedOutputFields[model]
-	if fields == nil {
-		fields = make(map[string]*ast.FieldDecl)
-		context.embeddedOutputFields[model] = fields
-	}
-	fields[field.Name] = field
+	projection.outputFields[field.Name] = field
 }
 
 func (context *EventContext) recordProjectedFieldPolicy(model string, field *ast.FieldDecl) {
@@ -92,13 +95,10 @@ func (context *EventContext) recordProjectedFieldPolicy(model string, field *ast
 	if policy == (projectionPolicy{}) {
 		return
 	}
-	if context.modelFieldPolicies == nil {
-		context.modelFieldPolicies = make(map[string]map[string]projectionPolicy)
-	}
-	fields := context.modelFieldPolicies[model]
+	fields := context.remoteModels[model]
 	if fields == nil {
 		fields = make(map[string]projectionPolicy)
-		context.modelFieldPolicies[model] = fields
+		context.remoteModels[model] = fields
 	}
 	fields[field.Name] = policy
 }
@@ -109,5 +109,5 @@ func (g *GeneratorContext) projectionFields(model string) projectionFields {
 	if g.events == nil {
 		return nil
 	}
-	return g.events.modelFieldPolicies[model]
+	return g.events.remoteModels[model]
 }

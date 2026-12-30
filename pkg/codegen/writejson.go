@@ -81,7 +81,7 @@ func (g *GeneratorContext) generateWriteJSONFile(result *semantic.Result, packag
 	writers.GeneratorContext = *g
 	embedded := g.needsEmbeddedLoaders(result.Files)
 	if embedded {
-		writers.collectEmbeddedOutput(stubs)
+		writers.collectEmbeddedOutput(stubs, g.events.embeddedModels)
 	}
 	var input strings.Builder
 	// Each declaration emits both an object reader and a list reader, even
@@ -354,10 +354,11 @@ func isArenaField(f *ast.FieldDecl, enums map[string]bool) bool {
 // Emits: var _arenaLen int; _arenaLen += len(...); ...
 // Always writes a totalStringLen prefix; returns whether any arena fields exist.
 func writeArenaLenCalc(b *strings.Builder, m *ast.ModelDecl, recv string, enums map[string]bool, masked bool, indent string) bool {
-	return defaultGenerator().writeArenaLenCalc(b, m, recv, enums, masked, indent, false)
+	w := writeJSONContext{GeneratorContext: *defaultGenerator(), enums: enums}
+	return w.writeArenaLenCalc(b, m, recv, enums, masked, indent, false)
 }
 
-func (g *GeneratorContext) writeArenaLenCalc(b *strings.Builder, m *ast.ModelDecl, recv string, enums map[string]bool, masked bool, indent string, compact bool) bool {
+func (g *writeJSONContext) writeArenaLenCalc(b *strings.Builder, m *ast.ModelDecl, recv string, enums map[string]bool, masked bool, indent string, compact bool) bool {
 	started := false
 	for _, f := range m.Fields {
 		if !isArenaField(f, enums) || hasDirective(f.Directives, "hidden") || hasDirective(f.Directives, "internal") {
@@ -375,7 +376,10 @@ func (g *GeneratorContext) writeArenaLenCalc(b *strings.Builder, m *ast.ModelDec
 		if masked {
 			condition = rowFieldSelected(fieldID, compact)
 		}
-		writeArenaFieldLength(b, indent, recv+"."+str.Capitalize(f.Name), condition, f.Type.Nullable, enums[f.Type.Name])
+		// A bound owner can omit or rewrite this field. Count the raw
+		// value only on unbound rows, without invoking any callback twice.
+		unboundOnly := masked && len(g.embeddedOutput) != 0 && g.embeddedOutput[f].exists()
+		writeArenaFieldLength(b, indent, recv+"."+str.Capitalize(f.Name), condition, f.Type.Nullable, enums[f.Type.Name], unboundOnly)
 	}
 	if started {
 		writeStringParts(b, indent, "buf.WriteLuxoVarint(uint64(_arenaLen))\n")
@@ -385,11 +389,15 @@ func (g *GeneratorContext) writeArenaLenCalc(b *strings.Builder, m *ast.ModelDec
 	return started
 }
 
-func writeArenaFieldLength(b *strings.Builder, indent, field, condition string, nullable, enum bool) {
+func writeArenaFieldLength(b *strings.Builder, indent, field, condition string, nullable, enum, unboundOnly bool) {
 	b.WriteString(indent)
 	guarded := condition != "" || nullable
 	if guarded {
-		writeStringParts(b, "if ", condition)
+		b.WriteString("if ")
+		if unboundOnly {
+			b.WriteString("_embeddedPolicies == nil && ")
+		}
+		b.WriteString(condition)
 		if nullable {
 			if condition != "" {
 				b.WriteString(" && ")

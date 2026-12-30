@@ -57,8 +57,8 @@ func TestRemoteLoadersDeduplicateSharedRelations(t *testing.T) {
 	result := &semantic.Result{Files: []*ast.File{{Extends: []*ast.ExtendDecl{{Name: "User"}}}}}
 	var single, repeated strings.Builder
 	g := defaultGenerator()
-	g.generateRemoteLoaders(&single, result, dataLoaderInputs{relations: []modelRelations{group}, pkModels: []string{"User"}, remotePKModels: []string{"User"}, hasRemote: true})
-	g.generateRemoteLoaders(&repeated, result, dataLoaderInputs{relations: []modelRelations{group, group}, pkModels: []string{"User"}, remotePKModels: []string{"User"}, hasRemote: true})
+	g.generateRemoteLoaders(&single, result, dataLoaderInputs{relations: []modelRelations{group}, pkModels: []string{"User"}, remotePKModels: []string{"User"}, hasRemote: true}, nil, nil)
+	g.generateRemoteLoaders(&repeated, result, dataLoaderInputs{relations: []modelRelations{group, group}, pkModels: []string{"User"}, remotePKModels: []string{"User"}, hasRemote: true}, nil, nil)
 	if single.Len() == 0 || single.String() != repeated.String() {
 		t.Fatal("duplicate relation changed remote loader construction")
 	}
@@ -1161,7 +1161,7 @@ func TestGenerateRemoteLoadersKeepsLocalNamedLoadsLocal(t *testing.T) {
 	}
 	var b strings.Builder
 	result := &semantic.Result{Files: []*ast.File{{Extends: []*ast.ExtendDecl{{Name: "User"}}}}}
-	generator.generateRemoteLoaders(&b, result, dataLoaderInputs{pkModels: []string{"User"}, remotePKModels: []string{"User"}, loadCalls: []loadCallInfo{call}, hasRemote: true})
+	generator.generateRemoteLoaders(&b, result, dataLoaderInputs{pkModels: []string{"User"}, remotePKModels: []string{"User"}, loadCalls: []loadCallInfo{call}, hasRemote: true}, nil, nil)
 	if out := b.String(); !strings.Contains(out, `lux.NewStringField("\"slug\"").In(keys...)`) {
 		t.Fatalf("local named load did not use the database batch function:\n%s", out)
 	}

@@ -44,6 +44,38 @@ func TestEmbeddedRelationViewsStayLocalToTheirConsumer(t *testing.T) {
 	}
 }
 
+func BenchmarkEmbeddedArenaGeneration(b *testing.B) {
+	plain := &ast.FieldDecl{Name: "slug", Type: &ast.TypeRef{Name: "String"}}
+	detail := &ast.FieldDecl{Name: "detail", Type: &ast.TypeRef{Name: "String", Nullable: true}}
+	model := &ast.ModelDecl{Name: "Ticket", Fields: []*ast.FieldDecl{plain, detail}}
+	w := writeJSONContext{}
+	w.ids.ModelFields = map[string]map[string]int{"Ticket": {"slug": 1, "detail": 2}}
+	for _, sample := range []struct {
+		name    string
+		policy  bool
+		compact bool
+	}{
+		{"plain", false, false},
+		{"projected", true, false},
+		{"compact", true, true},
+	} {
+		b.Run(sample.name, func(b *testing.B) {
+			writer := w
+			if sample.policy {
+				writer.embeddedOutput = map[*ast.FieldDecl]embeddedOutputPolicy{detail: {visibility: true}}
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				var dst strings.Builder
+				dst.Grow(320)
+				if !writer.writeArenaLenCalc(&dst, model, "r", nil, true, "\t", sample.compact) {
+					b.Fatal("missing arena")
+				}
+			}
+		})
+	}
+}
+
 func TestGeneratedEmbeddedProjectionTypes(t *testing.T) {
 	project := analyzeEmbeddedModules(t, map[string]string{
 		"common": "enum Stage { Open Closed }",
@@ -60,6 +92,7 @@ model Ticket @noTime {
   hiddenByReader: String @mask
   detail: String? @visible(1 == 1)
   limitedByOwner: String? @visible(1 == 2)
+  summary: String @transform { "ok" }
   items: [TicketItem] @by(ref -> ticketRef)
   val itemCount: Int get @count(items)
 }
@@ -85,6 +118,7 @@ extend Ticket {
   hiddenByReader: String @hidden
   detail: String? @visible(1 == 2)
   limitedByOwner: String?
+  summary: String
   items: [TicketItem] @by(ref -> ticketRef)
   notes: [ReaderNote] @by(ref -> ticketRef)
 }
@@ -212,6 +246,9 @@ func TestProjectionTypes(t *testing.T) {
 	if err := reader.BindEmbeddedOutputPolicies(reader.EmbeddedOutputPolicies{}); err == nil {
 		t.Fatal("accepted missing owner callbacks")
 	}
+	t.Run("unbound rows retain string preallocation", func(t *testing.T) {
+		checkEmbeddedRowArena(t, false)
+	})
 	ownerApp := &owner.App{}
 	if err := bindEmbeddedLoaders(dataloader.DefaultConfig(), ownerApp, &reader.App{}, &sparse.App{}); err != nil {
 		t.Fatal(err)
@@ -228,7 +265,56 @@ func TestProjectionTypes(t *testing.T) {
 		}
 	})
 	t.Run("copy business types and apply owner policies on output", checkEmbeddedTypeOutput)
+	t.Run("owner policies preserve row arena bounds", func(t *testing.T) {
+		checkEmbeddedRowArena(t, true)
+	})
 	t.Run("generated aliases preserve application methods", checkEmbeddedApplicationMethods)
+}
+
+func checkEmbeddedRowArena(t *testing.T, bound bool) {
+	registry := schema.New()
+	if err := reader.RegisterSchema(registry); err != nil {
+		t.Fatal(err)
+	}
+	model := registry.Models["Ticket"]
+	raw := strings.Repeat("x", 104)
+	stage := reader.StageOpen
+	row := reader.Ticket{Slug: "ticket", Stage: stage, Prior: &stage, Summary: raw, LimitedByOwner: &raw}
+	check := func(fields, slug, summary string, size int) {
+		t.Run(fields, func(t *testing.T) {
+			var mask []byte
+			if fields != "" {
+				selectionFields, err := selection.Parse(fields)
+				if err != nil { t.Fatal(err) }
+				mask, err = schema.SelectToFieldMask(selectionFields, model, registry)
+				if err != nil { t.Fatal(err) }
+			}
+			buf := &api.ResponseBuf{}
+			if err := row.WriteLuxo(buf, mask); err != nil { t.Fatal(err) }
+			got, n := codec.ReadVarint(buf.B, 0)
+			if n <= 0 || got != uint64(size) {
+				t.Errorf("string arena length = %d, want %d", got, size)
+			}
+			var decoded reader.Ticket
+			dec := codec.NewDecoder(buf.B)
+			decoded.ReadLuxo(dec)
+			if err := dec.Finish(); err != nil || decoded.LimitedByOwner != nil || decoded.Summary != summary || decoded.Slug != slug {
+				t.Errorf("read row: %+v, %v", decoded, err)
+			}
+			data, err := schema.BinaryToJSON(nil, buf.B, model, registry)
+			if err != nil || strings.Contains(string(data), "limitedByOwner") || (fields == "limitedByOwner" && string(data) != "{}") {
+				t.Errorf("convert row: %s, %v", data, err)
+			}
+		})
+	}
+	if !bound {
+		check("summary", "", raw, len(raw))
+		return
+	}
+	check("limitedByOwner", "", "", 0)
+	check("summary", "", "ok", 0)
+	check("slug,stage,prior,summary,limitedByOwner", row.Slug, "ok", len(row.Slug))
+	check("", row.Slug, "ok", len(row.Slug))
 }
 
 func checkEmbeddedTypeOutput(t *testing.T) {

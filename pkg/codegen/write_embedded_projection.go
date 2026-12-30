@@ -15,12 +15,11 @@ type embeddedOutputPolicy struct {
 	value      bool
 }
 
-func embeddedPolicyFor(model string, field *ast.FieldDecl) embeddedOutputPolicy {
+func embeddedPolicyFor(field *ast.FieldDecl) embeddedOutputPolicy {
 	if field == nil || field.Type == nil {
 		return embeddedOutputPolicy{}
 	}
 	return embeddedOutputPolicy{
-		name:       "Field" + strconv.Itoa(len(model)) + "_" + model + "_" + str.Capitalize(field.Name),
 		visibility: hasDirective(field.Directives, "visible"),
 		value:      hasDirective(field.Directives, "mask") || hasDirective(field.Directives, "transform"),
 	}
@@ -30,8 +29,11 @@ func projectedOutputPolicy(model string, field, owner *ast.FieldDecl, enums map[
 	if field.Type == nil || hasDirective(field.Directives, "hidden") || hasDirective(field.Directives, "internal") {
 		return embeddedOutputPolicy{}
 	}
-	policy := embeddedPolicyFor(model, owner)
+	policy := embeddedPolicyFor(owner)
 	policy.value = policy.value && !isRelationField(field, enums)
+	if policy.exists() {
+		policy.name = "Field" + strconv.Itoa(len(model)) + "_" + model + "_" + str.Capitalize(field.Name)
+	}
 	return policy
 }
 
@@ -54,13 +56,14 @@ func embeddedPolicyMethod(model *ast.ModelDecl, field, kind string) string {
 	}
 }
 
-func (w *writeJSONContext) collectEmbeddedOutput(stubs []*ast.ModelDecl) {
-	if w.events == nil || len(w.events.embeddedOutputFields) == 0 {
-		return
-	}
+func (w *writeJSONContext) collectEmbeddedOutput(stubs []*ast.ModelDecl, projections map[string]embeddedProjection) {
 	for _, model := range stubs {
+		fields := projections[model.Name].outputFields
+		if len(fields) == 0 {
+			continue
+		}
 		for _, field := range model.Fields {
-			owner := w.events.embeddedOutputFields[model.Name][field.Name]
+			owner := fields[field.Name]
 			policy := projectedOutputPolicy(model.Name, field, owner, w.enums)
 			if !policy.exists() {
 				continue
@@ -143,11 +146,15 @@ func (w *writeJSONContext) embeddedOutputGoType(field *ast.FieldDecl, enums map[
 // Owner output callbacks run during the final writer, using the current raw
 // field value and response identity. A DataLoader never runs these callbacks.
 func (w *writeJSONContext) writeOwnerOutputPolicies(b *strings.Builder, model *ast.ModelDecl, enums map[string]bool) {
-	if w.events == nil || len(w.events.embeddedOutputFields[model.Name]) == 0 {
+	if w.events == nil {
+		return
+	}
+	fields := w.events.embeddedModels[model.Name].outputFields
+	if len(fields) == 0 {
 		return
 	}
 	for _, field := range model.Fields {
-		if w.events.embeddedOutputFields[model.Name][field.Name] == nil {
+		if fields[field.Name] == nil {
 			continue
 		}
 		policy := projectedOutputPolicy(model.Name, field, field, enums)

@@ -21,12 +21,12 @@ type embeddedLoadBinding struct {
 }
 
 type embeddedLoaderPlan struct {
-	bindings     map[string][]embeddedLoadBinding
-	models       map[string]map[string]*ast.ModelDecl
-	owners       map[string]string
-	outputFields map[string]map[string]*ast.FieldDecl
-	enums        map[string]bool
-	uuid         bool
+	bindings    map[string][]embeddedLoadBinding
+	models      map[string]map[string]*ast.ModelDecl
+	owners      map[string]string
+	projections map[string]embeddedProjection
+	enums       map[string]bool
+	uuid        bool
 }
 
 func planEmbeddedLoaders(result *semantic.Result, modules []moduleInfo) embeddedLoaderPlan {
@@ -38,12 +38,12 @@ func planEmbeddedLoaders(result *semantic.Result, modules []moduleInfo) embedded
 	project := *result
 	project.Files = files
 	g := (&GeneratorContext{events: BuildEventContext(files, "")}).withModelReferences(&project)
-	if len(g.events.embeddedLoadOwners) == 0 {
+	if len(g.events.embeddedModels) == 0 {
 		return plan
 	}
 	plan.enums = collectEnums(&project)
 	plan.owners = g.events.ModelModule
-	plan.outputFields = g.events.embeddedOutputFields
+	plan.projections = g.events.embeddedModels
 	plan.models = make(map[string]map[string]*ast.ModelDecl)
 	moduleFiles := make(map[string][]*ast.File)
 	for _, file := range files {
@@ -109,7 +109,7 @@ func (p *embeddedLoaderPlan) collect(g *GeneratorContext, module string, inputs 
 }
 
 func (p *embeddedLoaderPlan) add(g *GeneratorContext, module string, binding embeddedLoadBinding) {
-	if binding.owner == module || !g.events.embeddedLoadOwners[binding.model] {
+	if binding.owner == module || !g.events.embeddedModels[binding.model].ownsRelations {
 		return
 	}
 	binding.relations = p.projectedRelations(g.events.ModelFields[binding.model], module, binding.model)
@@ -215,12 +215,13 @@ func (p embeddedLoaderPlan) writeOutputBindings(b *bytes.Buffer, module string) 
 	for _, name := range slices.Sorted(maps.Keys(p.models[module])) {
 		owner := p.owners[name]
 		model := p.models[owner][name]
-		if owner == module || model == nil {
+		fields := p.projections[name].outputFields
+		if owner == module || model == nil || len(fields) == 0 {
 			continue
 		}
 		receiver := "(*" + owner + "_luxo." + name + ")(nil)"
 		for _, field := range p.models[module][name].Fields {
-			policy := projectedOutputPolicy(name, field, p.outputFields[name][field.Name], p.enums)
+			policy := projectedOutputPolicy(name, field, fields[field.Name], p.enums)
 			if policy.visibility {
 				fmt.Fprintf(&callbacks, "\t\tVisible%s: %s.%s,\n", policy.name, receiver, embeddedPolicyMethod(model, field.Name, "Visible"))
 			}

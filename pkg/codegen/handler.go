@@ -223,7 +223,7 @@ func (g *GeneratorContext) needsInternalModelHandlers(result *semantic.Result, m
 		}
 	}
 	for _, model := range models {
-		if g.events != nil && g.events.remotePKModels[model.Name] {
+		if g.events != nil && g.events.hasRemotePrimaryKey(model.Name) {
 			return true
 		}
 		for _, field := range model.Fields {
@@ -1464,7 +1464,7 @@ func (g *GeneratorContext) generateBatchLoadHandlers(b *strings.Builder, models 
 		idColumn := g.sqlColumn(primaryKeyFieldName(m))
 		paramMethod := idArrayParamMethod(idType)
 		enums := firstBoolSet(enumSets)
-		if g.events != nil && g.events.embeddedLoadOwners[name] {
+		if g.events != nil && g.events.embeddedModels[name].ownsRelations {
 			load := "ReadEmbeddedBatch" + name
 			fmt.Fprintf(b, "// %s reads and hydrates a batch within the App's database context.\n", load)
 			fmt.Fprintf(b, "func (app *App) %s(ctx context.Context, keys []%s, selected []*selection.Field) ([]*%s, error) {\n", load, idGoType, name)
@@ -1551,7 +1551,7 @@ func (g *GeneratorContext) collectBatchLoadModels(crudModels, allModels []*ast.M
 		return result
 	}
 	for _, model := range allModels {
-		if g.events.remotePKModels[model.Name] && !selected[model.Name] {
+		if g.events.hasRemotePrimaryKey(model.Name) && !selected[model.Name] {
 			selected[model.Name] = true
 			result = append(result, model)
 		}
@@ -1637,7 +1637,7 @@ func (g *GeneratorContext) generateRemoteNamedLoadHandler(b *strings.Builder, mo
 		b.WriteString("}\n\n")
 	}
 	enums := firstBoolSet(enumSets)
-	if g.events != nil && g.events.embeddedLoadOwners[model.Name] {
+	if g.events != nil && g.events.embeddedModels[model.Name].ownsRelations {
 		g.writeEmbeddedNamedLoad(b, model, call, loaderName, enums)
 	}
 

@@ -66,8 +66,8 @@ func TestInternalModelHandlerOwnership(t *testing.T) {
 	}{
 		{nil, false},
 		{&EventContext{}, false},
-		{&EventContext{remotePKModels: map[string]bool{"Other": true}}, false},
-		{&EventContext{remotePKModels: map[string]bool{"User": true}}, true},
+		{&EventContext{remoteModels: map[string]projectionFields{"Other": nil}}, false},
+		{&EventContext{remoteModels: map[string]projectionFields{"User": nil}}, true},
 	} {
 		generator := &GeneratorContext{events: sample.events}
 		if got := generator.needsInternalModelHandlers(result, models, nil); got != sample.want {
@@ -3920,7 +3920,7 @@ func TestNestedComputedResolveSupportsScalarRelations(t *testing.T) {
 }
 
 func TestCollectBatchLoadModelsIncludesRemotePrimaryKeyModel(t *testing.T) {
-	generator := mustNewGenerator(t, GeneratorConfig{Events: &EventContext{remotePKModels: map[string]bool{"Post": true}}})
+	generator := mustNewGenerator(t, GeneratorConfig{Events: &EventContext{remoteModels: map[string]projectionFields{"Post": nil}}})
 	user := &ast.ModelDecl{Name: "User", Fields: []*ast.FieldDecl{{Name: "id", Type: &ast.TypeRef{Name: "Int"}, Directives: []*ast.Directive{{Name: "id"}}}}}
 	post := &ast.ModelDecl{Name: "Post"}
 	models := generator.collectBatchLoadModels([]*ast.ModelDecl{user}, []*ast.ModelDecl{user, post})

@@ -271,7 +271,7 @@ func (g *GeneratorContext) collectSchemaAPIsWithModels(result *semantic.Result, 
 				}
 				groups = groups[1:]
 			}
-			if crud && declaredKeyName(m.Fields) != "" || g.events != nil && g.events.remotePKModels[m.Name] {
+			if crud && declaredKeyName(m.Fields) != "" || g.events != nil && g.events.hasRemotePrimaryKey(m.Name) {
 				apis = append(apis, schemaAPIInfo{
 					name: "svc:batchLoad:" + m.Name, moduleName: modName, internal: true,
 					params: []*ast.ParamDecl{{

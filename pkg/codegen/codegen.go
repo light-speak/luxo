@@ -79,16 +79,13 @@ type EventContext struct {
 	// ModelFields records fields declared by each model's owning module. Extend
 	// projections reuse these fields; only absent names are federation additions.
 	ModelFields map[string]map[string]bool
-	// Only projected models with storage or response rules need an entry.
-	modelFieldPolicies map[string]map[string]projectionPolicy
 	// remoteLoadCalls maps the owning module to named load patterns used by
 	// another module. The owner uses these to generate internal RPC endpoints.
 	remoteLoadCalls map[string][]loadCallInfo
-	// remotePKModels marks models referenced by cross-module extend declarations.
-	remotePKModels map[string]bool
-	// embeddedLoadOwners marks owners of relations selected through another module's projection.
-	embeddedLoadOwners   map[string]bool
-	embeddedOutputFields map[string]map[string]*ast.FieldDecl
+	// Presence requests a cross-module primary-key endpoint. Most models need no field rules.
+	remoteModels map[string]projectionFields
+	// Only projects with cross-module relation projections need embedded bindings.
+	embeddedModels map[string]embeddedProjection
 	// ModulePath is the Go module import path prefix (e.g., "github.com/luxo-studio/service")
 	ModulePath string
 }
@@ -145,11 +142,11 @@ func buildEventContext(allFiles []*ast.File, modulePath string, counts projectDe
 			}
 		}
 	}
-	if !fullModelIndex && len(ctx.remotePKModels) > 0 {
-		ctx.ModelFields = make(map[string]map[string]bool, len(ctx.remotePKModels))
+	if !fullModelIndex && len(ctx.remoteModels) > 0 {
+		ctx.ModelFields = make(map[string]map[string]bool, len(ctx.remoteModels))
 		for _, file := range allFiles {
 			for _, model := range file.Models {
-				if ctx.remotePKModels[model.Name] {
+				if ctx.hasRemotePrimaryKey(model.Name) {
 					ctx.ModelFields[model.Name] = declaredModelFields(model)
 				}
 			}
@@ -187,10 +184,10 @@ func (ctx *EventContext) recordEmbeddedLoadOwners(files []*ast.File) {
 			if ctx.ModelModule[extension.Name] == module || !ctx.embedsModelRelations(extension) {
 				continue
 			}
-			if ctx.embeddedLoadOwners == nil {
-				ctx.embeddedLoadOwners = make(map[string]bool)
+			if ctx.embeddedModels == nil {
+				ctx.embeddedModels = make(map[string]embeddedProjection)
 			}
-			ctx.embeddedLoadOwners[extension.Name] = true
+			ctx.embeddedModels[extension.Name] = embeddedProjection{ownsRelations: true}
 		}
 	}
 }
@@ -212,10 +209,17 @@ func contextIndex[V any](count int, keepEmpty bool) map[string]V {
 }
 
 func (ctx *EventContext) markRemotePrimaryKey(model string) {
-	if ctx.remotePKModels == nil {
-		ctx.remotePKModels = make(map[string]bool)
+	if ctx.remoteModels == nil {
+		ctx.remoteModels = make(map[string]projectionFields)
 	}
-	ctx.remotePKModels[model] = true
+	if !ctx.hasRemotePrimaryKey(model) {
+		ctx.remoteModels[model] = nil
+	}
+}
+
+func (ctx *EventContext) hasRemotePrimaryKey(model string) bool {
+	_, ok := ctx.remoteModels[model]
+	return ok
 }
 
 func (ctx *EventContext) indexModelKey(model *ast.ModelDecl, fullModelIndex bool) {
