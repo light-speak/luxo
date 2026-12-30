@@ -254,8 +254,8 @@ esac`, false)
 	}
 	for _, want := range []string{
 		"go test -v -coverprofile=coverage.out -timeout=180s -count=1 example/pkg/parser example/cmd/tool example/scripts example/internal/helper\n",
-		"bash scripts/test-codegen-shard.sh 0 4 --manifest codegen-manifest.json -v -coverprofile=codegen-coverage.out -timeout=75m\n",
-		"bash scripts/test-codegen-shard.sh 0 4 --complement --manifest codegen-manifest.json -v -coverprofile=codegen-coverage.out -timeout=75m\n",
+		"bash scripts/test-codegen-shard.sh 0 3 --manifest codegen-manifest.json -v -coverprofile=codegen-coverage.out -timeout=75m\n",
+		"bash scripts/test-codegen-shard.sh 0 3 --complement --manifest codegen-manifest.json -v -coverprofile=codegen-coverage.out -timeout=75m\n",
 		"go test ./cmd/luxo/... -v -timeout=5m -count=1\n",
 	} {
 		if !strings.Contains(log, want) {
