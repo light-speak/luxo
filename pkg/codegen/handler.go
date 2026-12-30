@@ -1464,7 +1464,7 @@ func (g *GeneratorContext) generateBatchLoadHandlers(b *strings.Builder, models 
 		idColumn := g.sqlColumn(primaryKeyFieldName(m))
 		paramMethod := idArrayParamMethod(idType)
 		enums := firstBoolSet(enumSets)
-		if g.events != nil && g.events.embeddedModels[name].ownsRelations {
+		if g.events != nil && g.events.embeddedModels[name].owner != nil {
 			load := "ReadEmbeddedBatch" + name
 			fmt.Fprintf(b, "// %s reads and hydrates a batch within the App's database context.\n", load)
 			fmt.Fprintf(b, "func (app *App) %s(ctx context.Context, keys []%s, selected []*selection.Field) ([]*%s, error) {\n", load, idGoType, name)
@@ -1637,7 +1637,7 @@ func (g *GeneratorContext) generateRemoteNamedLoadHandler(b *strings.Builder, mo
 		b.WriteString("}\n\n")
 	}
 	enums := firstBoolSet(enumSets)
-	if g.events != nil && g.events.embeddedModels[model.Name].ownsRelations {
+	if g.events != nil && g.events.embeddedModels[model.Name].owner != nil {
 		g.writeEmbeddedNamedLoad(b, model, call, loaderName, enums)
 	}
 

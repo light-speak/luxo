@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/lux/str"
 	"github.com/light-speak/luxo/pkg/semantic"
@@ -14,6 +15,14 @@ import (
 // An extension can both project an owner's relation and add a local one.
 // Keep the local subtree for the resolver, and ask the owner only for its key.
 type extensionLoadPlan map[string]*extensionLoad
+
+// Local resolvers need a projection adapter. Owner-resolved relations need
+// selection grouping only on slots that actually invoke the owner.
+type loaderProjectionPlan struct {
+	local    extensionLoadPlan
+	isolated map[string]bool
+	prefix   string
+}
 
 type extensionLoad struct {
 	primary string
@@ -26,18 +35,27 @@ type extensionLoadField struct {
 	endpoint resolveEndpoint
 }
 
-func (g *GeneratorContext) planExtensionLoads(result *semantic.Result) extensionLoadPlan {
+func (g *GeneratorContext) planExtensionLoads(result *semantic.Result, inputs dataLoaderInputs) loaderProjectionPlan {
 	if g.events == nil {
-		return nil
+		return loaderProjectionPlan{}
 	}
 	var plan extensionLoadPlan
+	var risks []string
 	for _, file := range result.Files {
 		for _, ext := range file.Extends {
 			if g.modelDeclarations[ext.Name] != nil {
 				continue
 			}
+			owner := g.events.embeddedModels[ext.Name].owner
 			for _, field := range ext.Fields {
-				if field.Type == nil || g.ownerModelHasField(ext.Name, field.Name) {
+				if field.Type == nil {
+					continue
+				}
+				if g.ownerModelHasField(ext.Name, field.Name) {
+					if owner != nil && g.events.ModelModule[field.Type.Name] != "" && !g.primaryKeyProjection(owner, field) {
+						risks = append(risks, ext.Name)
+						owner = nil // One ambiguous field is enough for this declaration.
+					}
 					continue
 				}
 				target := g.modelDeclarations[field.Type.Name]
@@ -55,15 +73,16 @@ func (g *GeneratorContext) planExtensionLoads(result *semantic.Result) extension
 			}
 		}
 	}
-	if plan != nil {
-		plan.includeParents(result.Files, g)
+	if plan == nil && len(risks) == 0 {
+		return loaderProjectionPlan{}
 	}
-	return plan
+	isolate := plan.includeParents(result.Files, g, risks)
+	return loaderProjectionPlan{local: plan, isolated: g.isolatedLoaderSlots(isolate, inputs)}
 }
 
-// Traverse the reverse graph once, including cycles and aliases reached
-// through more than one relation. A nested selection still bounds each walk.
-func (plan extensionLoadPlan) includeParents(files []*ast.File, g *GeneratorContext) {
+// Walk the same reverse graph for both kinds of projection. Local adapters
+// already isolate selections, including all paths to them through cycles.
+func (plan extensionLoadPlan) includeParents(files []*ast.File, g *GeneratorContext, risks []string) map[string]bool {
 	type edge struct {
 		parent string
 		field  *ast.FieldDecl
@@ -92,36 +111,153 @@ func (plan extensionLoadPlan) includeParents(files []*ast.File, g *GeneratorCont
 			plan[e.parent].nested = append(plan[e.parent].nested, e.field)
 		}
 	}
+	var isolated map[string]bool
+	for i := 0; i < len(risks); i++ {
+		model := risks[i]
+		if plan[model] != nil || isolated[model] {
+			continue
+		}
+		if isolated == nil {
+			isolated = make(map[string]bool)
+		}
+		isolated[model] = true
+		for _, e := range parents[model] {
+			risks = append(risks, e.parent)
+		}
+	}
+	return isolated
 }
 
-func (plan extensionLoadPlan) startConstructor(b *strings.Builder) {
-	if len(plan) == 0 {
+func (g *GeneratorContext) primaryKeyProjection(source *ast.ModelDecl, field *ast.FieldDecl) bool {
+	owner := g.events.ModelModule[source.Name]
+	// The actual relation key belongs to the originating declaration.
+	target := field.Type.Name
+	if owner != g.events.ModelModule[target] {
+		return false
+	}
+	original := modelField(source, field.Name)
+	if original == nil || original.Type == nil || !original.Type.Nullable || original.Type.IsList ||
+		original.Computed != nil || hasDirective(original.Directives, "via") {
+		return false
+	}
+	primary := g.externalModelIDFieldName(target)
+	if by := findDirective(original.Directives, "by"); by != nil {
+		_, remote := by.ByFields()
+		return remote != nil && remote.Name == primary
+	}
+	_, remote, _ := inferred.ImplicitRelationKeys(source, original, primary)
+	return remote == primary
+}
+
+func (g *GeneratorContext) isolatedLoaderSlots(models map[string]bool, inputs dataLoaderInputs) map[string]bool {
+	if len(models) == 0 {
+		return nil
+	}
+	slots := make(map[string]bool, len(models))
+	for _, source := range inputs.relations {
+		for _, relation := range source.relations {
+			if models[relation.TargetName] && g.isRemoteBelongsToRelation(source.modelName, relation) {
+				slots[loaderFieldName(source.modelName, relation)] = true
+			}
+		}
+	}
+	for _, model := range inputs.remotePKModels {
+		if models[model] {
+			slots["Extend"+model] = true
+		}
+	}
+	for _, call := range inputs.loadCalls {
+		if models[call.modelName] && g.isRemoteLoadCall(call) {
+			slots[loaderNameFromLoadCall(call)] = true
+		}
+	}
+	return slots
+}
+
+// Keep the helpers in one namespace so an escaped name can never collide
+// with another model's helper. The public constructors keep their names.
+func (plan *loaderProjectionPlan) avoidPrivateNameConflicts(symbols *bindingSymbolPlan) {
+	for symbols != nil && plan.privateNameConflict(symbols) {
+		plan.prefix += "_"
+	}
+}
+
+func (plan loaderProjectionPlan) privateNameConflict(symbols *bindingSymbolPlan) bool {
+	for _, name := range [...]string{
+		"bindEmbeddedBatch", "newExtensionLoaders", "newOwnerLoader",
+		"bindExtensionBatch", "appendExtensionRow", "appendExtensionRows",
+	} {
+		if symbols.contains(plan.prefix + name) {
+			return true
+		}
+	}
+	for model := range plan.local {
+		if symbols.contains(plan.prefix+"ownerFields"+model) || symbols.contains(plan.prefix+"resolveExtended"+model) {
+			return true
+		}
+	}
+	return false
+}
+
+func (plan loaderProjectionPlan) plain() bool {
+	return len(plan.local) == 0 && len(plan.isolated) == 0
+}
+
+func (plan loaderProjectionPlan) startConstructor(b *strings.Builder, remote bool) {
+	if plan.plain() {
 		b.WriteString("\tloaders := NewLoaders(cfg,\n")
 		return
 	}
-	b.WriteString("\tloaders := newExtensionLoaders(app, cfg,\n")
+	fmt.Fprintf(b, "\tloaders := %snewExtensionLoaders(app, cfg,\n", plan.prefix)
+	if len(plan.isolated) > 0 {
+		if remote {
+			b.WriteString("\t\tEmbeddedLoaderBindings{}, true,\n")
+		} else {
+			b.WriteString("\t\tbindings, false,\n")
+		}
+	}
 }
 
-// Keep the public constructor for custom loaders unchanged. Only generated
-// database and RPC loaders need the projection adapter.
-func (plan extensionLoadPlan) write(b *strings.Builder, params []string, entries []loaderEntry, inputs dataLoaderInputs) {
-	if len(plan) == 0 {
+// Keep the public constructor for custom loaders unchanged. The generated
+// constructor sets the batch policy once, before any queries are executed.
+func (plan loaderProjectionPlan) write(b *strings.Builder, params []string, entries []loaderEntry, inputs dataLoaderInputs) {
+	if plan.plain() {
 		return
 	}
-	b.WriteString(extensionBatchAdapter)
+	if len(plan.local) > 0 {
+		plan.local.writeAdapters(b, plan.prefix)
+	}
+	var bindings string
+	if len(plan.isolated) > 0 {
+		fmt.Fprintf(b, ownerSelectionLoader, plan.prefix)
+		bindings = " bindings EmbeddedLoaderBindings, remote bool,"
+	}
+	fmt.Fprintf(b, "\nfunc %snewExtensionLoaders(app *App, cfg dataloader.Config,%s\n%s,\n) Loaders {\n", plan.prefix, bindings, strings.Join(params, ",\n"))
+	plan.writeLoaders(b, entries, inputs)
+}
+
+const ownerSelectionLoader = `
+func %snewOwnerLoader[K comparable, V any](load dataloader.BatchFn[K,V], cfg dataloader.Config, resolve bool) *dataloader.Loader[K,V] {
+	if resolve {
+		return dataloader.NewBySelection(load, cfg)
+	}
+	return dataloader.New(load, cfg)
+}
+`
+
+func (plan extensionLoadPlan) writeAdapters(b *strings.Builder, prefix string) {
+	fmt.Fprintf(b, extensionBatchAdapter, prefix)
 	var links strings.Builder
 	for _, model := range slices.Sorted(maps.Keys(plan)) {
-		plan[model].writeProjection(b, &links, model)
-		plan[model].writeResolver(b, model)
+		plan[model].writeProjection(b, &links, model, prefix)
+		plan[model].writeResolver(b, model, prefix)
 	}
 	if links.Len() != 0 {
 		fmt.Fprintf(b, "\nfunc init() {\n%s}\n", links.String())
 	}
-	fmt.Fprintf(b, "\nfunc newExtensionLoaders(app *App, cfg dataloader.Config,\n%s,\n) Loaders {\n", strings.Join(params, ",\n"))
-	plan.writeLoaders(b, entries, inputs)
 }
 
-func (plan extensionLoadPlan) writeLoaders(b *strings.Builder, entries []loaderEntry, inputs dataLoaderInputs) {
+func (plan loaderProjectionPlan) writeLoaders(b *strings.Builder, entries []loaderEntry, inputs dataLoaderInputs) {
 	b.WriteString("\treturn Loaders{\n")
 	for _, entry := range entries {
 		plan.writeLoader(b, entry.rel.TargetName, entry.fieldName, entry.rel.IsList)
@@ -135,21 +271,29 @@ func (plan extensionLoadPlan) writeLoaders(b *strings.Builder, entries []loaderE
 	b.WriteString("\t}\n}\n\n")
 }
 
-func (plan extensionLoadPlan) writeLoader(b *strings.Builder, model, slot string, list bool) {
+func (plan loaderProjectionPlan) writeLoader(b *strings.Builder, model, slot string, list bool) {
 	parameter := str.LowerFirst(slot)
-	if plan[model] == nil {
-		fmt.Fprintf(b, "\t\t%s: dataloader.New(%sFn, cfg),\n", slot, parameter)
+	if plan.local[model] == nil {
+		if plan.isolated[slot] {
+			// RPC always resolves at the owner. A missing embedded binding
+			// instead reads raw rows locally and can merge different selections.
+			fmt.Fprintf(b, "\t\t%s: %snewOwnerLoader(%sFn, cfg, remote || bindings.%s != nil),\n", slot, plan.prefix, parameter, slot)
+		} else {
+			fmt.Fprintf(b, "\t\t%s: dataloader.New(%sFn, cfg),\n", slot, parameter)
+		}
 		return
 	}
 	collect := "appendExtensionRow"
 	if list {
 		collect = "appendExtensionRows"
 	}
-	fmt.Fprintf(b, "\t\t%s: dataloader.NewBySelection(bindExtensionBatch(app, %sFn, ownerFields%s, %s[%s], resolveExtended%s), cfg),\n", slot, parameter, model, collect, model, model)
+	fmt.Fprintf(b, "\t\t%s: dataloader.NewBySelection(%sbindExtensionBatch(app, %sFn, "+
+		"%sownerFields%s, %s%s[%s], %sresolveExtended%s), cfg),\n",
+		slot, plan.prefix, parameter, plan.prefix, model, plan.prefix, collect, model, plan.prefix, model)
 }
 
-func (p *extensionLoad) writeProjection(b, links *strings.Builder, model string) {
-	fmt.Fprintf(b, "\nvar ownerFields%s = selection.ReadProjection{\n", model)
+func (p *extensionLoad) writeProjection(b, links *strings.Builder, model, prefix string) {
+	fmt.Fprintf(b, "\nvar %sownerFields%s = selection.ReadProjection{\n", prefix, model)
 	if len(p.local) > 0 {
 		b.WriteString("\tKeys: map[string]*selection.Field{\n")
 		for _, field := range p.local {
@@ -160,20 +304,20 @@ func (p *extensionLoad) writeProjection(b, links *strings.Builder, model string)
 	if len(p.nested) > 0 {
 		fmt.Fprintf(b, "\tChildren: make(map[string]selection.ReadProjection, %d),\n", len(p.nested))
 		for _, field := range p.nested {
-			fmt.Fprintf(links, "\townerFields%s.Children[%q] = ownerFields%s\n", model, field.Name, field.Type.Name)
+			fmt.Fprintf(links, "\t%sownerFields%s.Children[%q] = %sownerFields%s\n", prefix, model, field.Name, prefix, field.Type.Name)
 		}
 	}
 	b.WriteString("}\n")
 }
 
-func (p *extensionLoad) writeResolver(b *strings.Builder, model string) {
-	fmt.Fprintf(b, "\nfunc resolveExtended%s(ctx context.Context, app *App, rows []*%s, fields []*selection.Field, depth int) error {\n", model, model)
+func (p *extensionLoad) writeResolver(b *strings.Builder, model, prefix string) {
+	fmt.Fprintf(b, "\nfunc %sresolveExtended%s(ctx context.Context, app *App, rows []*%s, fields []*selection.Field, depth int) error {\n", prefix, model, model)
 	b.WriteString("\tif len(rows)==0 {return nil}\n\tfor _,field:=range fields {\n\t\tswitch field.Name {\n")
 	for _, local := range p.local {
 		local.write(b, str.Capitalize(p.primary))
 	}
 	for _, child := range p.nested {
-		writeNestedExtension(b, child)
+		writeNestedExtension(b, child, prefix)
 	}
 	b.WriteString("\t\t}\n\t}\n\treturn nil\n}\n")
 }
@@ -201,32 +345,32 @@ func (local extensionLoadField) write(b *strings.Builder, primary string) {
 	b.WriteString("\t\t\t}\n")
 }
 
-func writeNestedExtension(b *strings.Builder, field *ast.FieldDecl) {
+func writeNestedExtension(b *strings.Builder, field *ast.FieldDecl, prefix string) {
 	name, target := str.Capitalize(field.Name), field.Type.Name
 	fmt.Fprintf(b, "\t\tcase %q:\n", field.Name)
-	fmt.Fprintf(b, "\t\t\tif len(field.Children)==0 {continue}\n\t\t\tif _,changed:=ownerFields%s.SelectWithChanges(field.Children); !changed {continue}\n", target)
+	fmt.Fprintf(b, "\t\t\tif len(field.Children)==0 {continue}\n\t\t\tif _,changed:=%sownerFields%s.SelectWithChanges(field.Children); !changed {continue}\n", prefix, target)
 	b.WriteString("\t\t\tif depth<=0{return errors.RelationDepthExceeded}\n")
 	collect := "appendExtensionRow"
 	if field.Type.IsList {
 		collect = "appendExtensionRows"
 	}
-	fmt.Fprintf(b, "\t\t\tvar children []*%s\n\t\t\tfor _,row:=range rows {children=%s(children,row.%s)}\n", target, collect, name)
-	fmt.Fprintf(b, "\t\t\tif err:=resolveExtended%s(ctx,app,children,field.Children,depth-1);err!=nil{return err}\n", target)
+	fmt.Fprintf(b, "\t\t\tvar children []*%s\n\t\t\tfor _,row:=range rows {children=%s%s(children,row.%s)}\n", target, prefix, collect, name)
+	fmt.Fprintf(b, "\t\t\tif err:=%sresolveExtended%s(ctx,app,children,field.Children,depth-1);err!=nil{return err}\n", prefix, target)
 }
 
 const extensionBatchAdapter = `
-func appendExtensionRow[T any](rows []*T, row *T) []*T {
+func %[1]sappendExtensionRow[T any](rows []*T, row *T) []*T {
 	if row == nil {return rows}
 	return append(rows,row)
 }
 
-func appendExtensionRows[T any](rows []*T, items []*T) []*T {
-	for _,row:=range items {rows=appendExtensionRow(rows,row)}
+func %[1]sappendExtensionRows[T any](rows []*T, items []*T) []*T {
+	for _,row:=range items {rows=%[1]sappendExtensionRow(rows,row)}
 	return rows
 }
 
 // Resolve only once for all parents in the batch, with the transaction-bound App.
-func bindExtensionBatch[K comparable,V,T any](app *App, load dataloader.BatchFn[K,V], owner selection.ReadProjection,
+func %[1]sbindExtensionBatch[K comparable,V,T any](app *App, load dataloader.BatchFn[K,V], owner selection.ReadProjection,
 	collect func([]*T,V) []*T, resolve func(context.Context,*App,[]*T,[]*selection.Field,int) error) dataloader.BatchFn[K,V] {
 	return func(ctx context.Context,keys []K,selected []*selection.Field)(map[K]V,error) {
 		if len(selected)==0 {return load(ctx,keys,selected)}

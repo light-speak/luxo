@@ -1291,7 +1291,7 @@ func TestEmbeddedOutputUsesOnlyTheSelectedOwners(t *testing.T) {
 	}
 	// Only the parent owns a relation. Its nested rows still need their own output rules.
 	w.collectEmbeddedOutput(stubs, map[string]embeddedProjection{
-		"Invoice": {ownsRelations: true},
+		"Invoice": {owner: &ast.ModelDecl{Name: "Invoice"}},
 		"Line":    {outputFields: map[string]*ast.FieldDecl{"label": owner.Models[0].Fields[1]}},
 	})
 	if !w.embeddedOutput[label].value || !w.embeddedModels["Line"] || w.embeddedOutput[other].exists() || w.embeddedModels["Note"] {

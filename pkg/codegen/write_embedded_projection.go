@@ -107,12 +107,13 @@ func (w *writeJSONContext) embeddedOutputModel(model *ast.ModelDecl) *ast.ModelD
 	return &output
 }
 
-func (w *writeJSONContext) writeEmbeddedOutputBindings(b *strings.Builder, stubs []*ast.ModelDecl, enums map[string]bool) {
+func (w *writeJSONContext) writeEmbeddedOutputBindings(b *strings.Builder, stubs []*ast.ModelDecl, enums map[string]bool) generatedImports {
 	if len(w.embeddedOutput) == 0 {
-		return
+		return 0
 	}
 	b.WriteString("type EmbeddedOutputPolicies struct {\n")
 	var checks strings.Builder
+	var imports generatedImports
 	for _, model := range stubs {
 		for _, field := range model.Fields {
 			policy := w.embeddedOutput[field]
@@ -122,6 +123,7 @@ func (w *writeJSONContext) writeEmbeddedOutputBindings(b *strings.Builder, stubs
 			}
 			if policy.value {
 				goType := w.embeddedOutputGoType(field, enums)
+				imports |= generatedPackages(goType)
 				fmt.Fprintf(b, "\tValue%s func(%s) (%s, error)\n", policy.name, goType, goType)
 				writeEmbeddedPolicyCheck(&checks, "Value"+policy.name, model.Name, field.Name)
 			}
@@ -131,6 +133,7 @@ func (w *writeJSONContext) writeEmbeddedOutputBindings(b *strings.Builder, stubs
 	b.WriteString("func BindEmbeddedOutputPolicies(policies EmbeddedOutputPolicies) error {\n")
 	b.WriteString(checks.String())
 	b.WriteString("\tembeddedOutputPolicies.Store(&policies)\n\treturn nil\n}\n\n")
+	return imports
 }
 
 func writeEmbeddedPolicyCheck(b *strings.Builder, name, model, field string) {
@@ -145,14 +148,15 @@ func (w *writeJSONContext) embeddedOutputGoType(field *ast.FieldDecl, enums map[
 
 // Owner output callbacks run during the final writer, using the current raw
 // field value and response identity. A DataLoader never runs these callbacks.
-func (w *writeJSONContext) writeOwnerOutputPolicies(b *strings.Builder, model *ast.ModelDecl, enums map[string]bool) {
+func (w *writeJSONContext) writeOwnerOutputPolicies(b *strings.Builder, model *ast.ModelDecl, enums map[string]bool) generatedImports {
 	if w.events == nil {
-		return
+		return 0
 	}
 	fields := w.events.embeddedModels[model.Name].outputFields
 	if len(fields) == 0 {
-		return
+		return 0
 	}
+	var imports generatedImports
 	for _, field := range model.Fields {
 		if fields[field.Name] == nil {
 			continue
@@ -166,6 +170,7 @@ func (w *writeJSONContext) writeOwnerOutputPolicies(b *strings.Builder, model *a
 		}
 		if policy.value {
 			goType := w.embeddedOutputGoType(field, enums)
+			imports |= generatedPackages(goType)
 			fmt.Fprintf(b, "func (*%s) %s(raw %s) (%s, error) {\n", model.Name, embeddedPolicyMethod(model, field.Name, "Value"), goType, goType)
 			fmt.Fprintf(b, "\tvar value %s\n\terr := func() error {\n", goType)
 			source := w.writeFieldTransform(b, field, "raw", "\t\t")
@@ -173,6 +178,7 @@ func (w *writeJSONContext) writeOwnerOutputPolicies(b *strings.Builder, model *a
 			fmt.Fprintf(b, "\t\tvalue = %s\n\t\treturn nil\n\t}()\n\treturn value, err\n}\n\n", source)
 		}
 	}
+	return imports
 }
 
 func (w *writeJSONContext) writeProjectedVisibility(b *strings.Builder, field *ast.FieldDecl, current, indent string) string {

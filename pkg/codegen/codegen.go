@@ -187,7 +187,7 @@ func (ctx *EventContext) recordEmbeddedLoadOwners(files []*ast.File) {
 			if ctx.embeddedModels == nil {
 				ctx.embeddedModels = make(map[string]embeddedProjection)
 			}
-			ctx.embeddedModels[extension.Name] = embeddedProjection{ownsRelations: true}
+			ctx.embeddedModels[extension.Name] = embeddedProjection{}
 		}
 	}
 }

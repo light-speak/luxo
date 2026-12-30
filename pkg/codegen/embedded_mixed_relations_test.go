@@ -426,9 +426,11 @@ extend Author {
 }
 extend Topic { title: String extra: Other? }
 `)
+	// An incomplete projection cannot introduce a loader or a dependency.
+	file.Extends[1].Fields = append(file.Extends[1].Fields, &ast.FieldDecl{Name: "incomplete"})
 	view := &semantic.Result{Files: []*ast.File{file}}
 	g := defaultGenerator()
-	if plan := g.planExtensionLoads(view); len(plan) != 0 {
+	if plan := g.planExtensionLoads(view, dataLoaderInputs{}).local; len(plan) != 0 {
 		t.Fatal("an isolated module must not install a projection adapter")
 	}
 	g.modelDeclarations = map[string]*ast.ModelDecl{"Note": file.Models[0]}
@@ -441,7 +443,7 @@ extend Topic { title: String extra: Other? }
 		ModelIDField: map[string]string{"Author": "key"},
 		ModelIDType:  map[string]string{"Author": "String"},
 	}
-	plan := g.planExtensionLoads(view)
+	plan := g.planExtensionLoads(view, dataLoaderInputs{}).local
 	if len(plan) != 2 || plan["Author"] == nil || plan["Post"] == nil {
 		t.Fatalf("expected only Author and Post to be reachable, got %v", plan)
 	}
@@ -454,7 +456,7 @@ extend Topic { title: String extra: Other? }
 		t.Fatalf("lost the declared keys: %#v", child)
 	}
 	var out strings.Builder
-	plan.writeLoader(&out, "Topic", "Topic", false)
+	loaderProjectionPlan{local: plan}.writeLoader(&out, "Topic", "Topic", false)
 	if strings.TrimSpace(out.String()) != "Topic: dataloader.New(topicFn, cfg)," {
 		t.Fatalf("wrapped an unrelated loader: %q", out.String())
 	}

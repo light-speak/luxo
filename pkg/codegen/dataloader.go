@@ -445,7 +445,11 @@ func (g *GeneratorContext) emitDataLoaders(result *semantic.Result, packageName 
 	if !inputs.needed() {
 		return generatedLoaders{}
 	}
-	extensions := g.planExtensionLoads(result)
+	extensions := g.planExtensionLoads(result, inputs)
+	embedded := g.needsEmbeddedLoaders(result.Files)
+	if embedded || !extensions.plain() {
+		extensions.avoidPrivateNameConflicts(g.bindingPlan)
+	}
 	needsUUID := g.dataLoaderNeedsUUID(inputs.relations, inputs.pkModels, inputs.loadCalls)
 
 	var b strings.Builder
@@ -457,7 +461,7 @@ func (g *GeneratorContext) emitDataLoaders(result *semantic.Result, packageName 
 	}
 	b.WriteString("\n\t\"github.com/light-speak/luxo/pkg/lux\"\n")
 	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/dataloader\"\n")
-	if len(extensions) > 0 {
+	if len(extensions.local) > 0 {
 		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/errors\"\n")
 	}
 	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/selection\"\n")
@@ -485,7 +489,7 @@ func (g *GeneratorContext) emitDataLoaders(result *semantic.Result, packageName 
 			plan.computed[name] = append(plan.computed[name], loader.name)
 		}
 	}
-	g.generateDefaultLoaders(&b, inputs.relations, inputs.softModels, inputs.pkModels, inputs.loadCalls, computed, g.needsEmbeddedLoaders(result.Files), extensions)
+	g.generateDefaultLoaders(&b, inputs.relations, inputs.softModels, inputs.pkModels, inputs.loadCalls, computed, embedded, extensions)
 	g.generateRemoteLoaders(&b, result, inputs, computed, extensions)
 	g.writeStoredBatchProjections(&b, result, enums)
 
@@ -493,7 +497,7 @@ func (g *GeneratorContext) emitDataLoaders(result *semantic.Result, packageName 
 }
 
 func (g *GeneratorContext) usesStoredBatchProjection(model *ast.ModelDecl) bool {
-	if model == nil || g.events == nil || g.modelDeclarations[model.Name] != nil || !g.events.embeddedModels[model.Name].ownsRelations {
+	if model == nil || g.events == nil || g.modelDeclarations[model.Name] != nil || g.events.embeddedModels[model.Name].owner == nil {
 		return false
 	}
 	return g.events.embedsModelRelations(&ast.ExtendDecl{Name: model.Name, Fields: model.Fields})
@@ -579,7 +583,7 @@ func (g *GeneratorContext) ownsEmbeddedLoaders(files []*ast.File) bool {
 	}
 	for _, file := range files {
 		for _, model := range file.Models {
-			if g.events.embeddedModels[model.Name].ownsRelations {
+			if g.events.embeddedModels[model.Name].owner != nil {
 				return true
 			}
 		}
@@ -743,7 +747,7 @@ func deduplicateLoaders(allRelations []modelRelations) []loaderEntry {
 }
 
 // generateLoadersStruct generates the Loaders struct with actual Loader instances.
-func (g *GeneratorContext) generateLoadersStruct(b *strings.Builder, inputs dataLoaderInputs, extensions extensionLoadPlan) []computedLoader {
+func (g *GeneratorContext) generateLoadersStruct(b *strings.Builder, inputs dataLoaderInputs, extensions loaderProjectionPlan) []computedLoader {
 	extendModels, fkLoadCalls := inputs.pkModels, inputs.loadCalls
 	entries := deduplicateLoaders(inputs.relations)
 	slots := g.loaderBindingSlots(entries, extendModels, fkLoadCalls)
@@ -768,7 +772,7 @@ func (g *GeneratorContext) generateLoadersStruct(b *strings.Builder, inputs data
 	}
 	b.WriteString(strings.Join(params, ",\n"))
 	b.WriteString(",\n) Loaders {\n")
-	extensionLoadPlan(nil).writeLoaders(b, entries, inputs)
+	loaderProjectionPlan{}.writeLoaders(b, entries, inputs)
 	extensions.write(b, params, entries, inputs)
 	generateEnsureFieldHelper(b)
 
@@ -846,7 +850,7 @@ func writeCustomLoaderTransactionFactory(b *strings.Builder) {
 }
 
 // generateDefaultLoaders generates NewDefaultLoaders that uses the module's own Clients.
-func (g *GeneratorContext) generateDefaultLoaders(b *strings.Builder, allRelations []modelRelations, softModels map[string]bool, extendModels []string, fkLoadCalls []loadCallInfo, computed []computedLoader, embedded bool, extensions extensionLoadPlan) {
+func (g *GeneratorContext) generateDefaultLoaders(b *strings.Builder, allRelations []modelRelations, softModels map[string]bool, extendModels []string, fkLoadCalls []loadCallInfo, computed []computedLoader, embedded bool, extensions loaderProjectionPlan) {
 	b.WriteString("// NewDefaultLoaders creates Loaders with default batch functions using the module's Clients.\n")
 	b.WriteString("// Used in embedded mode — all models share the same database.\n")
 	b.WriteString("func NewDefaultLoaders(app *App, cfg dataloader.Config) Loaders {\n")
@@ -856,7 +860,7 @@ func (g *GeneratorContext) generateDefaultLoaders(b *strings.Builder, allRelatio
 		g.writeEmbeddedLoaderBindings(b, allRelations, extendModels, fkLoadCalls)
 		constructor = "NewEmbeddedLoaders(tx, cfg, bindings)"
 	}
-	extensions.startConstructor(b)
+	extensions.startConstructor(b, false)
 
 	seen := make(map[string]bool)
 	for _, mr := range allRelations {
@@ -866,7 +870,7 @@ func (g *GeneratorContext) generateDefaultLoaders(b *strings.Builder, allRelatio
 				continue
 			}
 			seen[name] = true
-			writeDefaultBatch(b, embedded, name, func(out *strings.Builder) {
+			extensions.writeDefaultBatch(b, embedded, name, func(out *strings.Builder) {
 				g.generateBatchFunc(out, mr.modelName, rel, softModels[rel.TargetName])
 			})
 		}
@@ -878,7 +882,7 @@ func (g *GeneratorContext) generateDefaultLoaders(b *strings.Builder, allRelatio
 		if embedded {
 			binding = "Extend" + name
 		}
-		writeDefaultBatch(b, embedded, binding, func(out *strings.Builder) {
+		extensions.writeDefaultBatch(b, embedded, binding, func(out *strings.Builder) {
 			g.generateExtendByPKBatchFunc(out, name, softModels[name])
 		})
 	}
@@ -889,7 +893,7 @@ func (g *GeneratorContext) generateDefaultLoaders(b *strings.Builder, allRelatio
 		if embedded {
 			binding = loaderNameFromLoadCall(lc)
 		}
-		writeDefaultBatch(b, embedded, binding, func(out *strings.Builder) {
+		extensions.writeDefaultBatch(b, embedded, binding, func(out *strings.Builder) {
 			g.generateFKLoadBatchFunc(out, lc, softModels[lc.modelName])
 		})
 	}
@@ -898,7 +902,7 @@ func (g *GeneratorContext) generateDefaultLoaders(b *strings.Builder, allRelatio
 	writeLoaderTransactionFactory(b, constructor, computed)
 	b.WriteString("}\n")
 	if embedded {
-		b.WriteString(embeddedBatchBinder)
+		fmt.Fprintf(b, embeddedBatchBinder, extensions.prefix)
 	}
 }
 
@@ -914,18 +918,18 @@ func NewEmbeddedLoaders(app *App, cfg dataloader.Config, bindings EmbeddedLoader
 `)
 }
 
-func writeDefaultBatch(b *strings.Builder, embedded bool, name string, emit func(*strings.Builder)) {
+func (plan loaderProjectionPlan) writeDefaultBatch(b *strings.Builder, embedded bool, name string, emit func(*strings.Builder)) {
 	if !embedded {
 		emit(b)
 		return
 	}
 	var batch strings.Builder
 	emit(&batch)
-	fmt.Fprintf(b, "\t\tbindEmbeddedBatch(app, bindings.%s,\n%s),\n", name, strings.TrimSuffix(batch.String(), ",\n"))
+	fmt.Fprintf(b, "\t\t%sbindEmbeddedBatch(app, bindings.%s,\n%s),\n", plan.prefix, name, strings.TrimSuffix(batch.String(), ",\n"))
 }
 
 const embeddedBatchBinder = `
-func bindEmbeddedBatch[K comparable, V any](app *App, bind func(*App, dataloader.BatchFn[K, V]) dataloader.BatchFn[K, V], fallback dataloader.BatchFn[K, V]) dataloader.BatchFn[K, V] {
+func %sbindEmbeddedBatch[K comparable, V any](app *App, bind func(*App, dataloader.BatchFn[K, V]) dataloader.BatchFn[K, V], fallback dataloader.BatchFn[K, V]) dataloader.BatchFn[K, V] {
 	if bind == nil { return fallback }
 	return bind(app, fallback)
 }
@@ -1041,7 +1045,7 @@ func (g *GeneratorContext) generateCompositeLoadConditions(b *strings.Builder, i
 
 // generateRemoteLoaders generates NewRemoteLoaders for cluster mode.
 // Same-module relations use local DB. Cross-module (extend) loaders use RPC.
-func (g *GeneratorContext) generateRemoteLoaders(b *strings.Builder, result *semantic.Result, inputs dataLoaderInputs, computed []computedLoader, extensions extensionLoadPlan) {
+func (g *GeneratorContext) generateRemoteLoaders(b *strings.Builder, result *semantic.Result, inputs dataLoaderInputs, computed []computedLoader, extensions loaderProjectionPlan) {
 	if !inputs.hasRemote {
 		return
 	}
@@ -1051,7 +1055,7 @@ func (g *GeneratorContext) generateRemoteLoaders(b *strings.Builder, result *sem
 	b.WriteString("// Same-module relations use local DB. Cross-module (extend) loaders call remote service.\n")
 	b.WriteString("// Used in cluster mode (DEPLOY_MODE=cluster).\n")
 	b.WriteString("func NewRemoteLoaders(app *App, rpcClients map[string]*rpc.Client, registry *schema.Schema, cfg dataloader.Config) Loaders {\n")
-	extensions.startConstructor(b)
+	extensions.startConstructor(b, true)
 
 	// Same-module relations use the local DB. A belongs-to relation whose target
 	// model is owned by another module must use that module's batch-load RPC.

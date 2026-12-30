@@ -58,8 +58,6 @@ func (g *GeneratorContext) generateWriteJSONFile(result *semantic.Result, packag
 		}
 	}
 
-	var header strings.Builder
-	writeHeader(&header, packageName, "writejson.gen.go")
 	importDecls := append(append([]*ast.ModelDecl{}, models...), stubs...)
 	for _, file := range result.Files {
 		for _, t := range file.Types {
@@ -94,15 +92,16 @@ func (g *GeneratorContext) generateWriteJSONFile(result *semantic.Result, packag
 			g.generateReadIdentityInput(&input, declaration, enums, modelNames[declaration.Name])
 		}
 	}
-	writers.writeWriteJSONImports(&header, importDecls, generatedPackages(input.String()), helpers)
+	// Import discovery also prepares the typed visibility plans used below.
+	needs := writers.collectWriteJSONImportNeeds(importDecls)
 
 	var b strings.Builder
 	// Row and column codecs cover the same declarations as the JSON readers.
 	b.Grow(initialSourceSize(2 * int64(input.Len())))
-	writers.writeEmbeddedOutputBindings(&b, stubs, enums)
+	needs.outputImports |= writers.writeEmbeddedOutputBindings(&b, stubs, enums)
 	for _, m := range models {
 		writers.generateWriteLuxo(&b, m, enums, modelNames)
-		writers.writeOwnerOutputPolicies(&b, m, enums)
+		needs.outputImports |= writers.writeOwnerOutputPolicies(&b, m, enums)
 		g.generateReadLuxo(&b, m, enums)
 		g.generateReadColumnar(&b, m, enums)
 		writers.generateWriteColumnar(&b, m, enums, modelNames)
@@ -131,6 +130,9 @@ func (g *GeneratorContext) generateWriteJSONFile(result *semantic.Result, packag
 		}
 	}
 
+	var header strings.Builder
+	writeHeader(&header, packageName, "writejson.gen.go")
+	writers.writeWriteJSONImports(&header, needs, generatedPackages(input.String()), helpers)
 	return joinGeneratedSource(header.String(), input.String(), b.String(), helpers)
 }
 
@@ -161,14 +163,14 @@ func (g *GeneratorContext) extendStubModel(ext *ast.ExtendDecl) *ast.ModelDecl {
 
 // writeJSONImportNeeds tracks which imports writejson.gen.go requires.
 type writeJSONImportNeeds struct {
-	time    bool
-	json    bool
-	uuid    bool
-	decimal bool
-	strings bool
-	str     bool
-	math    bool
-	inline  generatedImports
+	time          bool
+	json          bool
+	uuid          bool
+	decimal       bool
+	strings       bool
+	str           bool
+	math          bool
+	outputImports generatedImports
 }
 
 func (w *writeJSONContext) scanWriteJSONImports(m *ast.ModelDecl, needs *writeJSONImportNeeds) {
@@ -192,7 +194,7 @@ func (w *writeJSONContext) scanWriteJSONImports(m *ast.ModelDecl, needs *writeJS
 		transform := findDirective(f.Directives, "transform")
 		if transform != nil && w.fieldTransforms[f] == "" && !fieldBodyPropagatesError(transform.Body) {
 			if expression := compileTransformDirectiveExpr(f, "value"); expression != "value" {
-				needs.inline |= generatedPackages(expression)
+				needs.outputImports |= generatedPackages(expression)
 			}
 		}
 		switch f.Type.Name {
@@ -236,25 +238,29 @@ func (w *writeJSONContext) scanVisibleImportNeeds(field *ast.FieldDecl, directiv
 	})
 	if typed {
 		plan := w.prepareVisibleCondition(field, directive, identity)
-		needs.inline |= generatedPackages(plan.code)
+		needs.outputImports |= generatedPackages(plan.code)
 	}
 }
 
 func writeWriteJSONImports(b *strings.Builder, declarations []*ast.ModelDecl, inputImports generatedImports, helperBodies ...string) {
-	(&writeJSONContext{}).writeWriteJSONImports(b, declarations, inputImports, helperBodies...)
+	w := &writeJSONContext{}
+	w.writeWriteJSONImports(b, w.collectWriteJSONImportNeeds(declarations), inputImports, helperBodies...)
 }
 
-func (w *writeJSONContext) writeWriteJSONImports(b *strings.Builder, declarations []*ast.ModelDecl, inputImports generatedImports, helperBodies ...string) {
+func (w *writeJSONContext) collectWriteJSONImportNeeds(declarations []*ast.ModelDecl) writeJSONImportNeeds {
 	var needs writeJSONImportNeeds
 	for _, m := range declarations {
 		w.scanWriteJSONImports(m, &needs)
 	}
+	return needs
+}
 
+func (w *writeJSONContext) writeWriteJSONImports(b *strings.Builder, needs writeJSONImportNeeds, inputImports generatedImports, helperBodies ...string) {
 	var helperBody string
 	if len(helperBodies) != 0 {
 		helperBody = helperBodies[0]
 	}
-	helperImports := generatedPackages(helperBody) | needs.inline
+	helperImports := generatedPackages(helperBody) | needs.outputImports
 	if needs.math {
 		helperImports |= generatedPackageBit("math")
 	}

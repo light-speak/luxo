@@ -131,7 +131,7 @@ api readNamedTicket(account: UUID, slug: String): [Ticket] { return Ticket.load(
 	})
 	dir := newGeneratedFixtureDir(t)
 	modulePath := "github.com/light-speak/luxo/.tmp/" + filepath.Base(dir)
-	modules := compileEmbeddedSharedEnumModules(t, project, dir, modulePath)
+	modules := compileEmbeddedProjectionModules(t, project, dir, modulePath)
 	entry, err := GenerateEntryFileChecked(project, modulePath, EntryBackends{}.WithRPCModules(modules))
 	if err != nil {
 		t.Fatal(err)
@@ -171,7 +171,93 @@ api readNamedTicket(account: UUID, slug: String): [Ticket] { return Ticket.load(
 	}
 }
 
-func compileEmbeddedSharedEnumModules(t *testing.T, project *semantic.Result, dir, modulePath string) map[string]*GenerateResult {
+func TestGeneratedEmbeddedLoaderNames(t *testing.T) {
+	for _, sample := range []struct {
+		name, declarations string
+	}{
+		{"owner helpers", "type newOwnerLoader { flag: Boolean }\ntype _newOwnerLoader { flag: Boolean }\ntype newExtensionLoaders { flag: Boolean }"},
+		{"binding helpers", "type bindEmbeddedBatch { flag: Boolean }\ntype bindExtensionBatch { flag: Boolean }"},
+		{"row helpers", "type appendExtensionRow { flag: Boolean }\ntype appendExtensionRows { flag: Boolean }"},
+		{"relation helpers", "type ownerFieldsReview { flag: Boolean }\ntype resolveExtendedReview { flag: Boolean }"},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			project := analyzeEmbeddedModules(t, map[string]string{
+				"owner": `
+model Parent @noTime { id: Int @id profile: Profile? @by(id -> parentId) }
+model Profile @noTime { id: Int @id parentId: Int }
+model Review @noTime { id: Int @id parentId: Int parent: Review? @by(parentId -> id) }
+`,
+				"reader": sample.declarations + `
+extend Parent { profile: Profile? }
+extend Profile {}
+extend Review { parent: Review? notes: [Note] @by(id -> reviewId) }
+model Note @noTime { id: Int @id reviewId: Int }
+api readParent(id: Int): Parent? { return Parent.load(id) }
+`,
+			})
+			dir := newGeneratedFixtureDir(t)
+			compileEmbeddedProjectionModules(t, project, dir, "github.com/light-speak/luxo/.tmp/"+filepath.Base(dir))
+			command := generatedCompilationCommand(dir, []string{"./owner", "./reader"}, false)
+			if output, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("generated loaders failed to compile: %v\n%s", err, output)
+			}
+		})
+	}
+}
+
+func TestGeneratedEmbeddedOutputCallbackImports(t *testing.T) {
+	for _, sample := range []struct {
+		name, policy, relation string
+		wantJSON               bool
+	}{
+		{"value", "@transform { it }", "child: Ticket? @by(id -> id)", true},
+		{"no transform", "", "child: Ticket? @by(id -> id)", false},
+		{"no embedded relation", "@transform { it }", "", false},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			project := analyzeEmbeddedModules(t, map[string]string{
+				"owner": `
+model Ticket @noTime {
+  id: Int @id
+  child: Ticket? @by(id -> id)
+  label: JSON ` + sample.policy + `
+  name: String @transform { it }
+  started: DateTime @transform { it }
+  duration: Duration @transform { it }
+  token: UUID @transform { it }
+  total: Decimal @transform { it }
+}
+`,
+				"reader": `
+extend Ticket {
+  label: JSON
+  name: String
+  started: DateTime
+  duration: Duration
+  token: UUID
+  total: Decimal
+  ` + sample.relation + `
+}
+api readTicket(id: Int): Ticket? { return Ticket.load(id) }
+`,
+			})
+			dir := newGeneratedFixtureDir(t)
+			modules := compileEmbeddedProjectionModules(t, project, dir, "github.com/light-speak/luxo/.tmp/"+filepath.Base(dir))
+			for _, module := range []string{"owner", "reader"} {
+				writer := string(modules[module].Files["writejson.gen.go"])
+				if got := strings.Contains(writer, `"encoding/json"`); got != sample.wantJSON {
+					t.Errorf("%s writer imports encoding/json = %t, want %t", module, got, sample.wantJSON)
+				}
+			}
+			command := generatedCompilationCommand(dir, []string{"./owner", "./reader"}, false)
+			if output, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("generated writers failed to compile: %v\n%s", err, output)
+			}
+		})
+	}
+}
+
+func compileEmbeddedProjectionModules(t *testing.T, project *semantic.Result, dir, modulePath string) map[string]*GenerateResult {
 	t.Helper()
 	plan, err := CompileWire(project.Files)
 	if err != nil {
@@ -189,7 +275,9 @@ func compileEmbeddedSharedEnumModules(t *testing.T, project *semantic.Result, di
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeStatelessFixtureFile(t, dir, "internal/luxotypes/enum.gen.go", canonical)
+	if len(canonical) != 0 {
+		writeStatelessFixtureFile(t, dir, "internal/luxotypes/enum.gen.go", canonical)
+	}
 	modules := make(map[string]*GenerateResult, len(project.Files))
 	for _, file := range project.Files {
 		service := *project

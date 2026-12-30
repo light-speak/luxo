@@ -109,7 +109,7 @@ func (p *embeddedLoaderPlan) collect(g *GeneratorContext, module string, inputs 
 }
 
 func (p *embeddedLoaderPlan) add(g *GeneratorContext, module string, binding embeddedLoadBinding) {
-	if binding.owner == module || !g.events.embeddedModels[binding.model].ownsRelations {
+	if binding.owner == module || g.events.embeddedModels[binding.model].owner == nil {
 		return
 	}
 	binding.relations = p.projectedRelations(g.events.ModelFields[binding.model], module, binding.model)

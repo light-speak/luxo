@@ -132,12 +132,12 @@ func (g *GeneratorContext) conflictsWithEmbeddedReader(name string, files []*ast
 		return false
 	}
 	if model, primary := strings.CutPrefix(name, "ReadEmbeddedBatch"); primary {
-		return g.modelDeclarations[model] != nil && g.events.embeddedModels[model].ownsRelations
+		return g.modelDeclarations[model] != nil && g.events.embeddedModels[model].owner != nil
 	}
 	if loader, named := strings.CutPrefix(name, "ReadEmbeddedNamed"); named {
 		for _, file := range files {
 			for _, call := range g.events.remoteLoadCalls[moduleNameFromFile(file.Name)] {
-				if g.events.embeddedModels[call.modelName].ownsRelations && loaderNameFromLoadCall(call) == loader {
+				if g.events.embeddedModels[call.modelName].owner != nil && loaderNameFromLoadCall(call) == loader {
 					return true
 				}
 			}
