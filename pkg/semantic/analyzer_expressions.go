@@ -139,7 +139,9 @@ func (a *Analyzer) checkListExpr(e *ast.ListExpr, scope *Scope) *ResolvedType {
 	var elementType *ResolvedType
 	for _, item := range e.Items {
 		actual := a.checkExpr(item, scope)
-		if actual == nil {
+		// Every expression still needs its own diagnostics and type tags.
+		// Only models need a value check beyond the already accepted type.
+		if actual == nil || actual == elementType && actual.Kind != TypeModel {
 			continue
 		}
 		if isVoidResult(actual) {
@@ -263,7 +265,7 @@ func sameResolvedType(left, right *ResolvedType) bool {
 func sameResolvedTypeIgnoringNullability(left, right *ResolvedType) bool {
 	return left.Name == right.Name && left.Kind == right.Kind && left.IsList == right.IsList &&
 		left.legacyModelChannel == right.legacyModelChannel &&
-		typeArgsAssignable(left.TypeArgs, right.TypeArgs) && typeArgsAssignable(right.TypeArgs, left.TypeArgs)
+		typeArgsMatch(left.TypeArgs, right.TypeArgs)
 }
 
 func (a *Analyzer) inferForExprType(body *ast.Block, scope *Scope, required bool) *ResolvedType {
@@ -486,20 +488,22 @@ func isTypeAssignable(expected, actual *ResolvedType) bool {
 			return false
 		}
 		return expected.legacyModelChannel == actual.legacyModelChannel &&
-			typeArgsAssignable(expected.TypeArgs, actual.TypeArgs)
+			typeArgsMatch(expected.TypeArgs, actual.TypeArgs)
 	}
 	return actual.inheritsFrom(expected.Name)
 }
 
-func typeArgsAssignable(expected, actual []*ResolvedType) bool {
-	if len(expected) == 0 || len(actual) == 0 {
+// Type arguments are invariant. Missing arguments on either side match
+// during recovery, so one symmetric comparison per pair is sufficient.
+func typeArgsMatch(left, right []*ResolvedType) bool {
+	if len(left) == 0 || len(right) == 0 {
 		return true
 	}
-	if len(expected) != len(actual) {
+	if len(left) != len(right) {
 		return false
 	}
-	for i := range expected {
-		if !sameResolvedType(expected[i], actual[i]) {
+	for i := range left {
+		if !sameResolvedType(left[i], right[i]) {
 			return false
 		}
 	}

@@ -107,6 +107,10 @@ fn nativeNullableNext(): Result<Channel<Entry?>> @native
  val channels = [ordinary, nativeNext()?]
  return channels.size
 }`, "list elements use incompatible Go model channel"},
+		{"mixed nested list literal", `fn mixed(ordinary: Channel<Channel<Entry>>): Int {
+ val channels = [ordinary, ordinary, nativeNestedNext()?]
+ return channels.size
+}`, "list elements use incompatible Go model channel"},
 		{"native-only when", `fn legacy(flag: Boolean): Int {
    val one = nativeNext()?
    val two = nativeNext()?
