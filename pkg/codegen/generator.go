@@ -196,22 +196,24 @@ func cloneEventContext(source *EventContext) *EventContext {
 		return nil
 	}
 	result := &EventContext{
-		EventModule:       cloneStringMap(source.EventModule),
-		Events:            cloneEventMap(source.Events),
-		ModelModule:       cloneStringMap(source.ModelModule),
-		TypeModule:        cloneStringMap(source.TypeModule),
-		EnumModule:        cloneStringMap(source.EnumModule),
-		Enums:             cloneEnumMap(source.Enums),
-		SharedEnumPackage: source.SharedEnumPackage,
-		ModelIDType:       cloneStringMap(source.ModelIDType),
-		ModelIDField:      cloneStringMap(source.ModelIDField),
-		ModelFields:       cloneBoolSetMap(source.ModelFields),
-		remoteLoadCalls:   cloneLoadCalls(source.remoteLoadCalls),
-		remotePKModels:    cloneBoolMap(source.remotePKModels),
-		ModulePath:        source.ModulePath,
+		EventModule:        cloneStringMap(source.EventModule),
+		Events:             cloneEventMap(source.Events),
+		ModelModule:        cloneStringMap(source.ModelModule),
+		TypeModule:         cloneStringMap(source.TypeModule),
+		EnumModule:         cloneStringMap(source.EnumModule),
+		Enums:              cloneEnumMap(source.Enums),
+		SharedEnumPackage:  source.SharedEnumPackage,
+		ModelIDType:        cloneStringMap(source.ModelIDType),
+		ModelIDField:       cloneStringMap(source.ModelIDField),
+		ModelFields:        cloneBoolSetMap(source.ModelFields),
+		remoteLoadCalls:    cloneLoadCalls(source.remoteLoadCalls),
+		remotePKModels:     cloneBoolMap(source.remotePKModels),
+		embeddedLoadOwners: cloneBoolMap(source.embeddedLoadOwners),
+		ModulePath:         source.ModulePath,
 	}
 	// The private policy catalog is immutable after BuildEventContext returns.
 	result.modelFieldPolicies = source.modelFieldPolicies
+	result.embeddedOutputFields = source.embeddedOutputFields
 	return result
 }
 

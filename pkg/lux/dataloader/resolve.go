@@ -92,7 +92,7 @@ func resolvingLoader[K comparable, V, T any](source *Loader[K, V], resolve func(
 		bindings[i] = computedColumn{name: column.Name, dependency: selection.Field{Name: column.Dependency}}
 	}
 	batch := source.batchFn
-	return New(func(ctx context.Context, keys []K, fields []*selection.Field) (map[K]V, error) {
+	decorated := New(func(ctx context.Context, keys []K, fields []*selection.Field) (map[K]V, error) {
 		batchFields, selected := computedBatchFields(fields, bindings)
 		values, err := batch(ctx, keys, batchFields)
 		if err != nil || len(values) == 0 {
@@ -112,6 +112,8 @@ func resolvingLoader[K comparable, V, T any](source *Loader[K, V], resolve func(
 		}
 		return results, nil
 	}, Config{Wait: source.wait, MaxBatch: source.maxBatch})
+	decorated.bySelection = source.bySelection
+	return decorated
 }
 
 // Keep the public selection for resolution and add storage dependencies only

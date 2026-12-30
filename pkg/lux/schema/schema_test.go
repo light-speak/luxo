@@ -524,6 +524,229 @@ func TestSelectToFieldMask_Empty(t *testing.T) {
 	}
 }
 
+func TestPrepareRequestFieldMaskRejectsBareRelationWithoutScalarFields(t *testing.T) {
+	s := New()
+	parent := &Model{Name: "Parent", Fields: []Field{{ID: 1, Name: "child", Type: FieldModel, TypeName: "Child", Relation: true}}}
+	child := &Model{Name: "Child", Fields: []Field{{ID: 1, Name: "total", Type: FieldInt, Computed: true}}}
+	if err := s.RegisterModel(parent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PrepareRequestFieldMask([]*selection.Field{{Name: "child"}}, parent); err == nil || !strings.Contains(err.Error(), "not registered") {
+		t.Fatalf("bare relation without its registered model returned %v", err)
+	}
+	if err := s.RegisterModel(child); err != nil {
+		t.Fatal(err)
+	}
+	bare := []*selection.Field{{Name: "child", Children: []*selection.Field{}}}
+	if _, err := s.PrepareRequestFieldMask(bare, parent); err == nil || !strings.Contains(err.Error(), "requires explicit subfields") {
+		t.Fatalf("bare relation without scalar fields returned %v", err)
+	}
+	explicit := []*selection.Field{{Name: "child", Children: []*selection.Field{{Name: "total"}}}}
+	if _, err := s.PrepareRequestFieldMask(explicit, parent); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPrepareRequestFieldMaskCountsBareFieldsInDepthBudget(t *testing.T) {
+	s := New()
+	model := &Model{Name: "Node", Fields: []Field{
+		{ID: 1, Name: "id", Type: FieldInt},
+		{ID: 2, Name: "next", Type: FieldModel, TypeName: "Node", Relation: true},
+	}}
+	if err := s.RegisterModel(model); err != nil {
+		t.Fatal(err)
+	}
+	for _, depth := range []int{codec.MaxSelectionDepth - 1, codec.MaxSelectionDepth} {
+		fields := []*selection.Field{{Name: "next"}}
+		for range depth - 1 {
+			fields = []*selection.Field{{Name: "next", Children: fields}}
+		}
+		_, err := s.PrepareRequestFieldMask(fields, model)
+		if (err != nil) != (depth == codec.MaxSelectionDepth) {
+			t.Fatalf("bare selection at depth %d returned %v", depth, err)
+		}
+	}
+}
+
+func TestPrepareJSONFieldMasksRetainsOnlyBareWireSelection(t *testing.T) {
+	s := New()
+	parent := &Model{Name: "Post", Fields: []Field{{ID: 1, Name: "author", Type: FieldModel, TypeName: "Author", Relation: true}}}
+	if err := s.RegisterModel(parent); err != nil {
+		t.Fatal(err)
+	}
+	bare := []*selection.Field{{Name: "author"}}
+	full := []*selection.Field{{Name: "author", Children: []*selection.Field{{Name: "id"}, {Name: "name"}}}}
+	expected := func(fields []*selection.Field) []byte {
+		mask, err := SelectToFieldMask(fields, parent, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return mask
+	}
+	defaults := RemoteDefaults{"Author": {1, 2}}
+	if _, err := defaults.SelectToFieldMask(full, parent, s); err == nil || !strings.Contains(err.Error(), "not registered") {
+		t.Fatalf("missing owner model accepted: %v", err)
+	}
+	if _, _, err := s.PrepareJSONFieldMasks(bare, parent); err == nil || !strings.Contains(err.Error(), "not registered") {
+		t.Fatalf("missing bare model accepted: %v", err)
+	}
+	child := &Model{Name: "Author", Fields: []Field{{ID: 1, Name: "id", Type: FieldInt}, {ID: 2, Name: "name", Type: FieldString}}}
+	if err := s.RegisterModel(child); err != nil {
+		t.Fatal(err)
+	}
+	wantWire, wantFull := expected(bare), expected(full)
+	effective, wire, err := s.PrepareJSONFieldMasks(bare, parent)
+	if err != nil || string(effective) != string(wantFull) || string(wire) != string(wantWire) {
+		t.Fatalf("bare got (%x,%x,%v), want (%x,%x,nil)", effective, wire, err, wantFull, wantWire)
+	}
+	effective, wire, err = s.PrepareJSONFieldMasks(full, parent)
+	if err != nil || string(effective) != string(wantFull) || wire != nil {
+		t.Fatalf("explicit got (%x,%x,%v), want (%x,nil,nil)", effective, wire, err, wantFull)
+	}
+	if _, wire, err := s.PrepareJSONFieldMasks([]*selection.Field{{Name: "noField"}}, parent); err == nil || wire != nil {
+		t.Fatalf("unexpected mask or error on unknown field: %x, %v", wire, err)
+	}
+}
+
+func TestRemoteDefaultMaskUsesTheOwnerStoredFields(t *testing.T) {
+	s := New()
+	child := &Model{Name: "Author", Fields: []Field{
+		{ID: 1, Name: "id", Type: FieldInt},
+		{ID: 32768, Name: "name", Type: FieldString},
+		{ID: 2, Name: "total", Type: FieldInt, Computed: true},
+		{ID: 3, Name: "peer", Type: FieldModel, TypeName: "Author", Relation: true},
+	}}
+	parent := &Model{Name: "Post", Fields: []Field{
+		{ID: 1, Name: "author", Type: FieldModel, TypeName: "Author", Relation: true},
+	}}
+	for _, model := range []*Model{child, parent} {
+		if err := s.RegisterModel(model); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	full := RemoteDefaults{"Author": {1, 32768}}
+	partial := RemoteDefaults{"Author": {1, 4, 32768}}
+	for _, test := range []struct {
+		name     string
+		defaults RemoteDefaults
+		parent   *Model
+		children []*selection.Field
+		compact  bool
+	}{
+		{"owner", full, parent, []*selection.Field{{Name: "id"}, {Name: "name"}}, true},
+		{"different order", full, parent, []*selection.Field{{Name: "name"}, {Name: "id"}}, true},
+		{"missing ID", RemoteDefaults{"Author": {1, 3}}, parent, []*selection.Field{{Name: "id"}, {Name: "name"}}, false},
+		{"duplicate ID", RemoteDefaults{"Author": {1, 1}}, parent, []*selection.Field{{Name: "id"}, {Name: "name"}}, false},
+		{"unsorted IDs", RemoteDefaults{"Author": {32768, 1}}, parent, []*selection.Field{{Name: "id"}, {Name: "name"}}, false},
+		{"partial", full, parent, []*selection.Field{{Name: "id"}}, false},
+		{"owner has other columns", partial, parent, []*selection.Field{{Name: "id"}, {Name: "name"}}, false},
+		{"same size other set", full, parent, []*selection.Field{{Name: "id"}, {Name: "total"}}, false},
+		{"nested", full, parent, []*selection.Field{{Name: "id"}, {Name: "peer", Children: []*selection.Field{{Name: "id"}}}}, false},
+		{"already bare", full, parent, nil, false},
+		{"non storage parent", full, &Model{Name: "Report", Fields: parent.Fields}, []*selection.Field{{Name: "id"}, {Name: "name"}}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if test.parent != parent {
+				initializeModel(test.parent)
+			}
+			fields := []*selection.Field{{Name: "author", Children: test.children}}
+			before := selection.Format(fields)
+			got, err := test.defaults.SelectToFieldMask(fields, test.parent, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if selection.Format(fields) != before {
+				t.Fatal("changed shared load selection")
+			}
+			if test.compact {
+				fields = []*selection.Field{{Name: "author"}}
+			}
+			want, err := SelectToFieldMask(fields, test.parent, s)
+			if err != nil || string(got) != string(want) {
+				t.Fatalf("got %d bytes, expected %d, err=%v", len(got), len(want), err)
+			}
+		})
+	}
+	for _, invalid := range [][]*selection.Field{
+		{{Name: "id"}, {Name: "id"}},
+		{{Name: "id"}, {Name: "omitted"}},
+		{{Name: "id"}, {Name: "name", Children: []*selection.Field{{Name: "x"}}}},
+	} {
+		if _, err := full.SelectToFieldMask([]*selection.Field{{Name: "author", Children: invalid}}, parent, s); err == nil {
+			t.Fatalf("accepted %s", selection.Format(invalid))
+		}
+	}
+}
+
+func TestRemoteDefaultMaskStaysWithinReceiver(t *testing.T) {
+	for _, tc := range []struct {
+		name, parent, module, target, root string
+	}{
+		{"external target", "posts", "", "authors", "posts"},
+		{"external relation", "authors", "other", "authors", "authors"},
+		{"different declaration", "authors", "", "other", "authors"},
+		{"foreign ancestor", "authors", "", "authors", "reader"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := New()
+			root := &Model{Name: "Root", Module: tc.root, Fields: []Field{
+				{ID: 1, Name: "post", Type: FieldModel, TypeName: "Post", Relation: true, TargetModule: tc.parent},
+			}}
+			parent := &Model{Name: "Post", Module: tc.parent, Fields: []Field{
+				{ID: 1, Name: "author", Type: FieldModel, TypeName: "Author", Relation: true, Module: tc.module, TargetModule: tc.target},
+			}}
+			child := &Model{Name: "Author", Module: "authors", Fields: []Field{
+				{ID: 1, Name: "id", Type: FieldInt}, {ID: 2, Name: "email", Type: FieldString},
+			}}
+			for _, m := range []*Model{root, parent, child} {
+				if err := s.RegisterModel(m); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fields, err := selection.Parse("post{author{id,email}}")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defaults := RemoteDefaults{"Author": {1, 2}}
+			want, err := SelectToFieldMask(fields, root, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := defaults.SelectToFieldMask(fields, root, s)
+			if err != nil || string(got) != string(want) {
+				t.Fatalf("explicit cross-module fields lost: got %x, want %x, err=%v", got, want, err)
+			}
+		})
+	}
+}
+
+func TestRemoteDefaultsPreserveDepthAndRoot(t *testing.T) {
+	s := New()
+	m := &Model{Name: "Node", Fields: []Field{
+		{ID: 1, Name: "id", Type: FieldInt},
+		{ID: 2, Name: "next", Type: FieldModel, TypeName: "Node", Relation: true},
+	}}
+	if err := s.RegisterModel(m); err != nil {
+		t.Fatal(err)
+	}
+	defaults := RemoteDefaults{"Node": {1}}
+	fields := []*selection.Field{{Name: "id"}}
+	before, err := defaults.SelectToFieldMask(fields, m, s)
+	if err != nil || len(before) == 0 {
+		t.Fatal("dropped root selection", err)
+	}
+	for range codec.MaxSelectionDepth - 1 {
+		fields = []*selection.Field{{Name: "next", Children: fields}}
+	}
+	if _, err := defaults.SelectToFieldMask(fields, m, s); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := defaults.SelectToFieldMask([]*selection.Field{{Name: "next", Children: fields}}, m, s); err == nil {
+		t.Fatal("remote compact selection bypassed the depth check")
+	}
+}
+
 func TestSelectToFieldMask_ScalarFields(t *testing.T) {
 	s := New()
 	m := &Model{

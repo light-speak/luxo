@@ -127,6 +127,158 @@ func nullableListHTTP(t *testing.T,router *api.Router,id int64,binary bool)*http
 }
 `
 
+func TestGeneratedBareRelationProjectionPostgres(t *testing.T) {
+	runGeneratedFixture(t, `
+model BareSource @noTime @crud {
+	id: Int @id
+	title: String
+	targetId: Int?
+	target: BareTarget? @by(targetId -> id)
+}
+model BareTarget @noTime {
+	id: Int @id
+	name: String
+	secret: String @hidden
+	leafId: Int
+	leaf: BareLeaf? @by(leafId -> id)
+}
+model BareLeaf @noTime { id: Int @id name: String }
+`, bareRelationProjectionAssertions, StableIDs{ModelFields: map[string]map[string]int{
+		"BareSource": {"id": 1, "title": 2, "targetId": 3, "target": 4},
+		"BareTarget": {"id": 1, "name": 2, "secret": 3, "leafId": 4, "leaf": 5},
+		"BareLeaf":   {"id": 1, "name": 2},
+	}})
+}
+
+const bareRelationProjectionAssertions = `package generated
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http/httptest"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/light-speak/luxo/pkg/lux"
+	"github.com/light-speak/luxo/pkg/lux/api"
+	"github.com/light-speak/luxo/pkg/lux/dataloader"
+	"github.com/light-speak/luxo/pkg/lux/pg"
+	"github.com/light-speak/luxo/pkg/lux/schema"
+	"github.com/light-speak/luxo/pkg/lux/selection"
+)
+
+` + queryTraceAssertions + `
+
+func TestBareRelationProjection(t *testing.T) {
+	connection := os.Getenv("LUXO_TEST_DATABASE_URL")
+	if connection == "" { t.Skip("requires isolated LUXO_TEST_DATABASE_URL") }
+	ctx := t.Context()
+	db, err := pg.NewDB(ctx, connection)
+	if err != nil { t.Fatal(err) }
+	t.Cleanup(db.Close)
+	_, err = pg.Exec(ctx, db, "CREATE TABLE bare_sources(id bigint PRIMARY KEY, title text, target_id bigint);" +
+		"CREATE TABLE bare_targets(id bigint PRIMARY KEY, name text, secret text, leaf_id bigint);" +
+		"CREATE TABLE bare_leafs(id bigint PRIMARY KEY, name text);" +
+		"INSERT INTO bare_sources VALUES(1,'origin',7),(2,'missing',NULL);" +
+		"INSERT INTO bare_targets VALUES(7,'real name','private name',9);" +
+		"INSERT INTO bare_leafs VALUES(9,'leaf name')")
+	if err != nil { t.Fatal(err) }
+	app := NewFromDB(db)
+	app.SetLoaders(NewDefaultLoaders(app, dataloader.DefaultConfig()))
+	router := api.NewRouter()
+	if err := RegisterSchema(router.Schema); err != nil { t.Fatal(err) }
+	if err := router.Registry.RegisterSchemaAPIs(router.Schema); err != nil { t.Fatal(err) }
+	if err := RegisterHandlers(router, app); err != nil { t.Fatal(err) }
+	if err := router.Prepare(); err != nil { t.Fatal(err) }
+
+	for _, binary := range []bool{false, true} {
+		mode := "JSON"
+		if binary { mode = "Binary" }
+		t.Run(mode, func(t *testing.T) {
+			for _, sample := range []struct {
+				fields string
+				id int64
+				depth, status, reads int
+				want string
+			}{
+				{"target", 1, 1, 200, 2, "{\"target\":{\"id\":7,\"name\":\"real name\",\"leafId\":9}}"},
+				{"target{id}", 1, 1, 200, 2, "{\"target\":{\"id\":7}}"},
+				{"target{leaf}", 1, 2, 200, 3, "{\"target\":{\"leaf\":{\"id\":9,\"name\":\"leaf name\"}}}"},
+				{"target{leaf}", 1, 1, 400, 2, ""},
+				{"target", 1, 0, 400, 1, ""},
+				{"target", 2, 0, 200, 1, "{\"target\":null}"},
+				{"id", 1, 0, 200, 1, "{\"id\":1}"},
+			} {
+				oldDepth := MaxRelationDepth
+				MaxRelationDepth = sample.depth
+				response, trace := requestBareRelation(t, router, sample.id, sample.fields, binary)
+				MaxRelationDepth = oldDepth
+				if response.Code != sample.status {
+					t.Errorf("%s depth %d id %d: HTTP %d, want %d, SQL %v", sample.fields, sample.depth, sample.id, response.Code, sample.status, trace.statements)
+					continue
+				}
+				if len(trace.statements) != sample.reads {
+					t.Errorf("%s depth %d id %d: SQL %v, want %d queries", sample.fields, sample.depth, sample.id, trace.statements, sample.reads)
+				}
+				for _, statement := range trace.statements {
+					if strings.Contains(statement, "secret") || (sample.fields == "target{id}" && strings.Contains(statement, "name")) {
+						t.Errorf("%s: query selected an unrequested column: %s", sample.fields, statement)
+					}
+				}
+				if sample.want == "" { continue }
+				got := bareRelationJSON(t, router, response.Body.Bytes(), binary)
+				var actual, expected any
+				if err := json.Unmarshal(got, &actual); err != nil { t.Fatal(err) }
+				if err := json.Unmarshal([]byte(sample.want), &expected); err != nil { t.Fatal(err) }
+				if !reflect.DeepEqual(actual, expected) {
+					t.Errorf("%s depth %d id %d: got %s, want %s", sample.fields, sample.depth, sample.id, got, sample.want)
+				}
+			}
+		})
+	}
+}
+
+func requestBareRelation(t *testing.T, router *api.Router, id int64, query string, binary bool) (*httptest.ResponseRecorder, *genericFunctionTrace) {
+	t.Helper()
+	const name = "getBareSource"
+	payload, err := json.Marshal(map[string]any{"$api": name, "$select": query, "id": id})
+	if err != nil { t.Fatal(err) }
+	if binary {
+		fields, err := selection.Parse(query)
+		if err != nil { t.Fatal(err) }
+		mask, err := schema.SelectToFieldMask(fields, router.Schema.Models["BareSource"], router.Schema)
+		if err != nil { t.Fatal(err) }
+		payload, err = api.EncodeBinaryRequest(router.Schema.APIs[name].ID, mask, map[string]any{"id": id}, router.Registry.ParamOrder(name))
+		if err != nil { t.Fatal(err) }
+	}
+	trace := &genericFunctionTrace{}
+	req := httptest.NewRequest("POST", "/luvia", bytes.NewReader(payload)).WithContext(lux.WithDatabaseTraceSink(t.Context(), trace))
+	req.Header.Set("Content-Type", "application/json")
+	if binary {
+		req.Header.Set("Content-Type", "application/x-luxo")
+		req.Header.Set("X-Luxo-Mode", "binary")
+	}
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, req)
+	return response, trace
+}
+
+func bareRelationJSON(t *testing.T, router *api.Router, data []byte, binary bool) []byte {
+	t.Helper()
+	if binary {
+		result, err := schema.BinaryToJSON(nil, data, router.Schema.Models["BareSource"], router.Schema)
+		if err != nil { t.Fatal(err) }
+		return result
+	}
+	var envelope struct { Data json.RawMessage }
+	if err := json.Unmarshal(data, &envelope); err != nil { t.Fatal(err) }
+	return envelope.Data
+}
+`
+
 func TestNamedLoadRejectsNullableKeysBeforeGeneration(t *testing.T) {
 	input := analyzePermissionFixture(t, `model Target @noTime { id: Int @id sourceId: Int? label: String? }
 api named(key: Int): [Target] { return Target.load(sourceId: key) }

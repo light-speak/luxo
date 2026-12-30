@@ -26,9 +26,10 @@ type BatchFn[K comparable, V any] func(ctx context.Context, keys []K, fields []*
 // Loader batches and deduplicates Load calls within a configurable time window.
 // Thread-safe — multiple goroutines can call Load concurrently.
 type Loader[K comparable, V any] struct {
-	batchFn  BatchFn[K, V]
-	wait     time.Duration
-	maxBatch int
+	batchFn     BatchFn[K, V]
+	wait        time.Duration
+	maxBatch    int
+	bySelection bool
 
 	mu      sync.Mutex
 	batches map[batchContextKey]*batch[K, V]
@@ -63,6 +64,15 @@ func New[K comparable, V any](fn BatchFn[K, V], cfg Config) *Loader[K, V] {
 		wait:     cfg.Wait,
 		maxBatch: cfg.MaxBatch,
 	}
+}
+
+// NewBySelection groups only equivalent selections in the same callback.
+// Use it when resolving a requested field can fail for a key that did not
+// request it. Groups share the batch window, request limit and cancellation.
+func NewBySelection[K comparable, V any](fn BatchFn[K, V], cfg Config) *Loader[K, V] {
+	loader := New(fn, cfg)
+	loader.bySelection = true
+	return loader
 }
 
 // Load adds a key + fields to the current batch and waits for the result.
@@ -100,7 +110,7 @@ func (l *Loader[K, V]) loadBatched(ctx context.Context, requestScope *Scope, key
 		b.run = func() { l.flushBatch(scope, b) }
 		b.timer = time.AfterFunc(l.wait, b.run)
 	}
-	index := b.add(key, fields)
+	group, index := b.enqueue(key, fields, l.bySelection)
 
 	if l.maxBatch > 0 && b.size() >= l.maxBatch {
 		delete(l.batches, scope)
@@ -114,12 +124,12 @@ func (l *Loader[K, V]) loadBatched(ctx context.Context, requestScope *Scope, key
 
 	// Wait for result or context cancellation
 	select {
-	case <-b.done:
-		if b.err != nil {
+	case <-group.done:
+		if group.err != nil {
 			var zero V
-			return zero, b.err
+			return zero, group.err
 		}
-		return b.requests[index].value, nil
+		return group.requests[index].value, nil
 	case <-ctx.Done():
 		var zero V
 		err := ctx.Err()
@@ -204,37 +214,46 @@ func (l *Loader[K, V]) cancelBatch(scope batchContextKey, b *batch[K, V], err er
 		return
 	}
 	delete(l.batches, scope)
+	b.claimed = true
 	b.timer.Stop()
-	b.once.Do(func() { b.complete(nil, err) })
+	for group := b; group != nil; group = group.next {
+		group.complete(nil, err)
+	}
 }
 
-// flushBatch dispatches a batch after the wait window expires.
-// Called by time.AfterFunc — no goroutine blocked during wait.
+// flushBatch may race with the timer after a full window has already been
+// detached. Claim the window under mu, without touching its replacement.
 func (l *Loader[K, V]) flushBatch(scope batchContextKey, b *batch[K, V]) {
 	l.mu.Lock()
+	if b.claimed {
+		l.mu.Unlock()
+		return
+	}
+	b.claimed = true
 	if l.batches[scope] == b {
 		delete(l.batches, scope)
 	}
 	l.mu.Unlock()
 
-	l.dispatchBatch(b)
+	b.timer.Stop()
+	// Each group has independent values and errors. Start siblings before
+	// invoking the first callback, which may block or call runtime.Goexit.
+	for group := b.next; group != nil; group = group.next {
+		go l.fetchGroup(group)
+	}
+	l.fetchGroup(b)
 }
 
-// dispatchBatch executes the batch function and distributes results.
-func (l *Loader[K, V]) dispatchBatch(b *batch[K, V]) {
-	b.once.Do(func() {
-		// Publication under mu initializes the timer before either dispatcher runs.
-		b.timer.Stop()
-		keys := b.keys()
-		fields := b.mergedSelection()
-		ctx, cancel := batchReadContext(b.ctx)
-		defer cancel()
-		var results map[K]V
-		err := errBatchInterrupted
-		// Goexit bypasses ordinary returns but must still release every waiter.
-		defer func() { b.complete(results, err) }()
-		results, err = l.invokeBatchForCaller(b.ctx, ctx, keys, fields)
-	})
+func (l *Loader[K, V]) fetchGroup(b *batch[K, V]) {
+	keys := b.keys()
+	fields := b.mergedSelection()
+	ctx, cancel := batchReadContext(b.ctx)
+	defer cancel()
+	var results map[K]V
+	err := errBatchInterrupted
+	// Goexit bypasses ordinary returns but must still release every waiter.
+	defer func() { b.complete(results, err) }()
+	results, err = l.invokeBatchForCaller(b.ctx, ctx, keys, fields)
 }
 
 func (b *batch[K, V]) complete(results map[K]V, err error) {
@@ -259,12 +278,13 @@ type batch[K comparable, V any] struct {
 	ctx        context.Context
 	timer      *time.Timer
 	run        func()
+	next       *batch[K, V]
 	requests   []loadRequest[K, V]
 	done       chan struct{}
 	err        error
 	fields     []*selection.Field
 	selectsAll bool
-	once       sync.Once
+	claimed    bool // Loader.mu protects the head against late timers and cancellation.
 }
 
 func newBatch[K comparable, V any](ctx context.Context) *batch[K, V] {
@@ -273,9 +293,31 @@ func newBatch[K comparable, V any](ctx context.Context) *batch[K, V] {
 	}
 }
 
-func (b *batch[K, V]) add(key K, fields []*selection.Field) int {
+// Keep a single allocation for the usual one-selection window. Only the
+// head owns a timer and dispatch state. A new shape needs its own waiters.
+func (b *batch[K, V]) enqueue(key K, fields []*selection.Field, bySelection bool) (*batch[K, V], int) {
+	if bySelection {
+		for len(b.requests) > 0 {
+			if sameSelection(b.fields, fields) {
+				return b, b.appendRequest(key)
+			}
+			if b.next == nil {
+				b.next = newBatch[K, V](b.ctx)
+			}
+			b = b.next
+		}
+	}
+	return b, b.add(key, fields)
+}
+
+func (b *batch[K, V]) appendRequest(key K) int {
 	index := len(b.requests)
 	b.requests = append(b.requests, loadRequest[K, V]{key: key})
+	return index
+}
+
+func (b *batch[K, V]) add(key K, fields []*selection.Field) int {
+	index := b.appendRequest(key)
 	if index == 0 {
 		b.done = make(chan struct{})
 		b.selectsAll = fields == nil
@@ -392,7 +434,11 @@ func (comparison *selectionComparison) equal(left, right []*selection.Field) boo
 }
 
 func (b *batch[K, V]) size() int {
-	return len(b.requests)
+	size := len(b.requests)
+	for group := b.next; group != nil; group = group.next {
+		size += len(group.requests)
+	}
+	return size
 }
 
 func (b *batch[K, V]) keys() []K {

@@ -52,11 +52,13 @@ type ReadProjection struct {
 // Select borrows unchanged subtrees. Callers merge business fields afterwards
 // so a value read before the write still reflects that earlier snapshot.
 func (p ReadProjection) Select(fields []*Field) []*Field {
-	result, _ := p.project(fields)
+	result, _ := p.SelectWithChanges(fields)
 	return result
 }
 
-func (p ReadProjection) project(fields []*Field) ([]*Field, bool) {
+// SelectWithChanges also reports whether the read substituted keys or
+// expanded a default. A caller can skip follow-up work on unchanged trees.
+func (p ReadProjection) SelectWithChanges(fields []*Field) ([]*Field, bool) {
 	all := fields == nil
 	if all {
 		fields = p.Stored
@@ -71,7 +73,7 @@ func (p ReadProjection) project(fields []*Field) ([]*Field, bool) {
 					next = nil
 				}
 			} else if child, ok := p.Children[f.Name]; ok {
-				if sub, changed := child.project(f.Children); changed {
+				if sub, changed := child.SelectWithChanges(f.Children); changed {
 					next = &Field{Name: f.Name, Children: sub}
 				}
 			}

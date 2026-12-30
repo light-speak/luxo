@@ -27,14 +27,24 @@ func proxyHandler(client *rpc.Client, s *schema.Schema, apiName string, rpcClien
 		bearerToken := luvia.BearerToken(ctx)
 		// Parameters were validated and encoded once at the protocol edge.
 		params := req.BinaryParams()
+		wireMask := req.WireFieldMask()
 		trace := api.DebugTrace(ctx)
 		_, planSpan := trace.StartSpan(ctx, api.DebugSpanMeta{Name: "query.plan", Category: "gateway", Service: "gateway", Operation: apiName})
-		plan, err := luvia.Plan(model, req.FieldMask, apiMeta.Module)
+		plan, err := luvia.Plan(model, wireMask, apiMeta.Module)
 		trace.FinishSpan(planSpan)
 		if err != nil { return err }
-		mask := req.FieldMask
+		mask := wireMask
 		if plan != nil {
 			if err := proxyPreflight(resolvers, plan, rpcClients); err != nil { return err }
+			if req.HasSeparateWireMask() {
+				// Extension RPCs receive the child directly. A bare extension
+				// needs its own default mask, while the primary keeps the wire form.
+				for i := range plan.Extends {
+					if len(plan.Extends[i].Mask) == 0 {
+						plan.Extends[i].Mask, _ = codec.SelectionMaskNested(req.FieldMask, plan.Extends[i].FieldID)
+					}
+				}
+			}
 			mask = plan.Primary.Mask
 		}
 		resp, err := client.CallWithMaskTargetContext(ctx, bearerToken, apiMeta.ID, mask, params, rpc.TraceTarget{Operation: apiName, Dependency: api.TraceDependencySequential})

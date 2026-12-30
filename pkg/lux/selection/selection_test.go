@@ -758,3 +758,29 @@ func TestForReadCopiesHeaderOnly(t *testing.T) {
 		t.Fatalf("query header was reused or filters were copied: %+v", read)
 	}
 }
+
+func TestProjectionChangesIdentifyLocalWork(t *testing.T) {
+	keys := ReadProjection{Keys: map[string]*Field{"notes": {Name: "id"}}, Children: make(map[string]ReadProjection)}
+	keys.Children["friend"] = keys
+	for _, sample := range []struct {
+		selection, owner string
+		local            bool
+	}{
+		{"id,friend{id}", "id,friend{id}", false},
+		{"notes{id},id", "id", true},
+		{"friend{notes{id}},notes{id}", "friend{id},id", true},
+		{"notes{id},friend{id},id", "friend{id},id", true},
+	} {
+		fields, err := Parse(sample.selection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		owner, local := keys.SelectWithChanges(fields)
+		if local != sample.local || Format(owner) != sample.owner || Format(fields) != sample.selection {
+			t.Errorf("%s projected to %s, local=%t, input now %s", sample.selection, Format(owner), local, Format(fields))
+		}
+		if !local && &owner[0] != &fields[0] {
+			t.Fatal("copied owner-only fields")
+		}
+	}
+}

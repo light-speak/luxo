@@ -86,6 +86,9 @@ type EventContext struct {
 	remoteLoadCalls map[string][]loadCallInfo
 	// remotePKModels marks models referenced by cross-module extend declarations.
 	remotePKModels map[string]bool
+	// embeddedLoadOwners marks owners of relations selected through another module's projection.
+	embeddedLoadOwners   map[string]bool
+	embeddedOutputFields map[string]map[string]*ast.FieldDecl
 	// ModulePath is the Go module import path prefix (e.g., "github.com/luxo-studio/service")
 	ModulePath string
 }
@@ -152,6 +155,7 @@ func buildEventContext(allFiles []*ast.File, modulePath string, counts projectDe
 			}
 		}
 	}
+	ctx.recordEmbeddedLoadOwners(allFiles)
 	ctx.recordProjectedFieldPolicies(allFiles)
 	seenLoads := make(map[string]bool)
 	for _, call := range collectLoadCalls(&semantic.Result{Files: allFiles}) {
@@ -174,6 +178,30 @@ func buildEventContext(allFiles []*ast.File, modulePath string, counts projectDe
 		ctx.remoteLoadCalls[owner] = append(ctx.remoteLoadCalls[owner], call)
 	}
 	return ctx
+}
+
+func (ctx *EventContext) recordEmbeddedLoadOwners(files []*ast.File) {
+	for _, file := range files {
+		module := moduleNameFromFile(file.Name)
+		for _, extension := range file.Extends {
+			if ctx.ModelModule[extension.Name] == module || !ctx.embedsModelRelations(extension) {
+				continue
+			}
+			if ctx.embeddedLoadOwners == nil {
+				ctx.embeddedLoadOwners = make(map[string]bool)
+			}
+			ctx.embeddedLoadOwners[extension.Name] = true
+		}
+	}
+}
+
+func (ctx *EventContext) embedsModelRelations(extension *ast.ExtendDecl) bool {
+	for _, field := range extension.Fields {
+		if field.Type != nil && ctx.ModelModule[field.Type.Name] != "" && ctx.ModelFields[extension.Name][field.Name] {
+			return true
+		}
+	}
+	return false
 }
 
 func contextIndex[V any](count int, keepEmpty bool) map[string]V {
@@ -910,6 +938,14 @@ func generateAppFile(result *semantic.Result, packageName string, loaders genera
 	b.WriteString("}\n\n")
 
 	writeAppTransaction(&b, models, loaders)
+	if loaders.embeddedOwner {
+		b.WriteString("// BindEmbeddedLoadDB binds the owning module to an embedded caller's database.\n")
+		b.WriteString("func (a *App) BindEmbeddedLoadDB(db *pg.DB) (*App, error) {\n\tif a.DB == db { return a, nil }\n")
+		writeAppLoaderBindingCheck(&b, "\t", "nil, ")
+		writeAppDatabaseBinding(&b, models, "db", "\t")
+		writeAppLoaderRebinding(&b, loaders, "\t", "nil, ")
+		b.WriteString("\treturn &txApp, nil\n}\n\n")
+	}
 
 	return []byte(b.String())
 }
@@ -920,29 +956,39 @@ func writeAppTransaction(b *strings.Builder, models []string, loaders generatedL
 	b.WriteString("// External dependencies do not automatically participate in the database transaction.\n")
 	b.WriteString("func (a *App) Tx(ctx context.Context, fn func(tx *App) error) error {\n")
 	if loaders.source != nil {
-		b.WriteString("\tif a.loaders.transactionFactoryRequired() {\n")
-		b.WriteString("\t\treturn fmt.Errorf(\"luxo: custom DataLoader requires an explicit transaction factory\")\n\t}\n")
+		writeAppLoaderBindingCheck(b, "\t", "")
 	}
 	b.WriteString("\treturn a.DB.Tx(ctx, func(txDB *pg.DB) error {\n")
-	b.WriteString("\t\ttxApp := *a\n")
-	b.WriteString("\t\ttxApp.DB = txDB\n")
-	for _, name := range models {
-		fmt.Fprintf(b, "\t\ttxApp.%s = &%sClient{db: txDB}\n", name, name)
-	}
+	writeAppDatabaseBinding(b, models, "txDB", "\t\t")
 	if loaders.source != nil {
-		b.WriteString("\t\tif a.loaders.rebind != nil {\n")
-		if loaders.computed {
-			b.WriteString("\t\t\ttxApp.SetLoaders(a.loaders.rebind(&txApp))\n")
-		} else {
-			b.WriteString("\t\t\ttxApp.loaders = a.loaders.rebind(&txApp)\n")
-		}
-		b.WriteString("\t\t\tif txApp.loaders.rebind == nil { txApp.loaders = txApp.loaders.WithTransactionFactory(a.loaders.rebind) }\n")
-		b.WriteString("\t\t\tif txApp.loaders.transactionFactoryRequired() { return fmt.Errorf(\"luxo: transaction factory returned modified DataLoader bindings\") }\n")
-		b.WriteString("\t\t}\n")
+		writeAppLoaderRebinding(b, loaders, "\t\t", "")
 	}
 	b.WriteString("\t\treturn fn(&txApp)\n")
 	b.WriteString("\t})\n")
 	b.WriteString("}\n")
+}
+
+func writeAppDatabaseBinding(b *strings.Builder, models []string, database, indent string) {
+	writeStringParts(b, indent, "txApp := *a\n", indent, "txApp.DB = ", database, "\n")
+	for _, name := range models {
+		writeStringParts(b, indent, "txApp.", name, " = &", name, "Client{db: ", database, "}\n")
+	}
+}
+
+func writeAppLoaderBindingCheck(b *strings.Builder, indent, errorPrefix string) {
+	writeStringParts(b, indent, "if a.loaders.transactionFactoryRequired() {\n", indent, "\treturn ", errorPrefix, "fmt.Errorf(\"luxo: custom DataLoader requires an explicit transaction factory\")\n", indent, "}\n")
+}
+
+func writeAppLoaderRebinding(b *strings.Builder, loaders generatedLoaders, indent, errorPrefix string) {
+	writeStringParts(b, indent, "if a.loaders.rebind != nil {\n")
+	if loaders.computed {
+		writeStringParts(b, indent, "\ttxApp.SetLoaders(a.loaders.rebind(&txApp))\n")
+	} else {
+		writeStringParts(b, indent, "\ttxApp.loaders = a.loaders.rebind(&txApp)\n")
+	}
+	writeStringParts(b, indent, "\tif txApp.loaders.rebind == nil { txApp.loaders = txApp.loaders.WithTransactionFactory(a.loaders.rebind) }\n")
+	writeStringParts(b, indent, "\tif txApp.loaders.transactionFactoryRequired() { return ", errorPrefix, "fmt.Errorf(\"luxo: transaction factory returned modified DataLoader bindings\") }\n")
+	writeStringParts(b, indent, "}\n")
 }
 
 // writeDBImports writes import block for db.gen.go.

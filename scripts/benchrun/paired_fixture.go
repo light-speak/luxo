@@ -39,6 +39,7 @@ const (
 type pairedBenchmarkFixture struct {
 	name, sourceSHA, projectionSHA string
 	alternateSourceSHAs            []string
+	compactProjection              bool
 	imports, functions             []string
 	variables                      []string
 	keepLines                      []benchmarkLineSpan
@@ -144,6 +145,9 @@ func pairedBenchmarkGroupOverlay(root, pkg, profile string, fixtures []pairedBen
 }
 
 func (fixture pairedBenchmarkFixture) projectFile(path, workspace string) (string, error) {
+	if fixture.compactProjection {
+		return fixture.writeProjection(path, workspace, projectCompactBenchmark)
+	}
 	return fixture.writeProjection(path, workspace, projectPairedBenchmark)
 }
 

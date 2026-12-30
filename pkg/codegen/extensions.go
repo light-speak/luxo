@@ -62,9 +62,25 @@ func (context *EventContext) recordProjectedFieldPolicies(files []*ast.File) {
 			}
 			for _, field := range model.Fields {
 				context.recordProjectedFieldPolicy(model.Name, field)
+				context.recordEmbeddedOutputField(model.Name, field)
 			}
 		}
 	}
+}
+
+func (context *EventContext) recordEmbeddedOutputField(model string, field *ast.FieldDecl) {
+	if len(context.embeddedLoadOwners) == 0 || !embeddedPolicyFor(model, field).exists() || hasDirective(field.Directives, "hidden") || hasDirective(field.Directives, "internal") {
+		return
+	}
+	if context.embeddedOutputFields == nil {
+		context.embeddedOutputFields = make(map[string]map[string]*ast.FieldDecl)
+	}
+	fields := context.embeddedOutputFields[model]
+	if fields == nil {
+		fields = make(map[string]*ast.FieldDecl)
+		context.embeddedOutputFields[model] = fields
+	}
+	fields[field.Name] = field
 }
 
 func (context *EventContext) recordProjectedFieldPolicy(model string, field *ast.FieldDecl) {

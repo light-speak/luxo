@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/light-speak/luxo/internal/wire"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/lexer"
 	"github.com/light-speak/luxo/pkg/lux/str"
@@ -889,8 +890,8 @@ func TestGenerateDataLoaderExtendByPK(t *testing.T) {
 	if !strings.Contains(code, `fields = selection.EnsureField(fields, "id")`) {
 		t.Errorf("extend loader must always select its map key:\n%s", code)
 	}
-	if !strings.Contains(code, `selectionMask, err := schema.SelectToFieldMask(fields, model, registry)`) {
-		t.Errorf("remote loader must preserve the recursive field selection:\n%s", code)
+	if !strings.Contains(code, `selectionMask, err := schema.SelectToBatchFieldMask(fields, model, registry)`) {
+		t.Errorf("remote loader must encode the recursive field selection within its budget:\n%s", code)
 	}
 	if !strings.Contains(code, `client.CallWithMaskTargetContext(ctx, luvia.BearerToken(ctx), 42, selectionMask, enc.Bytes(), rpc.TraceTarget{Operation: "svc:batchLoad:User", Field: "", Selection: selection.Format(fields), Dependency: api.TraceDependencySequential})`) {
 		t.Errorf("remote loader must forward its field selection:\n%s", code)
@@ -1086,7 +1087,8 @@ func TestGenerateDataLoaderRemoteNamedLoad(t *testing.T) {
 		"enc.WriteFieldStringArray(1, keys)",
 		`client.CallWithMaskTargetContext(ctx, luvia.BearerToken(ctx), 71, selectionMask, enc.Bytes(), rpc.TraceTarget{Operation: "svc:load:User:email", Selection: selection.Format(fields), Dependency: api.TraceDependencySequential})`,
 		`model := registry.Models["User"]`,
-		`selectionMask, err := schema.SelectToFieldMask(fields, model, registry)`,
+		`selectionMask, err := schema.SelectToBatchFieldMask(fields, model, registry)`,
+		`selectionMask, err = rpc.CompactBatchFieldMask(selectionMask)`,
 		"groupCount != uint64(len(keys))",
 		"codec.ReadBytes(resp, off)",
 	}
@@ -1114,7 +1116,7 @@ func TestGenerateRemoteCompositeNamedLoad(t *testing.T) {
 		argTypeNames: []string{"Int", "String"},
 	}
 	var b strings.Builder
-	generator.generateRemoteNamedLoadBatchFunc(&b, call, []string{"id", "title"})
+	generator.generateRemoteNamedLoadBatchFunc(&b, call, "schema")
 	out := b.String()
 	for _, want := range []string{
 		"keys []PostByTenantIdAndSlugKey",
@@ -1538,7 +1540,7 @@ func TestGenerateDataLoaderExtendOnlyModule(t *testing.T) {
 func TestDefaultExtendLoaderPreservesSoftDelete(t *testing.T) {
 	for _, soft := range []bool{false, true} {
 		var source strings.Builder
-		defaultGenerator().generateDefaultLoaders(&source, nil, map[string]bool{"Post": soft}, []string{"Post"}, nil)
+		defaultGenerator().generateDefaultLoaders(&source, nil, map[string]bool{"Post": soft}, []string{"Post"}, nil, nil, false, nil)
 		want := 0
 		if soft {
 			want = 1
@@ -1697,5 +1699,79 @@ api deleteArticles(): Int @scope(active)
 		}
 	}); n != 0 {
 		t.Fatalf("unused loader state allocated %.1f times", n)
+	}
+}
+
+func TestRemoteLoaderDefaultsUseOwnerContract(t *testing.T) {
+	g := mustNewGenerator(t, GeneratorConfig{IDs: StableIDs{ModelFields: map[string]map[string]int{
+		"Child": {"id": 7, "name": 32768, "other": 2, "rating": 4, "total": 3, "private": 5, "secret": 6, "friend": 10},
+	}}})
+	result := &semantic.Result{Files: []*ast.File{{Extends: []*ast.ExtendDecl{
+		{Name: "Parent", Fields: []*ast.FieldDecl{
+			{Name: "author", Type: &ast.TypeRef{Name: "Child"}},
+			{Name: "sibling", Type: &ast.TypeRef{Name: "Child"}},
+			{Name: "n", Type: &ast.TypeRef{Name: "Int"}},
+			{Name: "peer", Type: &ast.TypeRef{Name: "External"}},
+			{Name: "unloaded", Type: &ast.TypeRef{Name: "Empty"}},
+			{Name: "added", Type: &ast.TypeRef{Name: "Other"}},
+		}},
+		{Name: "Missing"},
+		{Name: "Child", Fields: []*ast.FieldDecl{
+			{Name: "id", Type: &ast.TypeRef{Name: "Int"}},
+			{Name: "name", Type: &ast.TypeRef{Name: "String"}},
+			{Name: "rating", Type: &ast.TypeRef{Name: "Int"}},
+		}},
+	}}}}
+	var b strings.Builder
+	if got := g.writeRemoteDefaults(&b, result); got != "schema" || b.Len() != 0 {
+		t.Fatal("missing contract must use the explicit mask")
+	}
+	rel := wire.Field{FieldOptions: &wire.FieldOptions{Role: wire.Relation}}
+	g.wirePlan = &WirePlan{Catalog: wire.Catalog{Models: map[string]*wire.Object{
+		"Parent": {Service: "owners", Fields: map[string]wire.Field{
+			"author": rel, "sibling": rel, "peer": rel, "unloaded": rel,
+			"added": {FieldOptions: &wire.FieldOptions{Role: wire.Relation, Source: "reader"}},
+		}},
+		"Empty":    {Service: "owners"},
+		"External": {Service: "another", Fields: map[string]wire.Field{"a": {}}},
+		"Other":    {Service: "owners", Fields: map[string]wire.Field{"a": {}}},
+		"Child": {Service: "owners", Fields: map[string]wire.Field{
+			"id": {FieldOptions: &wire.FieldOptions{Role: wire.Key}}, "name": {},
+			"other":   {FieldOptions: &wire.FieldOptions{Source: "elsewhere"}},
+			"rating":  {FieldOptions: &wire.FieldOptions{Access: wire.Conditional}},
+			"total":   {FieldOptions: &wire.FieldOptions{Role: wire.Computed}},
+			"private": {FieldOptions: &wire.FieldOptions{Access: wire.Internal}},
+			"secret":  {FieldOptions: &wire.FieldOptions{Access: wire.Hidden}},
+			"friend":  rel,
+		}},
+	}}}
+	if got := g.writeRemoteDefaults(&b, result); got != "luxoRemoteDefaults" || !strings.Contains(b.String(), `"Child": {4,7,32768,}`) || strings.Count(b.String(), ": {") != 1 {
+		t.Fatalf("owner defaults = %q (%s)", b.String(), got)
+	}
+	child := result.Files[0].Extends[2]
+	child.Fields = child.Fields[:2]
+	b.Reset()
+	if got := g.writeRemoteDefaults(&b, result); got != "schema" || b.Len() != 0 {
+		t.Fatal("a narrow extension must not request owner-only fields")
+	}
+	child.Fields = child.Fields[:3]
+	delete(g.ids.ModelFields["Child"], "name")
+	b.Reset()
+	if got := g.writeRemoteDefaults(&b, result); got != "schema" || b.Len() != 0 {
+		t.Fatal("missing stable ID must preserve explicit fields")
+	}
+}
+
+func TestStoredBatchProjectionBoundaries(t *testing.T) {
+	const plan = "storedBatchProjectionProject"
+	for _, tc := range []struct{ plan, fields, want string }{
+		{"", "nil", "nil"},
+		{plan, "nil", plan + ".Stored"},
+		{plan, "[]*selection.Field{}", "[]*selection.Field{}"},
+		{plan, "nestedSelection", plan + ".Select(nestedSelection)"},
+	} {
+		if got := selectStoredBatchProjection(tc.plan, tc.fields); got != tc.want {
+			t.Fatalf("projection %q for %q: got %s, want %s", tc.plan, tc.fields, got, tc.want)
+		}
 	}
 }

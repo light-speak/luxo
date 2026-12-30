@@ -2016,6 +2016,49 @@ extend Product { id: String sku: String reviews: [Review] latest: Review? @by(sk
 	}
 }
 
+func TestProjectionSchemaIncludesOnlyUnconditionalOwnerKey(t *testing.T) {
+	owner := parseStreamEnumSource(t, "origin/catalog/model.luxo", `
+model PublicProduct @noTime {
+  sku: String @id
+  id: Int
+  label: String
+  secret: String @hidden
+  detail: String? @visible(1 == 2)
+}
+`)
+	consumer := parseStreamEnumSource(t, "origin/review/model.luxo", `
+extend PublicProduct {}
+`)
+	project := semantic.AnalyzeModules([]*ast.File{owner, consumer})
+	if len(project.Errors) != 0 {
+		t.Fatal(project.Errors)
+	}
+	g := mustNewGenerator(t, GeneratorConfig{Events: BuildEventContext(project.Files, ""), IDs: StableIDs{
+		ModelFields: map[string]map[string]int{
+			"PublicProduct": {"sku": 13, "id": 2, "label": 3, "secret": 4, "detail": 5},
+		},
+	}})
+	view := *project
+	view.Files = project.Files[1:]
+	metadata, err := g.BuildSchema(&view, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	product := metadata.Models["PublicProduct"]
+	if key := product.PrimaryKeyField(); len(product.Fields) != 1 || key == nil || key.Name != "sku" || key.Type != schema.FieldString || key.ID != 13 || key.Module != "" {
+		t.Fatalf("expected only the owning model's String key, got %+v", product.Fields)
+	}
+	code := string(g.generateSchemaFile(&view, "app", nil))
+	if !strings.Contains(code, `ID: 13, Name: "sku", Type: schema.FieldString, TypeName: "String", PrimaryKey: true`) {
+		t.Fatalf("missing projected primary key:\n%s", code)
+	}
+	for _, name := range []string{"id", "label", "secret", "detail"} {
+		if strings.Contains(code, fmt.Sprintf("Name: %q", name)) {
+			t.Errorf("independently generated schema published %q:\n%s", name, code)
+		}
+	}
+}
+
 func TestSameModuleExtensionPreservesExplicitJoinKeys(t *testing.T) {
 	file := parseStreamEnumSource(t, "origin/catalog/model.luxo", `
 model Product @noTime { sku: String @id ownerKey: Int }

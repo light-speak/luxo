@@ -88,27 +88,31 @@ func (g *GeneratorContext) generateResolveHandler(b *strings.Builder, ep resolve
 	b.WriteString("\t\tif err != nil { return err }\n")
 	b.WriteString("\t\tshape, err := req.ParamInt(\"shape\")\n\t\tif err != nil { return err }\n")
 	b.WriteString("\t\tif shape < 0 || shape > 3 { return fmt.Errorf(\"resolver: invalid result shape %d\", shape) }\n")
-	fmt.Fprintf(b, "\t\tfields := select%sSQLColumns(req.Select)\n", ep.modelName)
+	name := ep.modelName + "By" + str.Capitalize(ep.fkField)
+	fmt.Fprintf(b, "\t\trows, err := readResolve%s(ctx, app, keys, req.Select, MaxRelationDepth)\n", name)
+	b.WriteString("\t\tif err != nil { return err }\n")
+	fmt.Fprintf(b, "\t\treturn writeResolve%sGroups(req, keys, rows, shape)\n\t}\n}\n\n", name)
+	// Local extensions and the RPC endpoint must read exactly the same rows.
+	fmt.Fprintf(b, "func readResolve%s(ctx context.Context, app *App, keys []%s, selected []*selection.Field, depth int) ([]*%s, error) {\n", name, ep.keyGoType, ep.modelName)
+	fmt.Fprintf(b, "\t\tfields := select%sSQLColumns(selected)\n", ep.modelName)
 	g.generateRequiredSQLField(b, ep.fkColumn)
 	fmt.Fprintf(b, "\t\tconds := []lux.Condition{lux.New%sField(%q).In(keys...)}\n", ep.keyType, ep.fkColumn)
 	g.generateSoftDeleteCondition(b, isSoftDelete(ep.model), "\t\t")
 	fmt.Fprintf(b, "\t\tquery, args := lux.BuildSelectSQL(%q, fields, conds, nil, 0, 0)\n", ep.tableName)
 	fmt.Fprintf(b, "\t\trows, err := app.DB.QueryRows(ctx, %s, query, args...)\n", ep.scanFn)
-	b.WriteString("\t\tif err != nil { return err }\n")
-	writeComputedResolve(b, ep.model, "rows", "\t\t")
-	if len(g.analyzeRelations(ep.model, enums)) > 0 {
-		fmt.Fprintf(b, "\t\tif err := resolve%sListRelations(ctx, app, rows, req.Select); err != nil { return err }\n", ep.modelName)
+	b.WriteString("\t\tif err != nil { return nil, err }\n")
+	if modelHasComputedAggregates(ep.model) {
+		fmt.Fprintf(b, "\t\tif err := resolve%sComputedFields(ctx, app, rows, selected); err != nil { return nil, err }\n", ep.modelName)
 	}
-	fmt.Fprintf(b, "\t\treturn writeResolve%sBy%sGroups(req, keys, rows, shape)\n\t}\n}\n\n", ep.modelName, str.Capitalize(ep.fkField))
+	if len(g.analyzeRelations(ep.model, enums)) > 0 {
+		fmt.Fprintf(b, "\t\tif err := resolve%sListRelations(ctx, app, rows, selected, depth); err != nil { return nil, err }\n", ep.modelName)
+	}
+	b.WriteString("\t\treturn rows, nil\n}\n\n")
 }
 
-// Each group is already a canonical field value. The gateway never converts
-// a concatenation of object rows into a nested columnar response.
-func generateResolveGroupWriter(b *strings.Builder, ep resolveEndpoint) {
-	fmt.Fprintf(b, "func writeResolve%sBy%sGroups(req *api.Request, keys []%s, rows []*%s, shape int64) (err error) {\n", ep.modelName, str.Capitalize(ep.fkField), ep.keyGoType, ep.modelName)
-	b.WriteString("\tstart := len(req.Buf.B)\n\ttmp := api.GetBuf()\n")
-	b.WriteString("\tdefer func() { api.PutBuf(tmp); if err != nil { req.Buf.B = req.Buf.B[:start] } }()\n")
-	fmt.Fprintf(b, "\tgrouped := make(map[%s][]*%s, len(keys))\n", ep.keyGoType, ep.modelName)
+func generateResolveGrouping(b *strings.Builder, ep resolveEndpoint) {
+	fmt.Fprintf(b, "func groupResolved%sBy%s(rows []*%s, size int) map[%s][]*%s {\n", ep.modelName, str.Capitalize(ep.fkField), ep.modelName, ep.keyGoType, ep.modelName)
+	fmt.Fprintf(b, "\tgrouped := make(map[%s][]*%s, size)\n", ep.keyGoType, ep.modelName)
 	b.WriteString("\tfor _, row := range rows {\n")
 	fmt.Fprintf(b, "\t\tfk := row.%s\n", str.Capitalize(ep.fkField))
 	if ep.fkNullable {
@@ -117,6 +121,17 @@ func generateResolveGroupWriter(b *strings.Builder, ep resolveEndpoint) {
 		b.WriteString("\t\tgrouped[fk] = append(grouped[fk], row)\n")
 	}
 	b.WriteString("\t}\n")
+	b.WriteString("\treturn grouped\n}\n\n")
+}
+
+// Each group is already a canonical field value. The gateway never converts
+// a concatenation of object rows into a nested columnar response.
+func generateResolveGroupWriter(b *strings.Builder, ep resolveEndpoint) {
+	generateResolveGrouping(b, ep)
+	fmt.Fprintf(b, "func writeResolve%sBy%sGroups(req *api.Request, keys []%s, rows []*%s, shape int64) (err error) {\n", ep.modelName, str.Capitalize(ep.fkField), ep.keyGoType, ep.modelName)
+	b.WriteString("\tstart := len(req.Buf.B)\n\ttmp := api.GetBuf()\n")
+	b.WriteString("\tdefer func() { api.PutBuf(tmp); if err != nil { req.Buf.B = req.Buf.B[:start] } }()\n")
+	fmt.Fprintf(b, "\tgrouped := groupResolved%sBy%s(rows, len(keys))\n", ep.modelName, str.Capitalize(ep.fkField))
 	writeBinaryAppend(b, "\t", "req.Buf.B", "codec.AppendArrayHeader(req.Buf.B, len(keys))", "return err")
 	b.WriteString("\tfor _, key := range keys {\n\t\titems := grouped[key]\n")
 	b.WriteString("\t\tif shape&1 == 0 {\n")

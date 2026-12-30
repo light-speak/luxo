@@ -15,6 +15,9 @@
 //
 // Traced requests insert trace ID, full field path, and a
 // database-detail flag before the canonical binary request body.
+// Same-version peers also accept a zero-prefixed compact field mask for
+// internal unary batch loads. Older v5 peers reject that mask representation;
+// ordinary request bodies use the existing canonical field mask.
 //
 // Response payload:
 //

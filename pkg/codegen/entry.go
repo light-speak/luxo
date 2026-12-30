@@ -201,9 +201,13 @@ func moduleNameFromFile(path string) string {
 
 // emitEntryFile produces lucis/app/main.gen.go — the embedded entry point
 // that imports all modules, registers handlers, and starts the Luvia gateway.
-func emitEntryFile(modules []moduleInfo, modulePath string, backends EntryBackends) []byte {
+func emitEntryFile(modules []moduleInfo, modulePath string, backends EntryBackends, plans ...embeddedLoaderPlan) []byte {
 	if len(modules) == 0 {
 		return nil
+	}
+	var embedded embeddedLoaderPlan
+	if len(plans) != 0 {
+		embedded = plans[0]
 	}
 
 	var b bytes.Buffer
@@ -232,6 +236,7 @@ func emitEntryFile(modules []moduleInfo, modulePath string, backends EntryBacken
 	if anyLoaders {
 		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/dataloader\"\n")
 	}
+	embedded.writeImports(&b)
 	b.WriteString(entryStartupImport)
 	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/env\"\n")
 	router := backends.router(modulesNeedCache(modules), modulesNeedRateLimit(modules))
@@ -269,7 +274,7 @@ func emitEntryFile(modules []moduleInfo, modulePath string, backends EntryBacken
 	writeEmbeddedGatewaySchema(&b, modules)
 
 	writeModuleApps(&b, modules)
-	writeDataLoaderWiring(&b, modules)
+	writeDataLoaderWiring(&b, modules, embedded)
 	if anyEvents {
 		writeEventBusWiring(&b, modules, backends.Events)
 	}
@@ -283,6 +288,7 @@ func emitEntryFile(modules []moduleInfo, modulePath string, backends EntryBacken
 	}
 	writeEmbeddedServe(&b, probes, hasRPC)
 	b.WriteString("}\n")
+	embedded.writeBindings(&b, modules)
 
 	return b.Bytes()
 }
@@ -351,7 +357,7 @@ func GenerateEntryFileChecked(result *semantic.Result, modulePath string, option
 	if err != nil {
 		return nil, err
 	}
-	source := emitEntryFile(modules, modulePath, backends)
+	source := emitEntryFile(modules, modulePath, backends, planEmbeddedLoaders(result, modules))
 	if source == nil {
 		return nil, nil
 	}
@@ -536,7 +542,7 @@ func writeModuleApps(b *bytes.Buffer, modules []moduleInfo) {
 	b.WriteString("\n")
 }
 
-func writeDataLoaderWiring(b *bytes.Buffer, modules []moduleInfo) {
+func writeDataLoaderWiring(b *bytes.Buffer, modules []moduleInfo, embedded embeddedLoaderPlan) {
 	b.WriteString("\tdeployMode := env.GetOrDefault(\"DEPLOY_MODE\", \"embedded\")\n")
 	b.WriteString("\tif deployMode != \"embedded\" && deployMode != \"cluster\" {\n")
 	b.WriteString("\t\tfmt.Fprintf(os.Stderr, \"fatal: DEPLOY_MODE must be embedded or cluster, got %q\\n\", deployMode)\n")
@@ -581,11 +587,7 @@ func writeDataLoaderWiring(b *bytes.Buffer, modules []moduleInfo) {
 		}
 		b.WriteString("\t} else {\n")
 		b.WriteString("\t\t// Embedded mode: all DataLoaders use local DB\n")
-		for _, m := range modules {
-			if m.hasLoaders {
-				fmt.Fprintf(b, "\t\t%sApp.SetLoaders(%s_luxo.NewDefaultLoaders(%sApp, dlCfg))\n", m.name, m.name, m.name)
-			}
-		}
+		embedded.writeWiring(b, modules)
 		b.WriteString("\t}\n")
 	} else {
 		for _, m := range modules {
@@ -1088,7 +1090,7 @@ func writeGatewayRPCStreamProxy(b io.StringWriter, modules []moduleInfo) {
 	b.WriteString("\tapiMeta := router.Schema.APIs[apiName]\n")
 	b.WriteString("\treturn func(ctx context.Context, req *api.Request, _ any) (api.PreparedRPCStreamSource, error) {\n")
 	b.WriteString("\t\tif client == nil || apiMeta == nil { return api.PreparedRPCStreamSource{}, fmt.Errorf(\"gateway: missing stream service or API %s\", apiName) }\n")
-	b.WriteString("\t\tsubscription, source, err := client.SubscribeForwardedStream(ctx, luvia.BearerToken(ctx), apiMeta.ID, req.FieldMask, req.BinaryParams())\n")
+	b.WriteString("\t\tsubscription, source, err := client.SubscribeForwardedStream(ctx, luvia.BearerToken(ctx), apiMeta.ID, req.WireFieldMask(), req.BinaryParams())\n")
 	b.WriteString("\t\tif err != nil { return api.PreparedRPCStreamSource{}, err }\n")
 	b.WriteString("\t\tsource.Run = func(ctx context.Context, stream *api.Stream) error {\n")
 	b.WriteString("\t\t\treturn relayRPCStream(ctx, subscription, router, apiName, stream)\n\t\t}\n\t\treturn source, nil\n\t}\n}\n\n")

@@ -119,7 +119,11 @@ func (g *GeneratorContext) emitSchemaFile(result *semantic.Result, packageName s
 	// Register models
 	allModels := append(models, stubs...)
 	for i, m := range allModels {
-		g.writeModelRegistration(&b, m, modelOwner[m.Name], enums, extendFieldModules[m.Name], modelOwner, i >= len(models))
+		extension := i >= len(models)
+		if extension {
+			m.Fields = g.schemaExtensionFields(m)
+		}
+		g.writeModelRegistration(&b, m, modelOwner[m.Name], enums, extendFieldModules[m.Name], modelOwner, extension)
 	}
 
 	// Register APIs
@@ -177,6 +181,16 @@ func appendSchemaStub(stubs []*ast.ModelDecl, byName map[string]*ast.ModelDecl, 
 		}
 	}
 	return stubs
+}
+
+// The generated Go projection retains the owner's primary key even when the
+// consumer declares no fields. Register only an unconditionally public key.
+func (g *GeneratorContext) schemaExtensionFields(model *ast.ModelDecl) []*ast.FieldDecl {
+	key := g.externalModelIDFieldName(model.Name)
+	if modelDeclHasField(model, key) || !g.ownerModelHasField(model.Name, key) || g.projectionFields(model.Name)[key] != (projectionPolicy{}) {
+		return model.Fields
+	}
+	return g.extendStubModel(&ast.ExtendDecl{Name: model.Name, Fields: model.Fields}).Fields
 }
 
 // collectSchemaAPIs collects all API metadata (CRUD + compiled + service + batchLoad + resolve).
@@ -915,8 +929,11 @@ func (g *GeneratorContext) buildSchemaModels(s *schema.Schema, result *semantic.
 			policies := g.projectionFields(ext.Name)
 			primaryKey := g.externalModelIDFieldName(ext.Name)
 			extendModel := &ast.ModelDecl{Name: ext.Name, Fields: ext.Fields}
+			if owner == nil {
+				extendModel.Fields = g.schemaExtensionFields(extendModel)
+			}
 			relations := relationMap(g.analyzeRelations(extendModel, enums))
-			for _, f := range ext.Fields {
+			for _, f := range extendModel.Fields {
 				if (owner != nil && modelDeclHasField(owner, f.Name)) || policies[f.Name].hideFromSchema {
 					continue
 				}

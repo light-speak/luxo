@@ -62,12 +62,12 @@ import("context";"fmt";"github.com/light-speak/luxo/pkg/lux/api";"github.com/lig
 	source.WriteString(`type loader struct{load func(context.Context,[]int64,[]*selection.Field)(map[int64]*Post,error)}
 func newLoader(rpcClients map[string]*rpc.Client,registry *schema.Schema)loader{return loader{
 `)
-	g.generateRemoteByPKBatchFunc(&source, "Post", []string{"id"}, "")
+	g.generateRemoteByPKBatchFunc(&source, "Post", "schema", "")
 	source.WriteString("}}\n")
 	source.WriteString(`type namedLoader struct{load func(context.Context,[]int64,[]*selection.Field)(map[int64][]*Post,error)}
 func newNamedLoader(rpcClients map[string]*rpc.Client,registry *schema.Schema)namedLoader{return namedLoader{
 `)
-	g.generateRemoteNamedLoadBatchFunc(&source, loadCallInfo{modelName: "Post", argNames: []string{"id"}, argTypes: []string{"int64"}, argTypeNames: []string{"Int"}}, []string{"id"})
+	g.generateRemoteNamedLoadBatchFunc(&source, loadCallInfo{modelName: "Post", argNames: []string{"id"}, argTypes: []string{"int64"}, argTypeNames: []string{"Int"}}, "schema")
 	source.WriteString("}}\n")
 
 	return source.String()

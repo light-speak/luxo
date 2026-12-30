@@ -1,16 +1,150 @@
 package api
 
 import (
-	"github.com/light-speak/luxo/internal/testutil"
-
+	"bytes"
 	"fmt"
 	"reflect"
 	"testing"
 
+	"github.com/light-speak/luxo/internal/testutil"
 	"github.com/light-speak/luxo/pkg/lux/codec"
 	"github.com/light-speak/luxo/pkg/lux/schema"
 	"github.com/light-speak/luxo/pkg/lux/selection"
 )
+
+func TestPreparePublicModelRelationProjection(t *testing.T) {
+	router, model := publicProjectionFixture(t)
+	for input, want := range map[string]string{
+		"id,title": "id,title", "owner": "owner{name,id}", "id,owner": "id,owner{name,id}", "id,owner{id}": "id,owner{id}",
+		"owner{related}": "owner{related{id,title}}", "unregistered": "",
+	} {
+		t.Run(input, func(t *testing.T) {
+			t.Parallel()
+			checkPublicProjection(t, router, model, input, want)
+		})
+	}
+}
+
+func TestBareObjectProjectionInHandwrittenSchema(t *testing.T) {
+	router, model := publicProjectionFixture(t)
+	// Handwritten schemas can attach a plain return object to a model.
+	// A bare object keeps its full value; it has no stored projection.
+	if err := router.Schema.RegisterType(&schema.TypeDecl{
+		Name: "Unavailable", Fields: []schema.Field{{ID: 1, Name: "value", Type: schema.FieldString}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := router.Registry.SetSchema(router.Schema); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{"unregistered", "id,unregistered", "unregistered{value}"} {
+		checkPublicProjection(t, router, model, query, query)
+	}
+}
+
+func checkPublicProjection(t *testing.T, router *Router, model *schema.Model, input, want string) {
+	t.Helper()
+	fields, err := selection.Parse(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := publicProjectionBody(t, router, model, fields)
+	wireMask := testutil.Bytes(t)(schema.SelectToFieldMask(fields, model, router.Schema))
+	jsonRequest := Request{API: "read", Select: fields}
+	jsonErr := router.prepareCallRequest(&jsonRequest, false, false)
+	var binaryRequest Request
+	binaryErr := router.Registry.ParseBinaryRequestInto(body, &binaryRequest)
+	if want == "" {
+		if jsonErr == nil || binaryErr == nil {
+			t.Fatal("unregistered relation was accepted", jsonErr, binaryErr)
+		}
+		return
+	}
+	if jsonErr != nil || binaryErr != nil {
+		t.Fatal(jsonErr, binaryErr)
+	}
+	if got := selection.Format(jsonRequest.Select); got != want {
+		t.Fatalf("JSON projection = %q, want %q", got, want)
+	}
+	if got := selection.Format(binaryRequest.Select); got != want || !bytes.Equal(jsonRequest.FieldMask, binaryRequest.FieldMask) {
+		t.Fatalf("Binary projection = %q / %x, want %q / %x", got, binaryRequest.FieldMask, want, jsonRequest.FieldMask)
+	}
+	for _, request := range []*Request{&jsonRequest, &binaryRequest} {
+		if !bytes.Equal(request.WireFieldMask(), wireMask) || !bytes.Equal(request.BinaryRequest(), body) {
+			t.Fatalf("wire selection changed: %x / %x, want %x / %x", request.WireFieldMask(), request.BinaryRequest(), wireMask, body)
+		}
+	}
+}
+
+func TestPrepareBinaryBareRelationPrefersModelOverSameNamedDTO(t *testing.T) {
+	router, model := publicProjectionFixture(t)
+	if err := router.Schema.RegisterType(&schema.TypeDecl{
+		Name:   model.Name,
+		Fields: []schema.Field{{ID: 1, Name: "dtoOnly", Type: schema.FieldString}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := router.Registry.SetSchema(router.Schema); err != nil {
+		t.Fatal(err)
+	}
+	for _, sample := range []struct{ query, want string }{
+		{"owner", "owner{name,id}"},
+		{"id,owner", "id,owner{name,id}"},
+	} {
+		t.Run(sample.query, func(t *testing.T) {
+			fields, err := selection.Parse(sample.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wire := testutil.Bytes(t)(schema.SelectToFieldMask(fields, model, router.Schema))
+			body := testutil.Bytes(t)(EncodeBinaryRequest(1, wire, nil, nil))
+			var request Request
+			if err := router.Registry.ParseBinaryRequestInto(body, &request); err != nil {
+				t.Fatal(err)
+			}
+			if got := selection.Format(request.Select); got != sample.want {
+				t.Fatalf("selection = %q, want %q", got, sample.want)
+			}
+			effective := testutil.Bytes(t)(schema.SelectToFieldMask(request.Select, model, router.Schema))
+			if !bytes.Equal(request.FieldMask, effective) || !bytes.Equal(request.WireFieldMask(), wire) {
+				t.Fatalf("effective and wire masks = %x / %x, want %x / %x", request.FieldMask, request.WireFieldMask(), effective, wire)
+			}
+		})
+	}
+}
+
+// A local handler never forwards a canonical request. Compute the complete
+// projection once and make sure the unused wire representation is not built.
+func TestLocalBareRelationProjection(t *testing.T) {
+	router, model := publicProjectionFixture(t)
+	request := Request{API: "read", Select: []*selection.Field{{Name: "owner"}}}
+	field := request.Select[0]
+	direct := testing.AllocsPerRun(50, func() {
+		field.Children = nil
+		mask, err := router.Schema.PrepareRequestFieldMask(request.Select, model)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.FieldMask = mask
+		if err := router.Registry.prepareLocalJSONRequest(&request); err != nil {
+			t.Fatal(err)
+		}
+	})
+	want := request.FieldMask
+	prepared := testing.AllocsPerRun(50, func() {
+		field.Children = nil
+		request.FieldMask = nil
+		if err := router.prepareCallRequest(&request, false, true); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !bytes.Equal(request.FieldMask, want) || len(request.BinaryRequest()) != 0 || selection.Format(request.Select) != "owner{name,id}" {
+		t.Fatalf("unexpected local projection: %x %v", request.FieldMask, request.Select)
+	}
+	if prepared > direct {
+		t.Fatalf("local route allocated %g times, direct preparation allocated %g", prepared, direct)
+	}
+}
 
 func selectionFixture(t testing.TB, width, selected, branches int) (*schema.Schema, *schema.Model, []byte) {
 	s := schema.New()
@@ -251,5 +385,164 @@ func TestDecodeFieldMaskInvalidSchemaDoesNotPanic(t *testing.T) {
 	fields, err := decodeFieldMask(nil, &schema.Model{Name: "Empty"}, s, 0)
 	if err != nil || fields == nil || len(fields) != 0 {
 		t.Fatalf("empty schema changed meaning: %#v, %v", fields, err)
+	}
+}
+
+// A supported longer varint prefix can consume the same number of bytes as
+// the default child mask. Forwarders must use expansion state, not lengths.
+func TestBareRelationExpansionIndependentOfWireLength(t *testing.T) {
+	router, model := publicProjectionFixture(t)
+	fields, err := selection.Parse("owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := testutil.Bytes(t)(schema.SelectToFieldMask(fields, model, router.Schema))
+	if len(wire) != 2 || wire[0] != 1 {
+		t.Fatalf("test expects one bitmap byte, got %x", wire)
+	}
+	for _, extra := range []int{0, 4, 5} {
+		long := wire
+		if extra > 0 {
+			long = append([]byte{0x81}, bytes.Repeat([]byte{0x80}, extra-1)...)
+			long = append(long, 0, wire[1])
+		}
+		body := testutil.Bytes(t)(EncodeBinaryRequest(1, long, nil, nil))
+		var request Request
+		if err := router.Registry.ParseBinaryRequestInto(body, &request); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(request.WireFieldMask(), long) || len(request.FieldMask) != len(wire)+4 {
+			t.Fatalf("unexpected selection %x or wire %x", request.FieldMask, request.WireFieldMask())
+		}
+		if !request.HasSeparateWireMask() {
+			t.Fatal("the gateway must prepare the standalone child selection")
+		}
+		child, ok := codec.SelectionMaskNested(request.FieldMask, 7)
+		if !ok || !bytes.Equal(child, []byte{1, 9}) {
+			t.Fatalf("wrong child selection %x", child)
+		}
+		explicit := testutil.Bytes(t)(EncodeBinaryRequest(1, request.FieldMask, nil, nil))
+		if err := router.Registry.ParseBinaryRequestInto(explicit, &request); err != nil {
+			t.Fatal(err)
+		}
+		if request.HasSeparateWireMask() {
+			t.Fatal("request reuse retained expansion state")
+		}
+	}
+}
+
+func TestBareRelationMaskScratchAllocations(t *testing.T) {
+	router, model := publicProjectionFixture(t)
+	fields := []*selection.Field{{Name: "owner"}}
+	var mask []byte
+	allocs := testing.AllocsPerRun(100, func() {
+		fields[0].Children = nil
+		var err error
+		mask, err = router.Schema.PrepareRequestFieldMask(fields, model)
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	// Two slices for the owned child tree and one encoded mask per level.
+	if len(fields[0].Children) != 2 || !bytes.Equal(mask, []byte{1, 64, 7, 2, 1, 9}) || allocs > 4 {
+		t.Fatalf("children %v mask %x allocations %.0f, want 2 children, 014007020109 and at most 4 allocations", fields[0].Children, mask, allocs)
+	}
+}
+
+func TestPreparedJSONKeepsOnlyDistinctWireMasks(t *testing.T) {
+	router, _ := publicProjectionFixture(t)
+	for _, tc := range []struct {
+		name     string
+		field    string
+		local    bool
+		separate bool
+	}{
+		{"local", "owner", true, false},
+		{"forwardedBare", "owner", false, true},
+		{"forwardedScalar", "title", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := Request{API: "read", Select: []*selection.Field{{Name: tc.field}}}
+			if err := router.prepareCallRequest(&req, false, tc.local); err != nil {
+				t.Fatal(err)
+			}
+			original := bytes.Clone(req.WireFieldMask())
+			check := func() {
+				t.Helper()
+				if req.HasSeparateWireMask() != tc.separate || !bytes.Equal(req.WireFieldMask(), original) || bytes.Equal(req.FieldMask, original) == tc.separate {
+					t.Fatalf("separate %v, effective %x, wire %x, original %x", req.HasSeparateWireMask(), req.FieldMask, req.WireFieldMask(), original)
+				}
+			}
+			check()
+			if err := router.Registry.prepareJSONRequest(&req); err != nil {
+				t.Fatal(err)
+			}
+			check()
+		})
+	}
+}
+
+func TestBareForwardingDoesNotExposeParameterStorage(t *testing.T) {
+	router, _ := publicProjectionFixture(t)
+	req := Request{API: "read", Select: []*selection.Field{{Name: "owner"}}}
+	if err := router.prepareRequest(&req, false); err != nil {
+		t.Fatal(err)
+	}
+	frame := req.binaryRequest
+	before := bytes.Clone(frame)
+	if !req.HasSeparateWireMask() || len(req.binaryParams) == 0 {
+		t.Fatalf("missing bare frame or parameters: %x", frame)
+	}
+	extended := append(req.WireFieldMask(), 0xfe)
+	if !bytes.Equal(frame, before) {
+		t.Fatalf("appending to wire mask %x overwrote request %x, want %x", extended, frame, before)
+	}
+	if err := router.Registry.prepareJSONRequest(&req); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(frame, before) || !bytes.Equal(req.binaryRequest, before) {
+		t.Fatalf("preparation changed a borrowed frame: %x %x, want %x", frame, req.binaryRequest, before)
+	}
+}
+
+func TestBareForwardingReusesOwnedMaskSpace(t *testing.T) {
+	router, _ := publicProjectionFixture(t)
+	wire := make([]byte, 2, 12)
+	wire[0], wire[1] = 1, 64
+	req := Request{API: "read"}
+	if err := router.Registry.prepareJSONRequestWithMask(&req, wire); err != nil {
+		t.Fatal(err)
+	}
+	if &req.binaryRequest[0] != &wire[0] || !bytes.Equal(req.WireFieldMask(), []byte{1, 64}) {
+		t.Fatalf("owned space not reused for %x", req.binaryRequest)
+	}
+}
+
+func TestBinarySelectionAppendKeepsParameters(t *testing.T) {
+	router, model := publicProjectionFixture(t)
+	for _, field := range []string{"title", "owner"} {
+		body := publicProjectionBody(t, router, model, []*selection.Field{{Name: field}})
+		want := bytes.Clone(body)
+		var req Request
+		if err := router.Registry.ParseBinaryRequestInto(body, &req); err != nil {
+			t.Fatal(err)
+		}
+		for _, mask := range [][]byte{req.FieldMask, req.WireFieldMask()} {
+			extended := append(mask, 0xff)
+			if !bytes.Equal(want, body) {
+				t.Fatalf("%s: mask %x changed frame %x to %x", field, extended, want, body)
+			}
+		}
+	}
+}
+
+func TestDecodeProjectionHonorsExistingDepth(t *testing.T) {
+	router, model := publicProjectionFixture(t)
+	mask := []byte{1, 2}
+	if _, err := decodeFieldMask(mask, model, router.Schema, codec.MaxSelectionDepth-1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeFieldMask(mask, model, router.Schema, codec.MaxSelectionDepth); err == nil {
+		t.Fatal("accepted a selection with no depth remaining")
 	}
 }

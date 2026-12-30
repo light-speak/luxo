@@ -17,8 +17,8 @@ const codegenCompileScopeBlocksSHA = "bb5347d3f989ae78a5ce83dc1a5d8c5a1c8fbc249e
 const codegenCompileTimeNamespaceSHA = "751cf5a29feadf68a9b6266ee937472cc91f9dff3fdb3971cb80246d9e5854df"
 const codegenCompileProjectionSHA = "ef72763ae65c312f522718994f5c3011ecd6f1e6b06fb1a50716ea36f8598981"
 
-// Handler registration and RPC tests changed after the retained helpers.
-// Every source revision must produce the same byte-for-byte projection.
+// Source revisions may move the retained helpers. The compact projection
+// keeps their declaration bytes identical across both benchmark inputs.
 const codegenHandlerSourceSHA = "b06a2a88624ded2d7579555bd540ac773c24deb97dbe307bc589e5507785b3f0"
 const codegenHandlerLocalLimitSHA = "898db0c8bbe0b59c070468586ac6bd91ec040ed5a7af38b145739ab1cfbe3082"
 const codegenHandlerWireSHA = "26365649dd5602fdaa9769d40cf5f23e9c9a44932a9cb07cb73897f7d3a19e6f"
@@ -29,6 +29,8 @@ const codegenHandlerExplicitKeysSHA = "5fe92c9df708f7e3fcee347408e65baa0df09633e
 const codegenHandlerTransactionCallsSHA = "5f37e7f2b788bb29158f3eca038ef9f57efa13e770c595dfbfb38a1857a25e95"
 const codegenHandlerQueryContractsSHA = "c6afcdfac64cca300ca2c8092d9d855a47bfb73248c1dce3ddd2a47c9addbd51"
 const codegenHandlerAggregateLoadSHA = "3739c5b296fa68f2eeadfcc1da16a70d298c955975da62dea14be8c44eb9405b"
+const codegenHandlerExtendedResolverSHA = "e197840c3b0ee934f96e5d0d24ef0636e77466b31a504edb2a8f4d82e058e252"
+const codegenHandlerProjectionSHA = "3f09b46520e282f1c7b0b88864b43413767f02457e85a8ed7919034af2ebac73"
 const codegenAuthSourceSHA = "aabfc4d4e76aa8a7e69721b62ce9c278f52b5f73404b958c77ffa6ba245a5758"
 const codegenAuthWireSHA = "e372bc6f0bdda1eb10c9eb19ed827eebdc76455494bdff4de4e089e47f06ab45"
 const codegenAuthSyntaxSHA = "94e0a66b004ed6f93d544bfe374c92e80fe29c036c906fde28e7fa242097b3a4"
@@ -37,7 +39,7 @@ const codegenAuthProjectionSHA = "d1820367c0d22379726407530f5fbc171957069f40f2d7
 
 const sealedCompilerFixtureBindings = "\ncodegen-find-read-overlay-v1 codegen_bench_test.go=e78e8f6209b54ea83f55f336b46451625877d09e3017c0467caf25c852461a73 bca2f8c336051736ebb635ab0217f9c865e8551cd2126c1af5e706ffee2243d7" +
 	"\ncodegen-find-read-overlay-v1 compile_test.go=" + codegenCompileProjectionSHA + " " + codegenCompileSourceSHA + " " + codegenCompileEncryptionSHA + " " + codegenCompileSyntaxSHA + " " + codegenCompilePaginationSHA + " " + codegenCompileScopeSHA + " " + codegenCompileAutomaticColumnsSHA + " " + codegenCompileExplicitKeysSHA + " " + codegenCompileScopeBlocksSHA + " " + codegenCompileTimeNamespaceSHA +
-	"\ncodegen-find-read-overlay-v1 handler_test.go=d07a252816fdb4b9bdb8dfb24efa028079dd03962a5983db8f81e6f2cfca7346 " + codegenHandlerSourceSHA + " " + codegenHandlerLocalLimitSHA + " " + codegenHandlerWireSHA + " " + codegenHandlerSyntaxSHA + " " + codegenHandlerAutomaticColumnsSHA + " " + codegenHandlerWriteValidationSHA + " " + codegenHandlerExplicitKeysSHA + " " + codegenHandlerTransactionCallsSHA + " " + codegenHandlerQueryContractsSHA + " " + codegenHandlerAggregateLoadSHA +
+	"\ncodegen-find-read-overlay-v1 handler_test.go=" + codegenHandlerProjectionSHA + " " + codegenHandlerSourceSHA + " " + codegenHandlerLocalLimitSHA + " " + codegenHandlerWireSHA + " " + codegenHandlerSyntaxSHA + " " + codegenHandlerAutomaticColumnsSHA + " " + codegenHandlerWriteValidationSHA + " " + codegenHandlerExplicitKeysSHA + " " + codegenHandlerTransactionCallsSHA + " " + codegenHandlerQueryContractsSHA + " " + codegenHandlerAggregateLoadSHA + " " + codegenHandlerExtendedResolverSHA +
 	"\ncodegen-numeric-range-overlay-v1 compile_auth_test.go=" + codegenAuthProjectionSHA + " " + codegenAuthSourceSHA + " " + codegenAuthWireSHA + " " + codegenAuthSyntaxSHA + " " + codegenAuthFixtureBatchSHA +
 	"\ncodegen-numeric-range-overlay-v1 numeric_literal_bench_test.go=7e978e414df41e93ff919b0396f81cdbd83ff3adaa4623881b40aff156762129 8f95bd3b1454ad4f190459b2a3184722ef7eef6717e53723ca8be5935e4ce05a" +
 	"\ncodegen-numeric-range-overlay-v1 numeric_range_bench_test.go=e9c98c6cbdda0c1470ee30911b8825c935de96058689a30dfbdfe7350ac168ed e5068c469e3d1a2dd2472dc048ed2a6b19f2cfbecb7a351677e34229a2bda666" +
@@ -49,9 +51,9 @@ var codegenFindReadFixtures = []pairedBenchmarkFixture{
 		imports: []string{"\"testing\"", "\"github.com/light-speak/luxo/pkg/ast\""}, functions: []string{"BenchmarkFindRead"}},
 	{name: "compile_test.go", sourceSHA: codegenCompileSourceSHA, alternateSourceSHAs: []string{codegenCompileEncryptionSHA, codegenCompileSyntaxSHA, codegenCompilePaginationSHA, codegenCompileScopeSHA, codegenCompileAutomaticColumnsSHA, codegenCompileExplicitKeysSHA, codegenCompileScopeBlocksSHA, codegenCompileTimeNamespaceSHA}, projectionSHA: codegenCompileProjectionSHA,
 		imports: []string{"\"strings\"", "\"github.com/light-speak/luxo/pkg/ast\""}, functions: []string{"newCompiler"}},
-	{name: "handler_test.go", sourceSHA: codegenHandlerSourceSHA, alternateSourceSHAs: []string{codegenHandlerLocalLimitSHA, codegenHandlerWireSHA, codegenHandlerSyntaxSHA, codegenHandlerAutomaticColumnsSHA, codegenHandlerWriteValidationSHA, codegenHandlerExplicitKeysSHA, codegenHandlerTransactionCallsSHA, codegenHandlerQueryContractsSHA, codegenHandlerAggregateLoadSHA},
-		projectionSHA: "d07a252816fdb4b9bdb8dfb24efa028079dd03962a5983db8f81e6f2cfca7346",
-		imports:       []string{"\"github.com/light-speak/luxo/pkg/ast\"", "\"github.com/light-speak/luxo/pkg/token\""}, functions: []string{"testModel", "testField", "directive"}},
+	{name: "handler_test.go", sourceSHA: codegenHandlerSourceSHA, alternateSourceSHAs: []string{codegenHandlerLocalLimitSHA, codegenHandlerWireSHA, codegenHandlerSyntaxSHA, codegenHandlerAutomaticColumnsSHA, codegenHandlerWriteValidationSHA, codegenHandlerExplicitKeysSHA, codegenHandlerTransactionCallsSHA, codegenHandlerQueryContractsSHA, codegenHandlerAggregateLoadSHA, codegenHandlerExtendedResolverSHA},
+		projectionSHA: codegenHandlerProjectionSHA, compactProjection: true,
+		imports: []string{"\"github.com/light-speak/luxo/pkg/ast\"", "\"github.com/light-speak/luxo/pkg/token\""}, functions: []string{"testModel", "testField", "directive"}},
 }
 
 var codegenNumericRangeFixtures = []pairedBenchmarkFixture{

@@ -197,11 +197,15 @@ func (c *compiler) queryHydration(expr ast.Expr, model string, projection loadPr
 	if projection.relationWalk {
 		return false, true
 	}
+	_, load := directLoadModel(expr)
+	if load && c.isRemoteModel(model) {
+		// The owning service resolves the selected relations before returning rows.
+		return false, false
+	}
 	m := c.models[model]
 	if !modelHasComputedAggregates(m) {
 		return false, true
 	}
-	_, load := directLoadModel(expr)
 	if projection.client && ((projection.clientSelection != nil && !projection.responseOnly) || c.clientSelection == functionSelectionParameter || c.generator.writebackFields(expr) != "") {
 		return !load, true
 	}

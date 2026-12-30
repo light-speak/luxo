@@ -18,6 +18,7 @@ type loadProjection struct {
 	responseOnly    bool
 	shared          bool
 	relationWalk    bool
+	storedBatch     bool
 	columns         [][]string
 	clientSelection *loadSelectionMapping
 }
@@ -57,7 +58,7 @@ func (demand *loadDemand) clientProjection() loadProjection {
 
 // Batch functions receive immutable selection metadata. Bind fixed projections
 // once per handler, retaining request-specific client selection at each call.
-func (g *GeneratorContext) writeLoadProjectionBindings(b *strings.Builder, body *ast.Block, projections map[*ast.NamedArg]loadProjection) {
+func (g *GeneratorContext) writeLoadProjectionBindings(b *strings.Builder, body *ast.Block, projections map[*ast.NamedArg]loadProjection, models map[string]*ast.ModelDecl) {
 	if len(projections) == 0 {
 		return
 	}
@@ -68,15 +69,40 @@ func (g *GeneratorContext) writeLoadProjectionBindings(b *strings.Builder, body 
 			return
 		}
 		projection, ok := projections[call.Args[0]]
-		if !ok || projection.logic == "[]*selection.Field{}" || projection.client && projection.singleColumn() != "" {
+		if !ok {
 			return
 		}
+		model, _ := directLoadModel(call)
+		plan := storedBatchProjectionName(g, models[model])
+		projection.storedBatch = plan != ""
+		if projection.logic == "[]*selection.Field{}" || !projection.storedBatch && projection.client && projection.singleColumn() != "" {
+			projections[call.Args[0]] = projection
+			return
+		}
+		projection.logic = selectStoredBatchProjection(plan, projection.logic)
 		name := fmt.Sprintf("_loadFields%d", index)
 		index++
 		fmt.Fprintf(b, "\t%s := %s\n", name, projection.logic)
 		projection.logic = name
 		projections[call.Args[0]] = projection
 	})
+}
+
+func storedBatchProjectionName(g *GeneratorContext, model *ast.ModelDecl) string {
+	if g != nil && g.usesStoredBatchProjection(model) {
+		return "storedBatchProjection" + model.Name
+	}
+	return ""
+}
+
+func selectStoredBatchProjection(plan, fields string) string {
+	if plan == "" || fields == "[]*selection.Field{}" {
+		return fields
+	}
+	if fields == "nil" {
+		return plan + ".Stored"
+	}
+	return plan + ".Select(" + fields + ")"
 }
 
 type loadOrigin struct {

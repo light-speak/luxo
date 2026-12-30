@@ -27,6 +27,7 @@ func (r *Request) clearPreparedJSON() {
 	}
 	r.binaryRequest = nil
 	r.binaryParams = nil
+	r.maskExpanded = false
 }
 
 // ParamDuration reads signed nanoseconds without a float64 intermediate.

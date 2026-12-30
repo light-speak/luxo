@@ -13,6 +13,14 @@ import (
 )
 
 func (r *APIRegistry) prepareJSONRequest(req *Request) error {
+	var wire []byte
+	if req.HasSeparateWireMask() {
+		wire = req.WireFieldMask()
+	}
+	return r.prepareJSONRequestWithMask(req, wire)
+}
+
+func (r *APIRegistry) prepareJSONRequestWithMask(req *Request, wire []byte) error {
 	req.clearPreparedJSON()
 	apiID, registered := r.nameToID[req.API]
 	if !registered {
@@ -27,14 +35,29 @@ func (r *APIRegistry) prepareJSONRequest(req *Request) error {
 		req.clearPreparedJSON()
 		return err
 	}
-	request := make([]byte, 0, 20+len(req.FieldMask)+len(params))
-	request = codec.AppendVarint(request, uint64(apiID))
-	request = codec.AppendVarint(request, uint64(len(req.FieldMask)))
-	request = append(request, req.FieldMask...)
-	paramOffset := len(request)
-	request = append(request, params...)
+	mask := wire
+	if mask == nil {
+		mask = req.FieldMask
+	}
+	var header [20]byte
+	prefix := codec.AppendVarint(header[:0], uint64(apiID))
+	prefix = codec.AppendVarint(prefix, uint64(len(mask)))
+	paramOffset := len(prefix) + len(mask)
+	size := paramOffset + len(params)
+	// Only a fresh, owned wire mask has spare capacity. Shift its bytes
+	// before writing the header, since the source and destination may overlap.
+	request := wire
+	if cap(request) < size {
+		request = make([]byte, size)
+	} else {
+		request = request[:size]
+	}
+	copy(request[len(prefix):], mask)
+	copy(request, prefix)
+	copy(request[paramOffset:], params)
 	req.binaryRequest = request
 	req.binaryParams = request[paramOffset:]
+	req.maskExpanded = wire != nil
 	return nil
 }
 

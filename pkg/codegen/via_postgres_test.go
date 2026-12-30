@@ -121,6 +121,35 @@ func TestViaRealProjection(t *testing.T){
     }
    })
   }
+  for _,sample:=range []struct{fields string; queries int; direct bool}{
+   {"id,teams",3,false},
+   {"id,memberships,teams{name}",3,true},
+  }{
+   t.Run(fmt.Sprintf("%t/%s",binary,sample.fields),func(t *testing.T){
+    data,sql:=viaCall(t,router,binary,sample.fields)
+    if len(sql)!=sample.queries{t.Fatalf("expected %d queries, got %v",sample.queries,sql)}
+    var rows []struct{Teams []struct{Name string; Manager json.RawMessage}; Memberships []struct{Role string; Team json.RawMessage; TagCount json.RawMessage}}
+    if err:=json.Unmarshal(data,&rows);err!=nil||len(rows)!=100{t.Fatal(err,len(rows))}
+    first:=rows[0]
+    if len(first.Teams)!=1||first.Teams[0].Name!="West"||len(first.Teams[0].Manager)!=0{t.Fatalf("default team projection: %+v",first.Teams)}
+    if sample.direct {
+     if len(first.Memberships)!=1||first.Memberships[0].Role!="member"||len(first.Memberships[0].Team)!=0||len(first.Memberships[0].TagCount)!=0{t.Fatalf("default membership projection: %+v",first.Memberships)}
+    }else if first.Memberships!=nil{t.Fatalf("unselected memberships: %+v",first.Memberships)}
+   })
+  }
+  t.Run(fmt.Sprintf("%t/direct-bare-alias-explicit",binary),func(t *testing.T){
+   data,sql:=viaCall(t,router,binary,"id,memberships{team},teams{manager{name}}")
+   if len(sql)!=4{t.Fatalf("expected four queries, got %v",sql)}
+   var rows []struct{
+    Teams []struct{ Name json.RawMessage; Manager *struct{Name string} }
+    Memberships []struct{ Team *struct{Name string; Manager json.RawMessage} }
+   }
+   if err:=json.Unmarshal(data,&rows);err!=nil||len(rows)!=100{t.Fatal(err,len(rows))}
+   parent:=rows[1]
+   if len(parent.Teams)!=1||parent.Teams[0].Manager==nil||parent.Teams[0].Manager.Name!="Lee"||len(parent.Teams[0].Name)!=0{t.Fatalf("alias projection: %+v",parent.Teams)}
+   if len(parent.Memberships)!=1||parent.Memberships[0].Team==nil{t.Fatalf("direct membership was omitted: %+v",parent.Memberships)}
+   if team:=parent.Memberships[0].Team;team.Name!="North"||len(team.Manager)!=0{t.Fatalf("direct default projection: %+v",team)}
+  })
  }
  for _,n:=range []int{1,99}{
     body,err:=json.Marshal(map[string]any{"$api":"firstTeamName","id":n});if err!=nil{t.Fatal(err)}

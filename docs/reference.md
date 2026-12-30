@@ -540,6 +540,10 @@ two user fields and the title of each related post in a single call.
 const user = await client.getUser({ id: 1n, $select: 'name,email,posts{title}' })
 ```
 
+A bare relation such as `posts` selects the target model’s public stored fields and requires an explicit subfield selection if the target has none.
+
+For example, if the service that reads an author exposes only `id` and `name`, selecting `author` returns those two fields even if the owner stores other public columns. A selection that combines owner fields and a relation added by the reader, such as `author{name,notes{id}}`, loads the notes in a batch using the reader’s database connection.
+
 Write the query with `.first()`, `.all()` or a `find` method. The compiler
 combines fields requested by the client with columns needed for backend
 logic, primary keys and relationships. It does this separately for each
@@ -1093,6 +1097,10 @@ frozen release or a replacement for RPC peer authentication.
 LRPC v5 requires matching gateways and services. Regenerate, rebuild and deploy them from the same verified core commit. Regenerate the public HTTP and WebSocket clients from the new project's Schema.
 
 LRPC v5 checks the version and required methods in one round trip on each new TCP connection. Each method adds 36 bytes to the client's opening message. The service checks the ID and compiler-generated signature against registered routes before accepting calls. A method mismatch stops the connection with `rpc.ErrContractMismatch`. Reusing a connection adds no handshake bytes. Peers still need separate authentication.
+
+Generated `svc:batchLoad` and `svc:load` calls can compress runs of zeros in a sparse field mask when it exceeds 10 KiB. The transmitted mask must fit in 10 KiB and a compact mask can expand to at most 64 KiB. A batch that exceeds these limits fails with `BadRequest`. Public HTTP requests and streams keep their existing encoding. Build both peers from the same revision. The v5 handshake alone does not identify support for this encoding.
+
+When a module adds local relations to a model owned by another module, its generated loader groups requests by field selection. Requests for the same fields can still share a query. Different selections can issue separate queries so a missing required relation only fails the group that asked for it.
 
 Verify the exact binaries you plan to deploy. For a gateway with `shop` and `billing`, run these commands from the project root.
 

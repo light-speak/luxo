@@ -120,9 +120,30 @@ func (g *GeneratorContext) conflictsWithAppMember(name string, result *semantic.
 		return len(collectNativeAPIs(result)) > 0 || resultHasNativeStreams(result)
 	case "SetLoaders", "loaders":
 		return g.collectDataLoaderInputs(result, enums, nil).needed()
+	case "BindEmbeddedLoadDB":
+		return g.ownsEmbeddedLoaders(result.Files)
 	default:
+		return g.conflictsWithEmbeddedReader(name, result.Files)
+	}
+}
+
+func (g *GeneratorContext) conflictsWithEmbeddedReader(name string, files []*ast.File) bool {
+	if g.events == nil || len(g.events.embeddedLoadOwners) == 0 {
 		return false
 	}
+	if model, primary := strings.CutPrefix(name, "ReadEmbeddedBatch"); primary {
+		return g.modelDeclarations[model] != nil && g.events.embeddedLoadOwners[model]
+	}
+	if loader, named := strings.CutPrefix(name, "ReadEmbeddedNamed"); named {
+		for _, file := range files {
+			for _, call := range g.events.remoteLoadCalls[moduleNameFromFile(file.Name)] {
+				if g.events.embeddedLoadOwners[call.modelName] && loaderNameFromLoadCall(call) == loader {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // External stubs synthesize the owner's primary key even when extend only lists

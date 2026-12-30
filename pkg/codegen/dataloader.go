@@ -2,10 +2,12 @@ package codegen
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
 	"github.com/light-speak/luxo/internal/inferred"
+	"github.com/light-speak/luxo/internal/wire"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/lux/str"
 	"github.com/light-speak/luxo/pkg/semantic"
@@ -413,6 +415,7 @@ type dataLoaderInputs struct {
 	loadCalls      []loadCallInfo
 	softModels     map[string]bool
 	hasRemote      bool
+	extensions     extensionLoadPlan
 }
 
 func (inputs dataLoaderInputs) needed() bool {
@@ -422,8 +425,9 @@ func (inputs dataLoaderInputs) needed() bool {
 // Use the same loader plan for dataloader.gen.go and App.Tx. In particular,
 // custom transaction factories need the same computed bindings as App.SetLoaders.
 type generatedLoaders struct {
-	source   []byte
-	computed bool
+	source        []byte
+	computed      bool
+	embeddedOwner bool
 }
 
 // Keep the source-only entry point available when the loader benchmark
@@ -442,6 +446,7 @@ func (g *GeneratorContext) emitDataLoaders(result *semantic.Result, packageName 
 	if !inputs.needed() {
 		return generatedLoaders{}
 	}
+	inputs.extensions = g.planExtensionLoads(result)
 	needsUUID := g.dataLoaderNeedsUUID(inputs.relations, inputs.pkModels, inputs.loadCalls)
 
 	var b strings.Builder
@@ -453,6 +458,9 @@ func (g *GeneratorContext) emitDataLoaders(result *semantic.Result, packageName 
 	}
 	b.WriteString("\n\t\"github.com/light-speak/luxo/pkg/lux\"\n")
 	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/dataloader\"\n")
+	if len(inputs.extensions) > 0 {
+		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/errors\"\n")
+	}
 	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/selection\"\n")
 	if needsUUID {
 		b.WriteString("\t\"github.com/google/uuid\"\n")
@@ -478,10 +486,106 @@ func (g *GeneratorContext) emitDataLoaders(result *semantic.Result, packageName 
 			plan.computed[name] = append(plan.computed[name], loader.name)
 		}
 	}
-	g.generateDefaultLoaders(&b, inputs.relations, inputs.softModels, inputs.pkModels, inputs.loadCalls, computed...)
+	g.generateDefaultLoaders(&b, inputs.relations, inputs.softModels, inputs.pkModels, inputs.loadCalls, computed, g.needsEmbeddedLoaders(result.Files), inputs.extensions)
 	g.generateRemoteLoaders(&b, result, inputs, computed...)
+	g.writeStoredBatchProjections(&b, result, enums)
 
-	return generatedLoaders{source: []byte(b.String()), computed: len(computed) > 0}
+	return generatedLoaders{source: []byte(b.String()), computed: len(computed) > 0, embeddedOwner: g.ownsEmbeddedLoaders(result.Files)}
+}
+
+func (g *GeneratorContext) usesStoredBatchProjection(model *ast.ModelDecl) bool {
+	if model == nil || g.events == nil || g.modelDeclarations[model.Name] != nil || !g.events.embeddedLoadOwners[model.Name] {
+		return false
+	}
+	return g.events.embedsModelRelations(&ast.ExtendDecl{Name: model.Name, Fields: model.Fields})
+}
+
+// Nil on a model or relation selects its visible stored fields. Expand only
+// the consumer's declared view, before another caller merges its selections.
+func (g *GeneratorContext) writeStoredBatchProjections(b *strings.Builder, result *semantic.Result, enums map[string]bool) {
+	if g.events == nil || len(g.events.embeddedLoadOwners) == 0 {
+		return
+	}
+	_, owned := collectHandlerModels(result)
+	models := g.collectSelectionModels(result, owned)
+	available := make(map[string]*ast.ModelDecl, len(models))
+	for _, model := range models {
+		available[model.Name] = model
+	}
+	views := make(map[string]bool)
+	for _, model := range models {
+		if g.usesStoredBatchProjection(model) {
+			addStoredBatchProjection(model, available, views)
+		}
+	}
+	var relations strings.Builder
+	for _, model := range models {
+		if views[model.Name] {
+			g.writeStoredBatchProjection(b, &relations, model, enums, views)
+		}
+	}
+	if relations.Len() != 0 {
+		fmt.Fprintf(b, "\nfunc init() {\n%s}\n", relations.String())
+	}
+}
+
+func addStoredBatchProjection(model *ast.ModelDecl, available map[string]*ast.ModelDecl, views map[string]bool) {
+	if views[model.Name] {
+		return
+	}
+	views[model.Name] = true
+	for _, field := range model.Fields {
+		if field.Type != nil && available[field.Type.Name] != nil {
+			addStoredBatchProjection(available[field.Type.Name], available, views)
+		}
+	}
+}
+
+func (g *GeneratorContext) writeStoredBatchProjection(b, relations *strings.Builder, model *ast.ModelDecl, enums, views map[string]bool) {
+	name := "storedBatchProjection" + model.Name
+	fmt.Fprintf(b, "\nvar %s = selection.ReadProjection{Stored: []*selection.Field{\n", name)
+	policies := g.projectionFields(model.Name)
+	children := 0
+	for _, field := range model.Fields {
+		if field.Type == nil || field.Computed != nil || policies[field.Name].hideFromSchema || hasDirective(field.Directives, "hidden") || hasDirective(field.Directives, "internal") {
+			continue
+		}
+		if !isRelationField(field, enums) {
+			fmt.Fprintf(b, "\t{Name: %q},\n", field.Name)
+		} else if views[field.Type.Name] {
+			fmt.Fprintf(relations, "\t%s.Children[%q] = storedBatchProjection%s\n", name, field.Name, field.Type.Name)
+			children++
+		}
+	}
+	fmt.Fprintf(b, "}, Children: make(map[string]selection.ReadProjection, %d)}\n", children)
+}
+
+func (g *GeneratorContext) needsEmbeddedLoaders(files []*ast.File) bool {
+	if g.events == nil || len(g.events.embeddedLoadOwners) == 0 {
+		return false
+	}
+	for _, file := range files {
+		for _, extension := range file.Extends {
+			if g.events.ModelModule[extension.Name] != moduleNameFromFile(file.Name) && g.events.embedsModelRelations(extension) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (g *GeneratorContext) ownsEmbeddedLoaders(files []*ast.File) bool {
+	if g.events == nil || len(g.events.embeddedLoadOwners) == 0 {
+		return false
+	}
+	for _, file := range files {
+		for _, model := range file.Models {
+			if g.events.embeddedLoadOwners[model.Name] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (g *GeneratorContext) collectDataLoaderInputs(result *semantic.Result, enums map[string]bool, externalSoftModels map[string]bool) dataLoaderInputs {
@@ -665,20 +769,8 @@ func (g *GeneratorContext) generateLoadersStruct(b *strings.Builder, inputs data
 	}
 	b.WriteString(strings.Join(params, ",\n"))
 	b.WriteString(",\n) Loaders {\n")
-	b.WriteString("\treturn Loaders{\n")
-	for _, e := range entries {
-		fmt.Fprintf(b, "\t\t%s: dataloader.New(%sFn, cfg),\n", e.fieldName, str.LowerFirst(e.fieldName))
-	}
-	for _, name := range extendModels {
-		fmt.Fprintf(b, "\t\tExtend%s: dataloader.New(extend%sFn, cfg),\n", name, name)
-	}
-	for _, lc := range fkLoadCalls {
-		loaderName := loaderNameFromLoadCall(lc)
-		fmt.Fprintf(b, "\t\t%s: dataloader.New(%sFn, cfg),\n", loaderName, str.LowerFirst(loaderName))
-	}
-	b.WriteString("\t}\n")
-	b.WriteString("}\n\n")
-
+	extensionLoadPlan(nil).writeLoaders(b, entries, inputs)
+	inputs.extensions.write(b, params, entries, inputs)
 	generateEnsureFieldHelper(b)
 
 	b.WriteString("// SetLoaders injects DataLoader instances into the App.\n")
@@ -755,11 +847,17 @@ func writeCustomLoaderTransactionFactory(b *strings.Builder) {
 }
 
 // generateDefaultLoaders generates NewDefaultLoaders that uses the module's own Clients.
-func (g *GeneratorContext) generateDefaultLoaders(b *strings.Builder, allRelations []modelRelations, softModels map[string]bool, extendModels []string, fkLoadCalls []loadCallInfo, computed ...computedLoader) {
+func (g *GeneratorContext) generateDefaultLoaders(b *strings.Builder, allRelations []modelRelations, softModels map[string]bool, extendModels []string, fkLoadCalls []loadCallInfo, computed []computedLoader, embedded bool, extensions extensionLoadPlan) {
 	b.WriteString("// NewDefaultLoaders creates Loaders with default batch functions using the module's Clients.\n")
 	b.WriteString("// Used in embedded mode — all models share the same database.\n")
 	b.WriteString("func NewDefaultLoaders(app *App, cfg dataloader.Config) Loaders {\n")
-	b.WriteString("\tloaders := NewLoaders(cfg,\n")
+	constructor := "NewDefaultLoaders(tx, cfg)"
+	if embedded {
+		b.WriteString("\treturn NewEmbeddedLoaders(app, cfg, EmbeddedLoaderBindings{})\n}\n\n")
+		g.writeEmbeddedLoaderBindings(b, allRelations, extendModels, fkLoadCalls)
+		constructor = "NewEmbeddedLoaders(tx, cfg, bindings)"
+	}
+	extensions.startConstructor(b)
 
 	seen := make(map[string]bool)
 	for _, mr := range allRelations {
@@ -769,24 +867,70 @@ func (g *GeneratorContext) generateDefaultLoaders(b *strings.Builder, allRelatio
 				continue
 			}
 			seen[name] = true
-			g.generateBatchFunc(b, mr.modelName, rel, softModels[rel.TargetName])
+			writeDefaultBatch(b, embedded, name, func(out *strings.Builder) {
+				g.generateBatchFunc(out, mr.modelName, rel, softModels[rel.TargetName])
+			})
 		}
 	}
 
 	// Primary-key batch functions for local and extended models
 	for _, name := range extendModels {
-		g.generateExtendByPKBatchFunc(b, name, softModels[name])
+		var binding string
+		if embedded {
+			binding = "Extend" + name
+		}
+		writeDefaultBatch(b, embedded, binding, func(out *strings.Builder) {
+			g.generateExtendByPKBatchFunc(out, name, softModels[name])
+		})
 	}
 
 	// FK/multi-condition batch functions from load() calls
 	for _, lc := range fkLoadCalls {
-		g.generateFKLoadBatchFunc(b, lc, softModels[lc.modelName])
+		var binding string
+		if embedded {
+			binding = loaderNameFromLoadCall(lc)
+		}
+		writeDefaultBatch(b, embedded, binding, func(out *strings.Builder) {
+			g.generateFKLoadBatchFunc(out, lc, softModels[lc.modelName])
+		})
 	}
 
 	b.WriteString("\t)\n")
-	writeLoaderTransactionFactory(b, "NewDefaultLoaders(tx, cfg)", computed)
+	writeLoaderTransactionFactory(b, constructor, computed)
 	b.WriteString("}\n")
+	if embedded {
+		b.WriteString(embeddedBatchBinder)
+	}
 }
+
+func (g *GeneratorContext) writeEmbeddedLoaderBindings(b *strings.Builder, relations []modelRelations, models []string, calls []loadCallInfo) {
+	b.WriteString("// EmbeddedLoaderBindings replaces batch reads selected by the application entry.\ntype EmbeddedLoaderBindings struct {\n")
+	for _, slot := range g.loaderBindingSlots(deduplicateLoaders(relations), models, calls) {
+		batch := strings.Replace(slot.valueType, "*dataloader.Loader[", "dataloader.BatchFn[", 1)
+		fmt.Fprintf(b, "\t%s func(*App, %s) %s\n", slot.name, batch, batch)
+	}
+	b.WriteString("}\n\n")
+	b.WriteString(`// NewEmbeddedLoaders preserves the application's batch bindings across transactions.
+func NewEmbeddedLoaders(app *App, cfg dataloader.Config, bindings EmbeddedLoaderBindings) Loaders {
+`)
+}
+
+func writeDefaultBatch(b *strings.Builder, embedded bool, name string, emit func(*strings.Builder)) {
+	if !embedded {
+		emit(b)
+		return
+	}
+	var batch strings.Builder
+	emit(&batch)
+	fmt.Fprintf(b, "\t\tbindEmbeddedBatch(app, bindings.%s,\n%s),\n", name, strings.TrimSuffix(batch.String(), ",\n"))
+}
+
+const embeddedBatchBinder = `
+func bindEmbeddedBatch[K comparable, V any](app *App, bind func(*App, dataloader.BatchFn[K, V]) dataloader.BatchFn[K, V], fallback dataloader.BatchFn[K, V]) dataloader.BatchFn[K, V] {
+	if bind == nil { return fallback }
+	return bind(app, fallback)
+}
+`
 
 func writeLoaderTransactionFactory(b *strings.Builder, constructor string, computed []computedLoader) {
 	for _, loader := range computed {
@@ -903,11 +1047,12 @@ func (g *GeneratorContext) generateRemoteLoaders(b *strings.Builder, result *sem
 		return
 	}
 
+	encoder := g.writeRemoteDefaults(b, result)
 	b.WriteString("// NewRemoteLoaders creates Loaders with RPC-backed batch functions for cross-module models.\n")
 	b.WriteString("// Same-module relations use local DB. Cross-module (extend) loaders call remote service.\n")
 	b.WriteString("// Used in cluster mode (DEPLOY_MODE=cluster).\n")
 	b.WriteString("func NewRemoteLoaders(app *App, rpcClients map[string]*rpc.Client, registry *schema.Schema, cfg dataloader.Config) Loaders {\n")
-	b.WriteString("\tloaders := NewLoaders(cfg,\n")
+	inputs.extensions.startConstructor(b)
 
 	// Same-module relations use the local DB. A belongs-to relation whose target
 	// model is owned by another module must use that module's batch-load RPC.
@@ -920,7 +1065,7 @@ func (g *GeneratorContext) generateRemoteLoaders(b *strings.Builder, result *sem
 			}
 			seen[name] = true
 			if g.isRemoteBelongsToRelation(mr.modelName, rel) {
-				g.generateRemoteByPKBatchFunc(b, rel.TargetName, g.externalModelFieldNames(result, rel.TargetName), rel.FieldName)
+				g.generateRemoteByPKBatchFunc(b, rel.TargetName, encoder, rel.FieldName)
 			} else {
 				g.generateBatchFunc(b, mr.modelName, rel, inputs.softModels[rel.TargetName])
 			}
@@ -930,7 +1075,7 @@ func (g *GeneratorContext) generateRemoteLoaders(b *strings.Builder, result *sem
 	// Local primary-key loads keep the transaction-bound database path.
 	for _, name := range inputs.pkModels {
 		if slices.Contains(inputs.remotePKModels, name) {
-			g.generateRemoteByPKBatchFunc(b, name, g.externalModelFieldNames(result, name), "")
+			g.generateRemoteByPKBatchFunc(b, name, encoder, "")
 		} else {
 			g.generateExtendByPKBatchFunc(b, name, inputs.softModels[name])
 		}
@@ -939,7 +1084,7 @@ func (g *GeneratorContext) generateRemoteLoaders(b *strings.Builder, result *sem
 	// Named loads use RPC only when the target model belongs to another module.
 	for _, lc := range inputs.loadCalls {
 		if g.isRemoteLoadCall(lc) {
-			g.generateRemoteNamedLoadBatchFunc(b, lc, g.externalModelFieldNames(result, lc.modelName))
+			g.generateRemoteNamedLoadBatchFunc(b, lc, encoder)
 		} else {
 			g.generateFKLoadBatchFunc(b, lc, inputs.softModels[lc.modelName])
 		}
@@ -951,7 +1096,7 @@ func (g *GeneratorContext) generateRemoteLoaders(b *strings.Builder, result *sem
 }
 
 // generateRemoteByPKBatchFunc generates an RPC-backed batch function for cross-module PK loads.
-func (g *GeneratorContext) generateRemoteByPKBatchFunc(b *strings.Builder, modelName string, visibleFields []string, fieldName string) {
+func (g *GeneratorContext) generateRemoteByPKBatchFunc(b *strings.Builder, modelName, encoder, fieldName string) {
 	keyType := g.externalModelIDGoType(modelName)
 	idField := g.externalModelIDFieldName(modelName)
 	idGoName := str.Capitalize(idField)
@@ -962,7 +1107,7 @@ func (g *GeneratorContext) generateRemoteByPKBatchFunc(b *strings.Builder, model
 	fmt.Fprintf(b, "\t\t\t\treturn nil, fmt.Errorf(\"no RPC client for module %%s\", %q)\n", g.remoteModelModule(modelName))
 	fmt.Fprintf(b, "\t\t\t}\n")
 	fmt.Fprintf(b, "\t\t\tfields = selection.EnsureField(fields, %q)\n", idField)
-	g.generateRemoteFieldMask(b, modelName, visibleFields, idField)
+	generateRemoteFieldMask(b, modelName, encoder)
 	// Encode keys as one canonical typed list param.
 	fmt.Fprintf(b, "\t\t\tvar enc codec.Encoder\n")
 	svcName := "svc:batchLoad:" + modelName
@@ -1000,7 +1145,7 @@ func (g *GeneratorContext) isRemoteBelongsToRelation(modelName string, relation 
 // generateRemoteNamedLoadBatchFunc generates an RPC-backed batch function for
 // Model.load(field: value, ...). The service returns one length-prefixed group
 // per requested key so the caller never needs hidden grouping fields.
-func (g *GeneratorContext) generateRemoteNamedLoadBatchFunc(b *strings.Builder, call loadCallInfo, visibleFields []string) {
+func (g *GeneratorContext) generateRemoteNamedLoadBatchFunc(b *strings.Builder, call loadCallInfo, encoder string) {
 	loaderName := loaderNameFromLoadCall(call)
 	keyType := call.argTypes[0]
 	if len(call.argNames) > 1 {
@@ -1011,7 +1156,7 @@ func (g *GeneratorContext) generateRemoteNamedLoadBatchFunc(b *strings.Builder, 
 	moduleName := g.remoteModelModule(call.modelName)
 	fmt.Fprintf(b, "\t\t\tclient := rpcClients[%q]\n", moduleName)
 	fmt.Fprintf(b, "\t\t\tif client == nil { return nil, fmt.Errorf(\"no RPC client for module %%s\", %q) }\n", moduleName)
-	g.generateRemoteFieldMask(b, call.modelName, visibleFields)
+	generateRemoteFieldMask(b, call.modelName, encoder)
 	if len(call.argNames) > 1 {
 		for i, argName := range call.argNames {
 			fmt.Fprintf(b, "\t\t\t%sKeys := make([]%s, len(keys))\n", argName, call.argTypes[i])
@@ -1135,12 +1280,85 @@ func (g *GeneratorContext) dataLoaderNeedsUUID(allRelations []modelRelations, ex
 	return false
 }
 
-func (g *GeneratorContext) generateRemoteFieldMask(b *strings.Builder, modelName string, visibleFields []string, requiredFields ...string) {
-	_ = visibleFields
-	_ = requiredFields
+func generateRemoteFieldMask(b *strings.Builder, modelName, encoder string) {
 	fmt.Fprintf(b, "\t\t\tmodel := registry.Models[%q]\n", modelName)
-	b.WriteString("\t\t\tselectionMask, err := schema.SelectToFieldMask(fields, model, registry)\n")
+	fmt.Fprintf(b, "\t\t\tselectionMask, err := %s.SelectToBatchFieldMask(fields, model, registry)\n", encoder)
+	b.WriteString("\t\t\tif err == nil { selectionMask, err = rpc.CompactBatchFieldMask(selectionMask) }\n")
 	b.WriteString("\t\t\tif err != nil { return nil, err }\n")
+}
+
+// Only a relationship resolved by its owner may use the owner's bare form.
+// Emit stable IDs once, outside loader and transaction factories.
+func (g *GeneratorContext) writeRemoteDefaults(b *strings.Builder, result *semantic.Result) string {
+	if g.wirePlan == nil {
+		return "schema"
+	}
+	models := g.wirePlan.Catalog.Models
+	targets := make(map[string][]int)
+	for _, file := range result.Files {
+		for _, ext := range file.Extends {
+			parent := models[ext.Name]
+			if parent == nil {
+				continue
+			}
+			for _, field := range ext.Fields {
+				f := parent.Fields[field.Name]
+				if f.Role() != wire.Relation || f.Source() != "" || field.Type == nil {
+					continue
+				}
+				name := field.Type.Name
+				owner := models[name]
+				if owner == nil || owner.Service != parent.Service || targets[name] != nil {
+					continue
+				}
+				if ids := g.remoteDefaultIDs(result, name, owner); len(ids) > 0 {
+					targets[name] = ids
+				}
+			}
+		}
+	}
+	if len(targets) == 0 {
+		return "schema"
+	}
+	b.WriteString("var luxoRemoteDefaults = schema.RemoteDefaults{\n")
+	for _, name := range slices.Sorted(maps.Keys(targets)) {
+		fmt.Fprintf(b, "\t%q: {", name)
+		for _, id := range targets[name] {
+			fmt.Fprintf(b, "%d,", id)
+		}
+		b.WriteString("},\n")
+	}
+	b.WriteString("}\n\n")
+	return "luxoRemoteDefaults"
+}
+
+func (g *GeneratorContext) remoteDefaultIDs(result *semantic.Result, name string, owner *wire.Object) []int {
+	stored := func(f wire.Field) bool {
+		return f.Source() == "" && (f.Role() == wire.Column || f.Role() == wire.Key) &&
+			(f.Access() == wire.Public || f.Access() == wire.Conditional)
+	}
+	count := 0
+	for _, f := range owner.Fields {
+		if stored(f) {
+			count++
+		}
+	}
+	ids := make([]int, 0, count)
+	for _, column := range g.externalModelFieldNames(result, name) {
+		if f, ok := owner.Fields[column]; !ok || !stored(f) {
+			continue
+		}
+		id := g.modelFieldID(name, column)
+		if id <= 0 {
+			return nil
+		}
+		ids = append(ids, id)
+	}
+	if len(ids) != count {
+		return nil
+	}
+	slices.Sort(ids)
+	return ids
 }
 
 func (g *GeneratorContext) externalModelFieldNames(result *semantic.Result, modelName string) []string {
