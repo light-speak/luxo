@@ -849,6 +849,37 @@ func TestFederationIdentifierHelpers(t *testing.T) {
 	}
 }
 
+func TestResolvedTypeComparisonIsSymmetric(t *testing.T) {
+	integer := &ResolvedType{Kind: TypeInt, Name: "Int"}
+	channel := &ResolvedType{Kind: TypeGeneric, Name: "Channel", TypeArgs: []*ResolvedType{integer}}
+	legacy := cloneResolvedType(channel)
+	legacy.legacyModelChannel = true
+	box := func(args ...*ResolvedType) *ResolvedType {
+		return &ResolvedType{Kind: TypeGeneric, Name: "Box", TypeArgs: args}
+	}
+	for _, test := range []struct {
+		left, right *ResolvedType
+		match       bool
+	}{
+		{nil, integer, true},
+		{integer, integer, true},
+		{integer, cloneResolvedType(integer), true},
+		{box(), box(integer), true},
+		{box(nil), box(integer), true},
+		{box(box(integer)), box(box(cloneResolvedType(integer))), true},
+		{box(integer), box(integer, integer), false},
+		{box(box(integer)), box(box(integer.AsNullable())), false},
+		{box(integer), box(&ResolvedType{Kind: TypeInt, Name: "Int", IsList: true}), false},
+		{box(channel), box(legacy), false},
+	} {
+		forward := sameResolvedType(test.left, test.right)
+		reverse := sameResolvedType(test.right, test.left)
+		if forward != test.match || reverse != test.match {
+			t.Errorf("%+v / %+v: forward=%v reverse=%v want %v", test.left, test.right, forward, reverse, test.match)
+		}
+	}
+}
+
 func TestResolvedCollectionAndLoadHelpers(t *testing.T) {
 	if cloneResolvedType(nil) != nil || collectionElementType(nil) != nil {
 		t.Fatal("nil resolved type was not preserved")
@@ -1920,6 +1951,41 @@ api invalid(): [Int] {
 }
 `)
 	expectError(t, result, "list element type mismatch")
+}
+
+func TestListLiteralChecksEveryElement(t *testing.T) {
+	result := analyze(t, "api values(): [Int] { val xs = [1, 2, 3, 4] return xs }")
+	expectNoErrors(t, result)
+	list := result.Files[0].APIs[0].Body.Stmts[0].(*ast.ValStmt).Value.(*ast.ListExpr)
+	for _, item := range list.Items {
+		if item.GetTypeTag() != "Int" || item.IsListType() || item.IsNullable() || item.IsQueryBuilderType() {
+			t.Fatalf("unexpected element metadata: %+v", item)
+		}
+	}
+	for _, sample := range []struct{ item, diagnostic string }{
+		{"9223372036854775808", "Int literal must fit"},
+		{"null", "list elements cannot be null"},
+		{"x", "list elements must be non-null"},
+		{"[3]", "list elements must be non-null"},
+		{"false", "list element type mismatch"},
+	} {
+		src := "fn read(x: Int?): [Int] { return [1, 2, " + sample.item + "] }"
+		expectError(t, analyze(t, src), sample.diagnostic)
+	}
+}
+
+func TestListDistinguishesModelDeclarationFromValueOfSameType(t *testing.T) {
+	a := New()
+	model := &ResolvedType{Kind: TypeModel, Name: "Item"}
+	a.scope.Define(&Symbol{Name: "item", Kind: SymParam, Type: model})
+	a.scope.Define(&Symbol{Name: "Item", Kind: SymModel, Type: model})
+	a.checkExpr(&ast.ListExpr{Items: []ast.Expr{
+		&ast.Ident{Name: "item"},
+		&ast.Ident{Name: "Item"},
+	}}, a.scope)
+	if len(a.errors) != 1 || !strings.Contains(a.errors[0].Message, "model list elements require model values") {
+		t.Fatalf("model declaration after a value: %+v", a.errors)
+	}
 }
 
 func TestTypedEmptyListUsesDeclaredType(t *testing.T) {
