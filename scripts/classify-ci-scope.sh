@@ -21,7 +21,9 @@ backend="^(pkg|cmd|internal)/$source_name\\.go$"
 race_file='[A-Za-z0-9][A-Za-z0-9_.-]*\.go$'
 race_cli="^(cmd/luxo(/internal/changes)?|cmd/luxo-lsp|pkg/lsp)/$race_file"
 race_compiler="^pkg/(ast|semantic|parser|lexer|codegen|token|formatter)/$race_file"
-lock_contract='^(internal/wire/contract(_test)?|pkg/lockfile/(compatibility|contract_test|lockfile|read(_test)?|update(_test)?|validation(_test)?))\.go$'
+# SDK builds exclude Go test files. Keep the full Go and interop checks
+# for edits to existing lock tests, including archive checksum refreshes.
+lock_contract='^(internal/wire/contract(_test)?|pkg/lockfile/(compatibility|lockfile|read|update|validation|[a-z][a-z0-9_]*_test))\.go$'
 binary_input='^pkg/lux/(api/binary(_test|_selection_test)?|schema/(convert(_test|_json_test|_nested_test)?|json_encode(_test|_depth_test)?))\.go$'
 adapter_sums='^(cmd/luxo|pkg/lux/(pg|cache/redis|nats|storage/s3))/go\.sum$'
 shared_transport='^pkg/lux/(api|codec|errors|h2transport|luvia|rpc|schema|selection)/'
