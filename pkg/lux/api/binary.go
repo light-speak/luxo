@@ -159,20 +159,24 @@ func (r *APIRegistry) parseBinaryRequestInto(body []byte, req *Request, rpc bool
 	req.paramNames = plan.names
 	req.paramCount = len(paramMeta)
 	req.allocateParamOverflow(len(paramMeta))
-	decoder := binaryParamDecoder{req: req, buf: body[off:], meta: paramMeta, lookup: &plan.lookup}
-	if err := decoder.decode(); err != nil {
-		return err
-	}
 	definition := plan.definition
-	if definition != nil && definition.Paginated {
-		req.applyBinaryListParams()
+	params := body[off:]
+	// A lone terminator has no values to decode or apply. Required parameters still need validation.
+	if len(params) != 1 || params[0] != 0 {
+		decoder := binaryParamDecoder{req: req, buf: params, meta: paramMeta, lookup: &plan.lookup}
+		if err := decoder.decode(); err != nil {
+			return err
+		}
+		if definition != nil && definition.Paginated {
+			req.applyBinaryListParams()
+		}
 	}
 	applyPaginationDefaults(req, definition)
 	if err := validateRequiredParams(req, definition); err != nil {
 		return err
 	}
 	req.binaryRequest = body
-	req.binaryParams = body[off:]
+	req.binaryParams = params
 	req.maskExpanded = maskExpanded
 
 	return nil
