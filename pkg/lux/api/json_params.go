@@ -44,17 +44,21 @@ func (r *APIRegistry) prepareJSONRequestWithMask(req *Request, wire []byte) erro
 	prefix = codec.AppendVarint(prefix, uint64(len(mask)))
 	paramOffset := len(prefix) + len(mask)
 	size := paramOffset + len(params)
-	// Only a fresh, owned wire mask has spare capacity. Shift its bytes
-	// before writing the header, since the source and destination may overlap.
+	// Only a fresh wire mask has spare capacity. The encoder owns params,
+	// so either buffer can hold the frame. Move the suffix first: the
+	// destination can overlap one source, never both.
 	request := wire
+	if cap(request) < size {
+		request = params
+	}
 	if cap(request) < size {
 		request = make([]byte, size)
 	} else {
-		request = request[:size]
+		request = request[:size:size]
 	}
-	copy(request[len(prefix):], mask)
-	copy(request, prefix)
 	copy(request[paramOffset:], params)
+	copy(request[len(prefix):paramOffset], mask)
+	copy(request, prefix)
 	req.binaryRequest = request
 	req.binaryParams = request[paramOffset:]
 	req.maskExpanded = wire != nil
@@ -236,7 +240,7 @@ func decodeJSONTypedParam(raw []byte, meta ParamMeta) (any, bool, error) {
 		}
 	case "Boolean":
 		if meta.IsList {
-			value, err = decodeJSONBoolList(raw)
+			value, err = parseBoolArrayParam(raw)
 		} else {
 			value, err = jsonutil.ParseBool(raw)
 		}
@@ -247,18 +251,6 @@ func decodeJSONTypedParam(raw []byte, meta ParamMeta) (any, bool, error) {
 		return nil, false, fmt.Errorf("param %s: invalid %s: %w", meta.Name, meta.Type, err)
 	}
 	return value, true, nil
-}
-
-func decodeJSONBoolList(raw []byte) ([]any, error) {
-	count := 0
-	return jsonutil.ParseArray(raw, func(value []byte) (any, error) {
-		if count == codec.MaxArrayElements {
-			return nil, fmt.Errorf("array size exceeds limit %d", codec.MaxArrayElements)
-		}
-		count++
-		parsed, err := jsonutil.ParseBool(value)
-		return parsed, err
-	})
 }
 
 func decodeJSONBytesParam(raw json.RawMessage, meta ParamMeta) (any, bool, error) {

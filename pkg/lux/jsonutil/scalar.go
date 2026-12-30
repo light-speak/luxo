@@ -218,6 +218,21 @@ func ParseInt64Array(raw []byte) ([]int64, error) {
 	})
 }
 
+// ParseBoolArrayLimit inspects the first byte of each complete, validated
+// JSON value. ReadValue excludes surrounding whitespace.
+func ParseBoolArrayLimit(raw []byte, limit int) ([]bool, error) {
+	return ParseArrayBounded(raw, limit, func(value []byte) (bool, error) {
+		switch value[0] {
+		case 't':
+			return true, nil
+		case 'f':
+			return false, nil
+		default:
+			return false, errExpectedBoolean
+		}
+	})
+}
+
 // ParseFloat64ArrayLimit uses the already validated numeric token instead of
 // running a second JSON syntax scan for every Float. Underflow remains invalid.
 func ParseFloat64ArrayLimit(raw []byte, limit int) ([]float64, error) {

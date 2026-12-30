@@ -76,7 +76,11 @@ func (r *Request) ParamFloatArray(name string) ([]float64, error) {
 
 // ParamBoolArray reads Boolean values without coercion.
 func (r *Request) ParamBoolArray(name string) ([]bool, error) {
-	return readParamArray(r, name, jsonutil.ParseBool)
+	return readParamValue(r, name, parseBoolArrayParam)
+}
+
+func parseBoolArrayParam(raw []byte) ([]bool, error) {
+	return jsonutil.ParseBoolArrayLimit(raw, codec.MaxArrayElements)
 }
 
 // ParamDateTimeArray retains seconds and nanoseconds at the protocol boundary.
