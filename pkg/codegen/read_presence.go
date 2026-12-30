@@ -25,21 +25,30 @@ func (g *GeneratorContext) readableObjectFieldID(model string, field *ast.FieldD
 
 func (g *GeneratorContext) inputFieldPresence(model *ast.ModelDecl, field *ast.FieldDecl, enums map[string]bool) inputFieldMode {
 	if hasObjectDefault(field) {
-		if len(g.objectDefaults[model.Name]) != 0 {
-			return inputFieldDefaulted
-		}
+		return g.defaultInputMode(model)
+	}
+	if g.isModelReference(model.Name) && (unloadedColumn(model, field) || isRelationField(field, enums)) {
 		return inputFieldOptional
 	}
-	if g.isModelReference(model.Name) {
-		// Model columns may be unloaded. In particular, omitting a nullable
-		// column must not mark it as an explicit write of NULL. Plain input
-		// types still require nullable fields without a declared default.
-		if field.Type.Nullable || field.Computed != nil || isAutoManaged(field, model.Directives) ||
-			(field.Name == "deletedAt" && isSoftDelete(model)) || isRelationField(field, enums) {
-			return inputFieldOptional
-		}
-	}
 	return inputFieldRequired
+}
+
+func (g *GeneratorContext) defaultInputMode(model *ast.ModelDecl) inputFieldMode {
+	if len(g.objectDefaults[model.Name]) != 0 {
+		return inputFieldDefaulted
+	}
+	return inputFieldOptional
+}
+
+// Model columns may be unloaded. In particular, omitting a nullable
+// column must not mark it as an explicit write of NULL. Plain input
+// types still require nullable fields without a declared default.
+func unloadedColumn(model *ast.ModelDecl, field *ast.FieldDecl) bool {
+	return field.Type.Nullable || field.Computed != nil || managedInputColumn(model, field)
+}
+
+func managedInputColumn(model *ast.ModelDecl, field *ast.FieldDecl) bool {
+	return (field.Name == "deletedAt" && isSoftDelete(model)) || isAutoManaged(field, model.Directives)
 }
 
 type rowInputField struct {

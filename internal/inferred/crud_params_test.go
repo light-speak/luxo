@@ -54,3 +54,30 @@ func BenchmarkCRUDParameterCheck(b *testing.B) {
 		})
 	}
 }
+
+func TestAutoManagedColumnInputs(t *testing.T) {
+	auto := &ast.Directive{Name: "auto"}
+	id := &ast.Directive{Name: "id"}
+	serial := &ast.Directive{Name: "serial"}
+	unique := &ast.Directive{Name: "unique"}
+	noTime := []*ast.Directive{{Name: "noTime"}}
+	for i, tc := range []struct {
+		name, typ    string
+		field, model []*ast.Directive
+		want         bool
+	}{
+		{"id", "Int", []*ast.Directive{id, unique}, nil, false},
+		{"id", "Int", []*ast.Directive{id, auto}, nil, true},
+		{"id", "Int", []*ast.Directive{auto, id}, nil, true},
+		{"id", "Int", []*ast.Directive{unique, serial}, noTime, true},
+		{"createdAt", "DateTime", nil, nil, true},
+		{"updatedAt", "DateTime", nil, noTime, false},
+		{"createdAt", "String", nil, nil, false},
+		{"changedAt", "DateTime", nil, nil, false},
+	} {
+		field := &ast.FieldDecl{Name: tc.name, Type: &ast.TypeRef{Name: tc.typ}, Directives: tc.field}
+		if got := AutoManagedColumn(field, tc.model); got != tc.want {
+			t.Errorf("case %d (%s %s): managed=%t, want %t", i, tc.name, tc.typ, got, tc.want)
+		}
+	}
+}

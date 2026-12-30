@@ -15,9 +15,14 @@ func ScalarColumnType(name string) bool {
 
 // AutoManagedColumn identifies values supplied by the database or service.
 func AutoManagedColumn(field *ast.FieldDecl, modelDirectives []*ast.Directive) bool {
-	return hasDirective(field.Directives, "serial") || hasDirective(field.Directives, "auto") ||
-		field.Type != nil && field.Type.Name == "DateTime" &&
-			(field.Name == "createdAt" || field.Name == "updatedAt") && !hasDirective(modelDirectives, "noTime")
+	for _, d := range field.Directives {
+		switch d.Name {
+		case "auto", "serial":
+			return true
+		}
+	}
+	return field.Type != nil && field.Type.Name == "DateTime" &&
+		(field.Name == "createdAt" || field.Name == "updatedAt") && !hasDirective(modelDirectives, "noTime")
 }
 
 // SkipCRUDField excludes fields that generated write handlers never read.
