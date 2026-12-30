@@ -918,6 +918,8 @@ PostgreSQL 的独立事务外语句和迁移历史分开提交。失败可能发
 
 ### Docker 和 Helm 中的模块名
 
+如果改过 `deploy/helm/values.yaml`，先把自定义项另存为 `production.yaml`，再运行 `luxo deploy helm`。这个命令会重建默认值，Helm 无法校验已经被覆盖的配置。
+
 只改模块名大小写后，在同一份工作区重新生成应用和部署文件。Docker 按磁盘上的实际目录名构建。例如模块名为 `Post` 时，Compose 的服务名为 `post`，构建目标为 `post-run`。Helm 使用镜像路径 `post`，保留配置键 `modules.Post`。与保留名称冲突时可能会分配别名。RPC 契约仍使用 `Post`。部署前检查服务名覆盖配置和已推送的镜像名。
 
 Helm 配置键区分大小写。将 `post` 改为 `Post` 时，同步把覆盖文件和 `--set` 中的 `modules.post` 改为 `modules.Post`。YAML 中的 `"on"`、`"null"` 等模块键要加引号。Helm 先解析 YAML，再用生成的 `values.schema.json` 拒绝未知模块键。目录中已有手写 Schema 时，Luxo 会停止并保留原文件。

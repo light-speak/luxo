@@ -1002,6 +1002,8 @@ Standalone PostgreSQL statements and migration-history changes commit separately
 
 ### Module names in Docker and Helm
 
+Before running `luxo deploy helm`, move any edits you made to `deploy/helm/values.yaml` into a separate file such as `production.yaml`. Luxo regenerates the defaults. Helm can only validate overrides that you still pass to it.
+
 After a case-only module rename, regenerate the application and deployment files on the same checkout. Docker builds from the directory spelling stored on disk. For a module named `Post`, Compose uses service `post` and target `post-run`. Helm uses image path `post` and keeps the key `modules.Post`. Reserved names may get an alias. The RPC contract still uses `Post`. Check service overrides and published image names before rolling out.
 
 Helm module keys are case-sensitive. For `post` → `Post`, change `modules.post` to `modules.Post` in overrides and `--set` arguments. Quote YAML keys such as `"on"` and `"null"` to keep them as strings. Helm parses YAML before checking the generated `values.schema.json`, which rejects unknown module keys. Luxo stops before replacing a hand-written schema.
