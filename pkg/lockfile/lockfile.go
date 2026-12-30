@@ -118,14 +118,18 @@ func (lf *LockFile) Encode() ([]byte, error) {
 	if err := lf.Validate(); err != nil {
 		return nil, err
 	}
-	// Sort names and indent on the first pass. The strict encoder also
-	// rejects malformed UTF-8 instead of substituting another identifier.
-	b, err := json.Marshal(lf, json.Deterministic(true), jsontext.WithIndent("  "),
-		jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true))
-	if err != nil {
-		return nil, err
+	data, err := encodeLockJSON(lf)
+	if err != errInvalidLockJSONString {
+		return data, err
 	}
-	return append(b, '\n'), nil
+	// Preserve the standard encoder's JSON pointer and byte offset for
+	// invalid UTF-8. Valid locks take the direct path.
+	_, diagnostic := json.Marshal(lf, json.Deterministic(true), jsontext.WithIndent("  "),
+		jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true))
+	if diagnostic != nil {
+		err = diagnostic
+	}
+	return nil, err
 }
 
 func (lf *LockFile) FieldID(model, field string) int {

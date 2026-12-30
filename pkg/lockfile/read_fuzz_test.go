@@ -27,6 +27,7 @@ func FuzzReadLock(f *testing.F) {
 		if err := lf.Validate(); err != nil {
 			return
 		}
+		assertLockEncodingReference(t, lf)
 		encoded, err := json.Marshal(lf)
 		if err != nil {
 			t.Fatal(err)
