@@ -377,6 +377,7 @@ func (g *GeneratorContext) collectWireExtensions(c *wire.Catalog, file *ast.File
 
 func (g *GeneratorContext) addWireFields(o *wire.Object, model *ast.ModelDecl, fields []*ast.FieldDecl, source string, enums map[string]bool) error {
 	var options wire.FieldOptionsBuffer
+	isModel := g.isModelReference(model.Name)
 	for i, f := range fields {
 		if f.Type == nil {
 			continue
@@ -389,6 +390,8 @@ func (g *GeneratorContext) addWireFields(o *wire.Object, model *ast.ModelDecl, f
 			}
 			return fmt.Errorf("conflicting wire field %s.%s", model.Name, f.Name)
 		}
+		// Field roles and missing-value policies both depend on this classification.
+		relation := isModel && isRelationField(f, enums)
 		field := wire.FieldOptions{Source: source}
 		switch {
 		case hasDirective(f.Directives, "hidden"):
@@ -403,18 +406,19 @@ func (g *GeneratorContext) addWireFields(o *wire.Object, model *ast.ModelDecl, f
 			field.Role = wire.Key
 		case f.Computed != nil:
 			field.Role = wire.Computed
-		case g.isModelReference(model.Name) && isRelationField(f, enums):
+		case relation:
 			field.Role = wire.Relation
 		}
-		switch g.inputFieldPresence(model, f, enums) {
-		case inputFieldOptional:
-			field.Missing.Policy = wire.Unloaded
-		case inputFieldDefaulted:
+		defaulted := hasObjectDefault(f)
+		switch {
+		case defaulted && g.defaultInputMode(model) == inputFieldDefaulted:
 			missing, err := wireDefault(f.Type, f.Default)
 			if err != nil {
 				return fmt.Errorf("%s.%s: %w", model.Name, f.Name, err)
 			}
 			field.Missing = missing
+		case defaulted || relation || (isModel && unloadedColumn(model, f)):
+			field.Missing.Policy = wire.Unloaded
 		}
 		o.Fields[f.Name] = wire.Field{Type: wire.TypeName(f.Type), FieldOptions: options.Copy(field, len(fields)-i)}
 	}

@@ -241,6 +241,45 @@ model Tag @noTime { id: Int @id noteId: Int }`)
 	}
 }
 
+func TestWireInputFieldRolesAndPresence(t *testing.T) {
+	f := parseStreamEnumSource(t, "origin/shop/main.luxo", `enum Status { Open Closed }
+model Owner @noTime { id: Int @id }
+model Entry @noTime {
+ id: Int @id @auto
+ title: String
+ archivedAt: DateTime?
+ state: Status
+ ownerId: Int
+ owner: Owner @by(ownerId -> id)
+}
+type Options { id: Int user: Owner note: String? size: Int = 9 }`)
+	plan, err := CompileWire([]*ast.File{f})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []struct {
+		object  *wire.Object
+		field   string
+		role    wire.Role
+		missing wire.Missing
+	}{
+		{plan.Catalog.Models["Entry"], "id", wire.Key, wire.Missing{Policy: wire.Unloaded}},
+		{plan.Catalog.Models["Entry"], "title", wire.Column, wire.Missing{}},
+		{plan.Catalog.Models["Entry"], "state", wire.Column, wire.Missing{}},
+		{plan.Catalog.Models["Entry"], "archivedAt", wire.Column, wire.Missing{Policy: wire.Unloaded}},
+		{plan.Catalog.Models["Entry"], "owner", wire.Relation, wire.Missing{Policy: wire.Unloaded}},
+		{plan.Catalog.Types["Options"], "id", wire.Column, wire.Missing{}},
+		{plan.Catalog.Types["Options"], "user", wire.Column, wire.Missing{}},
+		{plan.Catalog.Types["Options"], "note", wire.Column, wire.Missing{}},
+		{plan.Catalog.Types["Options"], "size", wire.Column, wire.Missing{Default: "9"}},
+	} {
+		field, ok := item.object.Fields[item.field]
+		if !ok || field.Role() != item.role || field.Missing() != item.missing {
+			t.Errorf("field %q present=%v role=%v missing=%v, want %v %v", item.field, ok, field.Role(), field.Missing(), item.role, item.missing)
+		}
+	}
+}
+
 func TestWireServiceNamedOrigin(t *testing.T) {
 	for _, root := range []string{"origin/", "/workspace/demo/origin/"} {
 		for _, isolated := range []bool{false, true} {
@@ -256,8 +295,9 @@ extend Note { tags: [Tag] @by(id -> noteId) }`)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := plan.Catalog.Models["Note"].Fields["tags"].Source(); got != "origin" {
-				t.Errorf("projection source = %q, want origin", got)
+			tags := plan.Catalog.Models["Note"].Fields["tags"]
+			if tags.Source() != "origin" || tags.Role() != wire.Relation || tags.Missing().Policy != wire.Unloaded {
+				t.Errorf("projection source=%q role=%v missing=%v", tags.Source(), tags.Role(), tags.Missing())
 			}
 		}
 		owner := parseStreamEnumSource(t, root+"reviews/model.luxo", `model Note @noTime { id: Int @id @hidden }`)
