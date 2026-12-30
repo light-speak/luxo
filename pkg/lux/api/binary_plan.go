@@ -16,7 +16,8 @@ type binaryAPIPlan struct {
 	lookup     binaryParamLookup
 }
 
-// Nearby IDs use offsets; sparse IDs use a fixed half-full hash table, never a max-ID allocation.
+// Small plans use offsets or a bounded hash table. Larger plans keep
+// sorted declaration slots, with a nonzero base for contiguous IDs.
 type binaryParamLookup struct {
 	base  int
 	slots [32]uint8
@@ -27,11 +28,7 @@ type binaryParamLookup struct {
 func newBinaryParamLookup(params []ParamMeta) binaryParamLookup {
 	var p binaryParamLookup
 	if len(params) > 16 {
-		p.wide = make([]binaryParamIndex, len(params))
-		for i, param := range params {
-			p.wide[i] = binaryParamIndex{id: param.FieldID, index: i}
-		}
-		slices.SortFunc(p.wide, func(a, b binaryParamIndex) int { return cmp.Compare(a.id, b.id) })
+		p.prepareWide(params)
 		return p
 	}
 	if len(params) == 0 {
@@ -61,15 +58,36 @@ func newBinaryParamLookup(params []ParamMeta) binaryParamLookup {
 	return p
 }
 
-type binaryParamIndex struct{ id, index int }
+// Registered IDs fit in 31 bits. Their uniqueness bounds the number of
+// declaration slots by the same limit, independent of the host word size.
+type binaryParamIndex struct{ id, index int32 }
+
+func (p *binaryParamLookup) prepareWide(params []ParamMeta) {
+	p.wide = make([]binaryParamIndex, len(params))
+	ordered := true
+	previous := 0
+	for i := range params {
+		id := params[i].FieldID
+		if id < previous {
+			ordered = false
+		}
+		p.wide[i] = binaryParamIndex{id: int32(id), index: int32(i)}
+		previous = id
+	}
+	if !ordered {
+		slices.SortFunc(p.wide, func(a, b binaryParamIndex) int { return cmp.Compare(a.id, b.id) })
+	}
+	// Registration guarantees distinct positive IDs. Equal span and count
+	// therefore mean the sorted table has no holes, even after reordering.
+	first := int(p.wide[0].id)
+	if int(p.wide[len(params)-1].id)-first == len(params)-1 {
+		p.base = first
+	}
+}
 
 func (p *binaryParamLookup) find(id int) int {
 	if p.wide != nil {
-		index, found := slices.BinarySearchFunc(p.wide, id, func(entry binaryParamIndex, id int) int { return cmp.Compare(entry.id, id) })
-		if !found {
-			return -1
-		}
-		return p.wide[index].index
+		return p.findWide(id)
 	}
 	if p.ids == nil {
 		offset := uint(id) - uint(p.base)
@@ -82,6 +100,31 @@ func (p *binaryParamLookup) find(id int) int {
 		index := int(p.slots[slot]) - 1
 		if p.ids[index] == id {
 			return index
+		}
+	}
+	return -1
+}
+
+func (p *binaryParamLookup) findWide(id int) int {
+	if p.base != 0 {
+		offset := uint(id) - uint(p.base)
+		if offset >= uint(len(p.wide)) {
+			return -1
+		}
+		return int(p.wide[offset].index)
+	}
+	// IDs are unique, so stop on a match instead of looking for the
+	// first equal entry. Keep the request ID full-width on 64-bit hosts.
+	for low, high := 0, len(p.wide); low < high; {
+		mid := low + (high-low)/2
+		item := p.wide[mid]
+		switch {
+		case id < int(item.id):
+			high = mid
+		case id > int(item.id):
+			low = mid + 1
+		default:
+			return int(item.index)
 		}
 	}
 	return -1

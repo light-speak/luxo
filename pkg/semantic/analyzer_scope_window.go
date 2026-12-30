@@ -51,15 +51,18 @@ func (a *Analyzer) checkExplicitScopeUses(api *ast.ApiDecl, model string, window
 		if !ok {
 			return
 		}
-		if target, ok := call.Func.(*ast.MemberExpr); ok && !target.DeclaredField && target.Field == "load" && ast.QueryReceiverModelName(target.Object) == model {
-			a.addError(call.Pos, "@scope cannot filter load for '%s'. Use find or an explicit filtered query / @scope 不能限定 '%s' 的 load，请使用 find 或显式带条件的查询", model, model)
-			return
-		}
-		if target, ok := call.Func.(*ast.MemberExpr); ok && !target.DeclaredField && isScopedWindowModel(target.Object, model) {
+		if target, ok := call.Func.(*ast.MemberExpr); ok && !target.DeclaredField {
 			switch target.Field {
+			case "load":
+				if ast.QueryReceiverModelName(target.Object) == model {
+					a.addError(call.Pos, "@scope cannot filter load for '%s'. Use find or an explicit filtered query / @scope 不能限定 '%s' 的 load，请使用 find 或显式带条件的查询", model, model)
+					return
+				}
 			case "save", "update", "delete":
-				a.addError(call.Pos, "@scope cannot filter an instance write to '%s'. Use a model query with an explicit key predicate / @scope 不能限定 '%s' 的实例写入，请在模型查询上显式按主键筛选", model, model)
-				return
+				if isScopedWindowModel(target.Object, model) {
+					a.addError(call.Pos, "@scope cannot filter an instance write to '%s'. Use a model query with an explicit key predicate / @scope 不能限定 '%s' 的实例写入，请在模型查询上显式按主键筛选", model, model)
+					return
+				}
 			}
 		}
 		if !hasWindow {

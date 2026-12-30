@@ -1154,8 +1154,9 @@ func (a *Analyzer) validateNativeReturnType(api *ast.ApiDecl) {
 	}
 }
 
-func (a *Analyzer) validateScopeDirective(api *ast.ApiDecl) {
-	if !a.checkScopeArgumentShapes(api) {
+func (a *Analyzer) validateScopeDirective(api *ast.ApiDecl, typ *ResolvedType, previous *explicitScopeBinding) {
+	single, valid := a.checkScopeArgumentShapes(api)
+	if !valid {
 		return
 	}
 	if hasNamedDirective(api.Directives, "native") {
@@ -1169,15 +1170,18 @@ func (a *Analyzer) validateScopeDirective(api *ast.ApiDecl) {
 		a.addError(api.Pos, "@scope requires an explicit return type and a model query. Add an explicit where filter on the query / @scope 需要显式返回类型和模型查询，请在实际查询上设置 where")
 		return
 	}
-	typ := a.types[api.ReturnType.Name]
 	if typ == nil {
 		return // The return type already has its own diagnostic.
 	}
-	var window inferredScopeWindow
-	if typ.Kind == TypeModel {
-		window = a.checkModelScopeNames(api, typ.Name)
-	}
 	scopedModel := a.boundScopedModel()
+	owner := scopedModel
+	if typ.Kind == TypeModel {
+		owner = typ.Name
+	}
+	var window inferredScopeWindow
+	if owner != "" {
+		window = a.checkModelScopeNames(api, owner, single, previous)
+	}
 	if api.Body == nil || scopedModel == "" {
 		if api.Body != nil && typ.Kind == TypeModel {
 			before := len(a.errors)
@@ -1189,13 +1193,12 @@ func (a *Analyzer) validateScopeDirective(api *ast.ApiDecl) {
 		a.addError(api.Pos, "@scope requires a directly scoped query with one identifiable model. Add an explicit where filter on the query / @scope 需要可确定模型的直接查询，请在实际查询上设置 where")
 		return
 	}
-	if typ.Kind != TypeModel {
-		window = a.checkModelScopeNames(api, scopedModel)
-	}
 	a.checkExplicitScopeUses(api, scopedModel, window)
 }
 
-func (a *Analyzer) checkScopeArgumentShapes(api *ast.ApiDecl) bool {
+func (a *Analyzer) checkScopeArgumentShapes(api *ast.ApiDecl) (*ast.NamedArg, bool) {
+	var single *ast.NamedArg
+	count := 0
 	valid := true
 	for _, directive := range api.Directives {
 		if directive.Name != "scope" {
@@ -1205,18 +1208,40 @@ func (a *Analyzer) checkScopeArgumentShapes(api *ast.ApiDecl) bool {
 			a.addError(directive.Pos, "%s", inferred.ScopeNamesRequired)
 			valid = false
 		}
+		count += len(directive.Args)
 		for _, argument := range directive.Args {
+			single = argument
 			if inferred.ScopeApplicationName(argument) == "" {
 				a.addError(directive.Pos, "%s", inferred.ScopeNamesPositional)
 				valid = false
 			}
 		}
 	}
-	return valid
+	if count != 1 {
+		single = nil
+	}
+	return single, valid
 }
 
-func (a *Analyzer) checkModelScopeNames(api *ast.ApiDecl, modelName string) inferredScopeWindow {
-	return a.checkQueryScopes(api, modelName, a.findModelScopes(modelName), nil)
+// One file pass can reuse a successful single declaration binding. Every
+// API still checks its own query, identity, window conflicts and writes.
+type explicitScopeBinding struct {
+	model, name string
+	window      inferredScopeWindow
+}
+
+func (a *Analyzer) checkModelScopeNames(api *ast.ApiDecl, model string, single *ast.NamedArg, previous *explicitScopeBinding) inferredScopeWindow {
+	name := inferred.ScopeApplicationName(single)
+	if name != "" && previous.model == model && previous.name == name {
+		single.Value.SetTypeTag(model)
+		return previous.window
+	}
+	before := len(a.errors)
+	window := a.checkQueryScopes(api, model, a.findModelScopes(model), nil)
+	if name != "" && len(a.errors) == before {
+		*previous = explicitScopeBinding{model, name, window}
+	}
+	return window
 }
 
 func (a *Analyzer) checkQueryScopes(api *ast.ApiDecl, modelName string, scopes []*ast.ScopeDecl, query *inferred.InferredAPI) inferredScopeWindow {

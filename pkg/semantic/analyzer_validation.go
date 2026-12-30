@@ -657,22 +657,14 @@ func isQueryBuilderMethod(name string) bool {
 	}
 }
 
-func isCollectionMethod(name string) bool {
-	return builtin.CollectionMethod(name) != builtin.NotCollectionMethod
-}
-
 func (a *Analyzer) resolveCollectionMethod(method string, listType *ResolvedType) *ResolvedType {
-	intType := a.types["Int"]
-	boolType := a.types["Boolean"]
-	stringType := a.types["String"]
-
 	switch method {
 	case "size":
-		return intType
+		return a.types["Int"]
 	case "isEmpty", "any":
-		return boolType
+		return a.types["Boolean"]
 	case "joinToString":
-		return stringType
+		return a.types["String"]
 	case "filter", "sortBy":
 		return listType // returns same list type
 	default:
