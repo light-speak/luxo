@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/codegen"
 	"github.com/light-speak/luxo/pkg/token"
 )
 
@@ -143,11 +144,18 @@ func BenchmarkAPIParameterDefaults(b *testing.B) {
 				}
 			})
 			b.Run(name+"/compatible", func(b *testing.B) {
+				// Match the service name used by catalog without timing fixture
+				// repair or testing.TB.Helper. Compile the contract on every check.
+				source := []*ast.File{{Name: "test.luxo", APIs: input[0].APIs}}
 				lf := New()
-				mustUpdate(b, lf, input)
+				mustUpdate(b, lf, source)
 				b.ReportAllocs()
 				for b.Loop() {
-					if changes := breaking(b, lf, input); len(changes) != 0 {
+					plan, err := codegen.CompileWire(source)
+					if err != nil {
+						b.Fatal(err)
+					}
+					if changes := lf.BreakingChanges(plan.Catalog); len(changes) != 0 {
 						b.Fatal(changes)
 					}
 				}
