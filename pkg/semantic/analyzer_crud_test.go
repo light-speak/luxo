@@ -245,7 +245,7 @@ api test(): [Post] {
 
 func TestListFieldAccessNonCollectionMethod(t *testing.T) {
 	// Access a field that is NOT a collection method on a list type
-	// This exercises the return false path of isCollectionMethod
+	// This exercises the NotCollectionMethod branch of the member resolver.
 	result := analyze(t, `
 model Item { name: String }
 api test(): String {

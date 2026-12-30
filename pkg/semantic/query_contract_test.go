@@ -33,6 +33,8 @@ func TestQueryOwnershipFollowsResolvedModel(t *testing.T) {
 		{"create", `api add(): Item { return create(Item, id: 1, title: "x") }`},
 		{"count", `api total(): Int { return count(Item) }`},
 		{"find", `api read(): Item { return find(Item, 1) }`},
+		{"all", `api catalog(): [Item] { return Item.all() }`},
+		{"first", `api one(): Item? { return Item.first() }`},
 		{"update", `api edit(item: Item): Int { return item.update(title: "x") }`},
 		{"delete", `type Box { row: Item } api erase(box: Box): Int { return box.row.delete() }`},
 		{"save", `api saveRow(item: Item): Int { item.save() return 1 }`},

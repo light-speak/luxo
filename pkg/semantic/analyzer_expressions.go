@@ -827,10 +827,11 @@ func (a *Analyzer) resolveMemberMethod(e *ast.MemberExpr, objType, binding *Reso
 	}
 	// List element kinds never grant scalar or database receiver methods.
 	if objType.IsList {
-		if !isCollectionMethod(e.Field) {
+		kind := builtin.CollectionMethod(e.Field)
+		if kind == builtin.NotCollectionMethod {
 			return nil, false
 		}
-		if a.collectionMethodNeedsInvocation(e) {
+		if a.callTarget() != e && (kind == builtin.CollectionLambda || kind == builtin.CollectionJoin) {
 			a.addError(e.Pos, "collection method requires an invocation / 集合方法必须显式调用")
 			return nil, true
 		}
@@ -1029,7 +1030,30 @@ func (a *Analyzer) checkCallExpr(e *ast.CallExpr, scope *Scope) *ResolvedType {
 	return a.checkResolvedCall(e, scope, callType, declaredFunction)
 }
 
+// The receiver and member have already been checked, including nullable
+// access, the existing lambda checks and module visibility. These reads need no
+// argument binding. Cache analysis still records the original receiver.
+func (a *Analyzer) resolvedRead(call *ast.CallExpr, result *ResolvedType) bool {
+	if result == nil || len(call.Args) != 0 || a.cacheModelReads != nil {
+		return false
+	}
+	member, ok := call.Func.(*ast.MemberExpr)
+	if !ok || member.DeclaredField {
+		return false
+	}
+	if member.Field == "all" || member.Field == "first" {
+		return isQueryWindowReceiver(member)
+	}
+	return builtin.CollectionMethod(member.Field) == builtin.CollectionProperty && member.Object.IsListType()
+}
+
 func (a *Analyzer) checkResolvedCall(e *ast.CallExpr, scope *Scope, callType *ResolvedType, declaredFunction bool) *ResolvedType {
+	if a.resolvedRead(e, callType) {
+		if a.scopeState.tracking() {
+			a.recordScopedQuery(e, scope, false)
+		}
+		return callType
+	}
 	isCRUD := isCRUDIdent(e) && !declaredFunction
 	callScope := scope
 	var queryModel *ResolvedType

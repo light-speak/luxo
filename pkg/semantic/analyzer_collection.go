@@ -244,8 +244,3 @@ func (a *Analyzer) checkSumOfResult(call *ast.CallExpr, output *ResolvedType) *R
 func typedCollectionMethod(name string) bool {
 	return builtin.CollectionMethod(name) == builtin.CollectionLambda
 }
-
-func (a *Analyzer) collectionMethodNeedsInvocation(member *ast.MemberExpr) bool {
-	kind := builtin.CollectionMethod(member.Field)
-	return a.callTarget() != member && (kind == builtin.CollectionLambda || kind == builtin.CollectionJoin)
-}

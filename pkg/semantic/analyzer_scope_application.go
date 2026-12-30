@@ -52,19 +52,20 @@ func (a *Analyzer) boundScopedModel() string {
 	return ""
 }
 
-func (a *Analyzer) beginScopedAPI(api *ast.ApiDecl) {
-	if api.ReturnType == nil || api.Body == nil || hasNamedDirective(api.Directives, "native") {
-		return
+func (a *Analyzer) beginScopedAPI(api *ast.ApiDecl) *ResolvedType {
+	if api.ReturnType == nil {
+		return nil
 	}
 	typ := a.types[api.ReturnType.Name]
-	if typ == nil {
-		return
+	if typ == nil || api.Body == nil || hasNamedDirective(api.Directives, "native") {
+		return typ
 	}
 	if typ.Kind == TypeModel {
 		a.scopeModel, a.scopeState = typ, scopeFindingReturnModel
 	} else {
 		a.scopeState = scopeFindingModel
 	}
+	return typ
 }
 
 func scopedQueryTerminal(method string) bool {

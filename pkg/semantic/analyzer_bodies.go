@@ -21,10 +21,12 @@ func (a *Analyzer) checkGlobalDeclarations(file *ast.File) {
 
 func (a *Analyzer) checkBodies(file *ast.File, auth *scopeAuthIndex) {
 	a.checkScopeQueries(file, auth)
+	var previous explicitScopeBinding
 	for _, api := range file.APIs {
 		scoped := hasNamedDirective(api.Directives, "scope")
+		var scopeReturn *ResolvedType
 		if scoped {
-			a.beginScopedAPI(api)
+			scopeReturn = a.beginScopedAPI(api)
 		}
 		a.checkAuthPermissionConditions(api.Directives)
 		if api.Body != nil {
@@ -41,7 +43,7 @@ func (a *Analyzer) checkBodies(file *ast.File, auth *scopeAuthIndex) {
 			a.checkUnusedVariables(scope)
 		}
 		if scoped {
-			a.validateScopeDirective(api)
+			a.validateScopeDirective(api, scopeReturn, &previous)
 			a.scopeModel, a.scopeState = nil, scopeInactive
 		}
 	}
