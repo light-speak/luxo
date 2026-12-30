@@ -446,6 +446,13 @@ func TestExpiredBatchTimerCannotFlushReplacement(t *testing.T) {
 		}
 		go load(1)
 		synctest.Wait()
+		key := testBatchKey(t, requestScope)
+		loader.mu.Lock()
+		firstWindow := loader.batches[key]
+		loader.mu.Unlock()
+		if firstWindow == nil {
+			t.Fatal("missing first window")
+		}
 		go load(2)
 		synctest.Wait()
 		first, second := <-results, <-results
@@ -454,6 +461,8 @@ func TestExpiredBatchTimerCannotFlushReplacement(t *testing.T) {
 		}
 		time.Sleep(500 * time.Millisecond)
 		go load(3)
+		synctest.Wait()
+		firstWindow.run()
 		synctest.Wait()
 		time.Sleep(500 * time.Millisecond)
 		synctest.Wait()

@@ -18,6 +18,7 @@ type loadProjection struct {
 	responseOnly    bool
 	shared          bool
 	relationWalk    bool
+	storedBatch     bool
 	columns         [][]string
 	clientSelection *loadSelectionMapping
 }
@@ -68,15 +69,43 @@ func (g *GeneratorContext) writeLoadProjectionBindings(b *strings.Builder, body 
 			return
 		}
 		projection, ok := projections[call.Args[0]]
-		if !ok || projection.logic == "[]*selection.Field{}" || projection.client && projection.singleColumn() != "" {
+		if !ok {
 			return
 		}
+		model, _ := directLoadModel(call)
+		plan := g.storedBatchProjectionName(model)
+		projection.storedBatch = plan != ""
+		if projection.logic == "[]*selection.Field{}" || !projection.storedBatch && projection.client && projection.singleColumn() != "" {
+			projections[call.Args[0]] = projection
+			return
+		}
+		projection.logic = selectStoredBatchProjection(plan, projection.logic)
 		name := fmt.Sprintf("_loadFields%d", index)
 		index++
 		fmt.Fprintf(b, "\t%s := %s\n", name, projection.logic)
 		projection.logic = name
 		projections[call.Args[0]] = projection
 	})
+}
+
+func (g *GeneratorContext) storedBatchProjectionName(model string) string {
+	if g == nil || g.bindingPlan == nil {
+		return ""
+	}
+	if plan := g.bindingPlan.storedBatch; plan != nil && plan.views[model] {
+		return plan.prefix + model
+	}
+	return ""
+}
+
+func selectStoredBatchProjection(plan, fields string) string {
+	if plan == "" || fields == "[]*selection.Field{}" {
+		return fields
+	}
+	if fields == "nil" {
+		return plan + ".Stored"
+	}
+	return plan + ".Select(" + fields + ")"
 }
 
 type loadOrigin struct {

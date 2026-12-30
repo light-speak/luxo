@@ -1369,20 +1369,21 @@ func TestGenerateNestedModelListSeparatesResponseAndInput(t *testing.T) {
 
 func TestArenaLengthEmitsOnlyTheActiveExpression(t *testing.T) {
 	for _, c := range []struct {
-		condition      string
-		nullable, enum bool
-		want           string
+		condition                   string
+		nullable, enum, unboundOnly bool
+		want                        string
 	}{
-		{"", false, false, "_arenaLen += len(x.Label)"},
-		{"", true, true, "if x.Label != nil { _arenaLen += len(string(*x.Label)) }"},
-		{"selected", false, true, "if selected { _arenaLen += len(string(x.Label)) }"},
-		{"selected", true, false, "if selected && x.Label != nil { _arenaLen += len(*x.Label) }"},
+		{"", false, false, false, "_arenaLen += len(x.Label)"},
+		{"", true, true, false, "if x.Label != nil { _arenaLen += len(string(*x.Label)) }"},
+		{"selected", false, true, false, "if selected { _arenaLen += len(string(x.Label)) }"},
+		{"selected", true, false, false, "if selected && x.Label != nil { _arenaLen += len(*x.Label) }"},
+		{"selected", true, false, true, "if _embeddedPolicies == nil && selected && x.Label != nil { _arenaLen += len(*x.Label) }"},
 	} {
 		var got string
 		allocs := testing.AllocsPerRun(20, func() {
 			var b strings.Builder
 			b.Grow(128)
-			writeArenaFieldLength(&b, "\t", "x.Label", c.condition, c.nullable, c.enum)
+			writeArenaFieldLength(&b, "\t", "x.Label", c.condition, c.nullable, c.enum, c.unboundOnly)
 			got = b.String()
 		})
 		if got != "\t"+c.want+"\n" || allocs > 1 {

@@ -68,10 +68,13 @@ func (g *writeJSONContext) generateDirectColumnar(b *strings.Builder, model *ast
 	if strings.HasPrefix(itemsType, "[]*") {
 		b.WriteString("\tfor _, item := range items { if item == nil { return codec.ErrNullModelElement } }\n")
 	}
+	if store := g.embeddedModels[model.Name]; store != "" {
+		writeStringParts(b, "\t_embeddedPolicies := ", store, ".Load()\n")
+	}
 	hasStrings, hasVisibility := false, false
 	for _, field := range fields {
 		hasStrings = hasStrings || field.stringValue
-		hasVisibility = hasVisibility || field.visible
+		hasVisibility = hasVisibility || field.visible || g.embeddedOutput[field.field].visibility
 	}
 	if g.hasWriteRelation(model, enums) || hasVisibility {
 		b.WriteString("\tselectionMask := mask\n")
@@ -121,6 +124,7 @@ func (g *writeJSONContext) writeDirectColumn(b *strings.Builder, column directCo
 		fmt.Fprintf(b, "\tif codec.FieldMaskHas(mask, %d) {\n", column.id)
 	}
 	visible := g.writeVisibleConditionAt(b, column.field, enums, "\t\t")
+	visible = g.writeProjectedVisibility(b, column.field, visible, "\t\t", "")
 	if visible != "" {
 		fmt.Fprintf(b, "\t\tif %s {\n", visible)
 	}
@@ -130,12 +134,13 @@ func (g *writeJSONContext) writeDirectColumn(b *strings.Builder, column directCo
 		childMask = fmt.Sprintf("_childMask%d", column.id)
 		fmt.Fprintf(b, "\t\t%s, _ := codec.SelectionMaskNested(selectionMask, %d)\n", childMask, column.id)
 	}
-	if g.columnUsesRow(column) {
+	if g.columnUsesRow(column) || g.embeddedOutput[column.field].value {
 		b.WriteString("\t\tfor _row := range items {\n")
 	} else {
 		b.WriteString("\t\tfor range items {\n")
 	}
-	g.writeDirectColumnValue(b, column, enums, childMask)
+	source := g.writeProjectedValue(b, column.field, "items[_row]."+str.Capitalize(column.field.Name), "\t\t\t", "items[_row]")
+	g.writeDirectColumnValue(b, column, enums, childMask, source)
 	b.WriteString("\t\t}\n")
 	if visible != "" {
 		b.WriteString("\t\t} else { _deniedColumns++ }\n")
@@ -163,9 +168,8 @@ func (g *GeneratorContext) columnUsesRow(column directColumn) bool {
 	return usesRow
 }
 
-func (g *GeneratorContext) writeDirectColumnValue(b *strings.Builder, column directColumn, enums map[string]bool, childMask string) {
+func (g *GeneratorContext) writeDirectColumnValue(b *strings.Builder, column directColumn, enums map[string]bool, childMask, source string) {
 	f := column.field
-	source := "items[_row]." + str.Capitalize(f.Name)
 	if f.Type.IsList && !column.relation {
 		g.writeDirectArrayColumn(b, f, source, enums)
 		return

@@ -30,21 +30,25 @@ func (c *compiler) needsAggregateReadBindings() bool {
 // computed fields. Defer the caller's aggregates, but keep the relationship
 // keys for the final resolver and merge the business selection unchanged.
 func (c *compiler) readSelection(expr *ast.CallExpr, demand *loadDemand, projection loadProjection) string {
+	return c.readBatchSelection(expr, demand, projection, "")
+}
+
+func (c *compiler) readBatchSelection(expr *ast.CallExpr, demand *loadDemand, projection loadProjection, storage string) string {
 	client := c.queryClient(expr)
 	plan := c.responseAggregates
 	if plan == nil || !projection.client || client != "req.Select" {
-		return projectionSelection(projection, client)
+		return batchProjectionSelection(projection, client, storage)
 	}
 	var nested []responseAggregate
 	key := demand.model
 	if modelHasComputedAggregates(c.models[key]) {
 		if !c.deferQueryResponseAggregates(expr, key, demand.clientProjection()) {
-			return projectionSelection(projection, client)
+			return batchProjectionSelection(projection, client, storage)
 		}
 	} else {
 		id, ok := expr.Func.(*ast.Ident)
 		if !ok || len(plan.helpers[c.functions[id.Name]]) == 0 {
-			return projectionSelection(projection, client)
+			return batchProjectionSelection(projection, client, storage)
 		}
 		nested = plan.helpers[c.functions[id.Name]]
 		key = "fn." + id.Name
@@ -61,6 +65,7 @@ func (c *compiler) readSelection(expr *ast.CallExpr, demand *loadDemand, project
 		plan.bindings.WriteByte('\n')
 	}
 	selected := name + ".Select(" + compiledClientSelection(projection, client) + ")"
+	selected = selectStoredBatchProjection(storage, selected)
 	return mergeReadSelection(projection, selected)
 }
 

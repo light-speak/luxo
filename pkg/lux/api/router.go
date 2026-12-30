@@ -747,7 +747,8 @@ func (rt *Router) prepareCallRequest(req *Request, binaryMode, localJSON bool) e
 	if err := rt.validatePublicSelection(req, binaryMode); err != nil {
 		return err
 	}
-	if err := rt.applyJSONSelection(req, binaryMode); err != nil {
+	wireMask, err := rt.prepareJSONSelection(req, binaryMode, localJSON)
+	if err != nil {
 		return err
 	}
 	if binaryMode {
@@ -756,7 +757,7 @@ func (rt *Router) prepareCallRequest(req *Request, binaryMode, localJSON bool) e
 	if localJSON {
 		return rt.Registry.prepareLocalJSONRequest(req)
 	}
-	return rt.Registry.prepareJSONRequest(req)
+	return rt.Registry.prepareJSONRequestWithMask(req, wireMask)
 }
 
 func (rt *Router) validatePublicSelection(req *Request, binaryMode bool) error {
@@ -780,22 +781,33 @@ func (rt *Router) validatePublicSelection(req *Request, binaryMode bool) error {
 }
 
 func (rt *Router) applyJSONSelection(req *Request, binaryMode bool) error {
+	_, err := rt.prepareJSONSelection(req, binaryMode, false)
+	return err
+}
+
+func (rt *Router) prepareJSONSelection(req *Request, binaryMode, local bool) ([]byte, error) {
 	if binaryMode || req.Select == nil || rt.Schema == nil {
-		return nil
+		return nil, nil
 	}
 	apiMeta := rt.Schema.APIs[req.API]
 	if apiMeta == nil || apiMeta.ReturnType == "" {
-		return nil
+		return nil, nil
 	}
 	model := rt.Schema.SelectionModel(apiMeta.ReturnType)
 	if model == nil {
-		return nil
+		return nil, nil
 	}
-	mask, err := schema.SelectToFieldMask(req.Select, model, rt.Schema)
+	var mask, wire []byte
+	var err error
+	if local {
+		mask, err = rt.Schema.PrepareRequestFieldMask(req.Select, model)
+	} else {
+		mask, wire, err = rt.Schema.PrepareJSONFieldMasks(req.Select, model)
+	}
 	if err == nil {
 		req.FieldMask = mask
 	}
-	return err
+	return wire, err
 }
 
 func newTraceRecord(r *http.Request, apiName string, selected []*selection.Field, startedAt time.Time, duration time.Duration, statusCode int) TraceRecord {

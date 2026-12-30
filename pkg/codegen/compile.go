@@ -2961,6 +2961,8 @@ func (c *compiler) compileLoad(b *strings.Builder, modelName string, args []*ast
 	fields := c.generator.writebackFields(source)
 	if fields == "" {
 		fields = c.compiledLoadSelection(args, source)
+	} else {
+		fields = selectStoredBatchProjection(c.storedBatchProjection(modelName), fields)
 	}
 
 	// Check if this is a PK load (no named args) or FK/multi-condition load
@@ -3002,13 +3004,13 @@ func (c *compiler) compileLoad(b *strings.Builder, modelName string, args []*ast
 	} else {
 		// Composite key: Post.load(userId: x, type: y)
 		// → app.loaders.PostByUserIdAndType.Load(ctx, PostByUserIdAndTypeKey{UserId: x, Type: y}, nil)
-		keyType := loaderName + "Key"
+		keyType := namedLoadKeyType(loaderName)
 		fmt.Fprintf(b, "app.loaders.%s.Load(ctx, %s{", loaderName, keyType)
 		for i, name := range names {
 			if i > 0 {
 				b.WriteString(", ")
 			}
-			fmt.Fprintf(b, "%s: %s", str.Capitalize(name), vals[i])
+			fmt.Fprintf(b, "%s: %s", namedLoadKeyField(names, name), vals[i])
 		}
 		fmt.Fprintf(b, "}, %s)", fields)
 	}
@@ -3018,17 +3020,30 @@ func (c *compiler) compiledLoadSelection(args []*ast.NamedArg, sources ...ast.Ex
 	if len(args) == 0 {
 		return "nil"
 	}
+	var plan string
+	if len(sources) != 0 {
+		model, _ := directLoadModel(sources[0])
+		plan = c.storedBatchProjection(model)
+	}
 	projection, exists := c.loadSelections[args[0]]
 	if !exists {
-		return "nil"
+		return selectStoredBatchProjection(plan, "nil")
+	}
+	if !projection.storedBatch && plan != "" {
+		projection.storedBatch = true
+		projection.logic = selectStoredBatchProjection(plan, projection.logic)
 	}
 	if c.responseAggregates != nil && len(sources) != 0 {
 		call, _ := sources[0].(*ast.CallExpr)
 		if demand := c.querySelections[call]; demand != nil {
-			return c.readSelection(call, demand, projection)
+			return c.readBatchSelection(call, demand, projection, plan)
 		}
 	}
-	return c.compiledProjectionSelection(projection)
+	return batchProjectionSelection(projection, c.clientSelection, plan)
+}
+
+func (c *compiler) storedBatchProjection(model string) string {
+	return c.generator.storedBatchProjectionName(model)
 }
 
 func (c *compiler) compiledProjectionSelection(projection loadProjection) string {
@@ -3036,13 +3051,18 @@ func (c *compiler) compiledProjectionSelection(projection loadProjection) string
 }
 
 func projectionSelection(projection loadProjection, client string) string {
+	return batchProjectionSelection(projection, client, "")
+}
+
+func batchProjectionSelection(projection loadProjection, client, plan string) string {
 	if !projection.client {
 		return projection.logic
 	}
 	if client == "" {
 		client = "req.Select"
 	}
-	return mergeReadSelection(projection, compiledClientSelection(projection, client))
+	selected := selectStoredBatchProjection(plan, compiledClientSelection(projection, client))
+	return mergeReadSelection(projection, selected)
 }
 
 func mergeReadSelection(projection loadProjection, client string) string {
@@ -3052,7 +3072,7 @@ func mergeReadSelection(projection loadProjection, client string) string {
 	if projection.logic == "[]*selection.Field{}" {
 		return client
 	}
-	if single := projection.singleColumn(); single != "" {
+	if single := projection.singleColumn(); single != "" && !projection.storedBatch {
 		return "selection.EnsureField(" + client + ", " + strconv.Quote(single) + ")"
 	}
 	return readSelectionMerge(client) + client + ", " + projection.logic + ")"

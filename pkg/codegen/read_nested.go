@@ -74,6 +74,10 @@ func (g *GeneratorContext) generateReadColumnar(b *strings.Builder, model *ast.M
 	}
 	// Every row in a columnar response shares the same set of decoded fields.
 	debug := g.debugColumns(model.Name)
+	owner := g.decodedOwnerState(model.Name)
+	if owner != nil {
+		fmt.Fprintf(b, "_ownerOutput := %s\n", owner.omissions(nil))
+	}
 	if debug != nil {
 		fmt.Fprintf(b, "_debugUnloaded := %s\n", debug.omissions(nil))
 	}
@@ -90,6 +94,11 @@ func (g *GeneratorContext) generateReadColumnar(b *strings.Builder, model *ast.M
 			continue
 		}
 		fmt.Fprintf(b, "case %d:\n", fid)
+		if owner != nil {
+			if slot, ok := owner.index[f.Name]; ok {
+				fmt.Fprintf(b, "_ownerOutput[%d] &^= %#x\n", slot/8, 1<<(slot%8))
+			}
+		}
 		if debug != nil {
 			if slot, ok := debug.index[f.Name]; ok {
 				fmt.Fprintf(b, "_debugUnloaded[%d] &^= %#x\n", slot/8, 1<<(slot%8))
@@ -111,6 +120,9 @@ func (g *GeneratorContext) generateReadColumnar(b *strings.Builder, model *ast.M
 	}
 	if debug != nil {
 		fmt.Fprintf(b, "for i := range items { items[i].%s = _debugUnloaded }\n", debug.marker)
+	}
+	if owner != nil {
+		fmt.Fprintf(b, "for i := range items { items[i].%s = _ownerOutput }\n", owner.marker)
 	}
 	b.WriteString("return items, nil\n}\n\n")
 }

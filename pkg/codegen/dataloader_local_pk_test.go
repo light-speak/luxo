@@ -206,7 +206,7 @@ api lookup(key: String): Product { return (Product.load(key) ?: throw error.NotF
 		t.Fatalf("cross-module loader endpoint flags: %+v", modules)
 	}
 	ctx := BuildEventContext(result.Files, "example.com/app")
-	if !ctx.remotePKModels["Product"] {
+	if !ctx.hasRemotePrimaryKey("Product") {
 		t.Fatal("owner lacks batch endpoint without an extension")
 	}
 	generator := mustNewGenerator(t, GeneratorConfig{Events: ctx})

@@ -244,7 +244,7 @@ func (g *errorDataGenerator) objectFieldPolicy(model string, field *ast.FieldDec
 		g.owner.modelDeclarations[model] != nil {
 		return local
 	}
-	owner := g.owner.events.modelFieldPolicies[model][field.Name]
+	owner := g.owner.events.remoteModels[model][field.Name]
 	switch {
 	case owner.omit:
 		return owner

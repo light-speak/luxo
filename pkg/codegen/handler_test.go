@@ -66,8 +66,8 @@ func TestInternalModelHandlerOwnership(t *testing.T) {
 	}{
 		{nil, false},
 		{&EventContext{}, false},
-		{&EventContext{remotePKModels: map[string]bool{"Other": true}}, false},
-		{&EventContext{remotePKModels: map[string]bool{"User": true}}, true},
+		{&EventContext{remoteModels: map[string]projectionFields{"Other": nil}}, false},
+		{&EventContext{remoteModels: map[string]projectionFields{"User": nil}}, true},
 	} {
 		generator := &GeneratorContext{events: sample.events}
 		if got := generator.needsInternalModelHandlers(result, models, nil); got != sample.want {
@@ -472,7 +472,7 @@ func TestGenerateRemoteNamedLoadHandlerSingleSoftKey(t *testing.T) {
 func TestGenerateFederationResolversUsesCanonicalListAndSelection(t *testing.T) {
 	generator := mustNewGenerator(t, GeneratorConfig{IDs: StableIDs{
 		APIs:        map[string]int{"svc:resolve:Post:userId": 43},
-		ModelFields: map[string]map[string]int{"Post": {"id": 1, "userId": 2, "title": 3}},
+		ModelFields: map[string]map[string]int{"Post": {"id": 1, "userId": 2, "title": 3, "reviewCount": 4}},
 	}})
 
 	post := &ast.ModelDecl{
@@ -481,6 +481,7 @@ func TestGenerateFederationResolversUsesCanonicalListAndSelection(t *testing.T) 
 			{Name: "id", Type: &ast.TypeRef{Name: "Int"}},
 			{Name: "userId", Type: &ast.TypeRef{Name: "Int"}},
 			{Name: "title", Type: &ast.TypeRef{Name: "String"}},
+			{Name: "reviewCount", Type: &ast.TypeRef{Name: "Int"}, Computed: &ast.ComputedField{Directives: []*ast.Directive{{Name: "count"}}}},
 			{Name: "projectId", Type: &ast.TypeRef{Name: "Int"}},
 			{Name: "project", Type: &ast.TypeRef{Name: "Project"}},
 		},
@@ -507,13 +508,15 @@ func TestGenerateFederationResolversUsesCanonicalListAndSelection(t *testing.T) 
 	if !strings.Contains(code, `Name: "keys", Type: "Int", IsList: true`) {
 		t.Errorf("resolver metadata must describe one canonical list param:\n%s", code)
 	}
-	if !strings.Contains(code, `fields := selectPostSQLColumns(req.Select)`) {
+	if !strings.Contains(code, `readResolvePostByUserId(ctx, app, keys, req.Select, MaxRelationDepth)`) ||
+		!strings.Contains(code, `fields := selectPostSQLColumns(selected)`) {
 		t.Errorf("resolver must map the decoded recursive selection to SQL columns:\n%s", code)
 	}
 	if !strings.Contains(code, `fields = append(fields, "\"user_id\"")`) {
 		t.Errorf("resolver must select its grouping key:\n%s", code)
 	}
-	if !strings.Contains(code, "resolvePostListRelations(ctx, app, rows, req.Select)") {
+	if !strings.Contains(code, "resolvePostComputedFields(ctx, app, rows, selected)") ||
+		!strings.Contains(code, "resolvePostListRelations(ctx, app, rows, selected, depth)") {
 		t.Errorf("resolver must populate selected nested relations:\n%s", code)
 	}
 }
@@ -549,7 +552,8 @@ func TestGenerateFederationResolversUsesExtendedModelPrimaryKeyType(t *testing.T
 	for _, want := range []string{
 		`ParamStringArray("keys")`,
 		`lux.NewStringField("\"product_sku\"").In(keys...)`,
-		`make(map[string][]*Review, len(keys))`,
+		`groupResolvedReviewByProductSku(rows, len(keys))`,
+		`make(map[string][]*Review, size)`,
 		`Name: "keys", Type: "String", IsList: true`,
 	} {
 		if !strings.Contains(code, want) {
@@ -3916,7 +3920,7 @@ func TestNestedComputedResolveSupportsScalarRelations(t *testing.T) {
 }
 
 func TestCollectBatchLoadModelsIncludesRemotePrimaryKeyModel(t *testing.T) {
-	generator := mustNewGenerator(t, GeneratorConfig{Events: &EventContext{remotePKModels: map[string]bool{"Post": true}}})
+	generator := mustNewGenerator(t, GeneratorConfig{Events: &EventContext{remoteModels: map[string]projectionFields{"Post": nil}}})
 	user := &ast.ModelDecl{Name: "User", Fields: []*ast.FieldDecl{{Name: "id", Type: &ast.TypeRef{Name: "Int"}, Directives: []*ast.Directive{{Name: "id"}}}}}
 	post := &ast.ModelDecl{Name: "Post"}
 	models := generator.collectBatchLoadModels([]*ast.ModelDecl{user}, []*ast.ModelDecl{user, post})

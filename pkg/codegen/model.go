@@ -34,6 +34,9 @@ func (g *GeneratorContext) generateModel(b *strings.Builder, m *ast.ModelDecl, e
 
 	g.writeStructFields(b, m.Name, effectiveFields, enums, true)
 	g.generateInstanceSaveState(b, m.Name)
+	if state := g.decodedOwnerState(m.Name); state != nil {
+		fmt.Fprintf(b, "\t%s [%d]byte\n", state.marker, state.width())
+	}
 	if g.aggregateSnapshots[m.Name] {
 		b.WriteString("\tluxoAggregateSnapshot bool\n")
 	}
@@ -118,8 +121,12 @@ func generateExtendStub(b *strings.Builder, ext *ast.ExtendDecl) {
 }
 
 func (g *GeneratorContext) generateExtendStub(b *strings.Builder, ext *ast.ExtendDecl, enumSets ...map[string]bool) {
-	fmt.Fprintf(b, "// %s is a stub for the external %s model (from extend).\n", ext.Name, ext.Name)
-	g.generateModel(b, g.extendStubModel(ext), firstBoolSet(enumSets))
+	g.writeExtendStub(b, g.extendStubModel(ext), firstBoolSet(enumSets))
+}
+
+func (g *GeneratorContext) writeExtendStub(b *strings.Builder, model *ast.ModelDecl, enums map[string]bool) {
+	fmt.Fprintf(b, "// %s is a stub for the external %s model (from extend).\n", model.Name, model.Name)
+	g.generateModel(b, model, enums)
 }
 
 // collectFieldInfos collects field info from declarations and measures column widths.

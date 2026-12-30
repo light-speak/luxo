@@ -207,11 +207,11 @@ func cloneEventContext(source *EventContext) *EventContext {
 		ModelIDField:      cloneStringMap(source.ModelIDField),
 		ModelFields:       cloneBoolSetMap(source.ModelFields),
 		remoteLoadCalls:   cloneLoadCalls(source.remoteLoadCalls),
-		remotePKModels:    cloneBoolMap(source.remotePKModels),
 		ModulePath:        source.ModulePath,
 	}
-	// The private policy catalog is immutable after BuildEventContext returns.
-	result.modelFieldPolicies = source.modelFieldPolicies
+	// The private projection indexes are immutable after BuildEventContext returns.
+	result.remoteModels = source.remoteModels
+	result.embeddedModels = source.embeddedModels
 	return result
 }
 

@@ -223,7 +223,7 @@ func (g *GeneratorContext) needsInternalModelHandlers(result *semantic.Result, m
 		}
 	}
 	for _, model := range models {
-		if g.events != nil && g.events.remotePKModels[model.Name] {
+		if g.events != nil && g.events.hasRemotePrimaryKey(model.Name) {
 			return true
 		}
 		for _, field := range model.Fields {
@@ -1459,28 +1459,27 @@ func (g *GeneratorContext) generateBatchLoadHandlers(b *strings.Builder, models 
 
 	for _, m := range models {
 		name := m.Name
-		tableName := g.sqlTable(name)
-		scanFn := "scan" + name
 		idType := modelIDTypeName(m)
 		idGoType := idGoType(m)
 		idColumn := g.sqlColumn(primaryKeyFieldName(m))
 		paramMethod := idArrayParamMethod(idType)
+		enums := firstBoolSet(enumSets)
+		if g.events != nil && g.events.embeddedModels[name].owner != nil {
+			load := "ReadEmbeddedBatch" + name
+			fmt.Fprintf(b, "// %s reads and hydrates a batch within the App's database context.\n", load)
+			fmt.Fprintf(b, "func (app *App) %s(ctx context.Context, keys []%s, selected []*selection.Field) ([]*%s, error) {\n", load, idGoType, name)
+			writePrimaryBatchSelection(b, name, idGoType, idColumn, "selected", "\t")
+			g.writeOwnedBatchRows(b, m, enums, "selected", "\t")
+			b.WriteString("\treturn rows, nil\n}\n\n")
+		}
 
 		fmt.Fprintf(b, "// handleBatchLoad%s handles svc:batchLoad:%s — batch load by PK for remote DataLoaders.\n", name, name)
 		fmt.Fprintf(b, "func handleBatchLoad%s(app *App) api.HandlerFunc {\n", name)
 		fmt.Fprintf(b, "\treturn func(ctx context.Context, req *api.Request) error {\n")
 		fmt.Fprintf(b, "\t\tkeys, err := req.Param%s(\"keys\")\n", paramMethod)
 		fmt.Fprintf(b, "\t\tif err != nil {\n\t\t\treturn err\n\t\t}\n")
-		fmt.Fprintf(b, "\t\tfields := select%sSQLColumns(req.Select)\n", name)
-		fmt.Fprintf(b, "\t\tconds := []lux.Condition{lux.New%s(%q).In(keys...)}\n", goTypeToCondField(idGoType), idColumn)
-		g.generateSoftDeleteCondition(b, isSoftDelete(m), "\t\t")
-		fmt.Fprintf(b, "\t\tquery, args := lux.BuildSelectSQL(%q, fields, conds, nil, 0, 0)\n", tableName)
-		fmt.Fprintf(b, "\t\trows, err := app.DB.QueryRows(ctx, %s, query, args...)\n", scanFn)
-		fmt.Fprintf(b, "\t\tif err != nil {\n\t\t\treturn err\n\t\t}\n")
-		writeComputedResolve(b, m, "rows", "\t\t")
-		if len(g.analyzeRelations(m, firstBoolSet(enumSets))) > 0 {
-			fmt.Fprintf(b, "\t\tif err := resolve%sListRelations(ctx, app, rows, req.Select); err != nil { return err }\n", name)
-		}
+		writePrimaryBatchSelection(b, name, idGoType, idColumn, "req.Select", "\t\t")
+		g.writeOwnedBatchRows(b, m, enums, "req.Select", "\t\t")
 		// Write response: binary array of models
 		writeBinaryAppend(b, "\t\t", "req.Buf.B", "codec.AppendArrayHeader(req.Buf.B, len(rows))", "return err")
 		fmt.Fprintf(b, "\t\tfor _, row := range rows {\n")
@@ -1506,6 +1505,34 @@ func (g *GeneratorContext) generateBatchLoadHandlers(b *strings.Builder, models 
 	b.WriteString("\treturn nil\n}\n\n")
 }
 
+func writePrimaryBatchSelection(b *strings.Builder, model, idType, idColumn, selected, indent string) {
+	writeStringParts(b, indent, "fields := select", model, "SQLColumns(", selected, ")\n")
+	writeStringParts(b, indent, "conds := []lux.Condition{lux.New", goTypeToCondField(idType), "(")
+	writeGoString(b, idColumn)
+	writeStringParts(b, ").In(keys...)}\n")
+}
+
+func (g *GeneratorContext) writeOwnedBatchRows(b *strings.Builder, model *ast.ModelDecl, enums map[string]bool, selected, indent string) {
+	result := "err"
+	if selected != "req.Select" {
+		result = "nil, err"
+	}
+	g.generateSoftDeleteCondition(b, isSoftDelete(model), indent)
+	writeStringParts(b, indent, "query, args := lux.BuildSelectSQL(")
+	writeGoString(b, g.sqlTable(model.Name))
+	writeStringParts(b, ", fields, conds, nil, 0, 0)\n")
+	writeStringParts(b, indent, "rows, err := app.DB.QueryRows(ctx, scan", model.Name, ", query, args...)\n")
+	writeStringParts(b, indent, "if err != nil { return ", result, " }\n")
+	if selected == "req.Select" {
+		writeComputedResolve(b, model, "rows", indent)
+	} else if modelHasComputedAggregates(model) {
+		writeStringParts(b, indent, "if err := resolve", model.Name, "ComputedFields(ctx, app, rows, ", selected, "); err != nil { return ", result, " }\n")
+	}
+	if len(g.analyzeRelations(model, enums)) > 0 {
+		writeStringParts(b, indent, "if err := resolve", model.Name, "ListRelations(ctx, app, rows, ", selected, "); err != nil { return ", result, " }\n")
+	}
+}
+
 func collectBatchLoadModels(crudModels, allModels []*ast.ModelDecl) []*ast.ModelDecl {
 	return defaultGenerator().collectBatchLoadModels(crudModels, allModels)
 }
@@ -1524,7 +1551,7 @@ func (g *GeneratorContext) collectBatchLoadModels(crudModels, allModels []*ast.M
 		return result
 	}
 	for _, model := range allModels {
-		if g.events.remotePKModels[model.Name] && !selected[model.Name] {
+		if g.events.hasRemotePrimaryKey(model.Name) && !selected[model.Name] {
 			selected[model.Name] = true
 			result = append(result, model)
 		}
@@ -1609,6 +1636,11 @@ func (g *GeneratorContext) generateRemoteNamedLoadHandler(b *strings.Builder, mo
 		}
 		b.WriteString("}\n\n")
 	}
+	enums := firstBoolSet(enumSets)
+	if g.events != nil && g.events.embeddedModels[model.Name].owner != nil {
+		g.writeEmbeddedNamedLoad(b, model, call, loaderName, enums)
+	}
+
 	fmt.Fprintf(b, "// %s handles %s.\n", handlerName, loadServiceName(call))
 	fmt.Fprintf(b, "func %s(app *App) api.HandlerFunc {\n", handlerName)
 	b.WriteString("\treturn func(ctx context.Context, req *api.Request) error {\n")
@@ -1622,24 +1654,8 @@ func (g *GeneratorContext) generateRemoteNamedLoadHandler(b *strings.Builder, mo
 			b.WriteString("\t\t}\n")
 		}
 	}
-	fmt.Fprintf(b, "\t\tfields := select%sSQLColumns(req.Select)\n", model.Name)
-	for _, argName := range call.argNames {
-		g.generateRequiredSQLField(b, g.sqlColumn(argName))
-	}
-	if len(call.argNames) == 1 {
-		fmt.Fprintf(b, "\t\tconds := []lux.Condition{lux.New%s(%q).In(%sKeys...)}\n",
-			goTypeToCondField(call.argTypes[0]), g.sqlColumn(call.argNames[0]), call.argNames[0])
-	} else {
-		g.generateCompositeLoadConditions(b, "\t\t", call, true)
-	}
-	g.generateSoftDeleteCondition(b, isSoftDelete(model), "\t\t")
-	fmt.Fprintf(b, "\t\tquery, args := lux.BuildSelectSQL(%q, fields, conds, nil, 0, 0)\n", g.sqlTable(model.Name))
-	fmt.Fprintf(b, "\t\trows, err := app.DB.QueryRows(ctx, scan%s, query, args...)\n", model.Name)
-	b.WriteString("\t\tif err != nil { return err }\n")
-	writeComputedResolve(b, model, "rows", "\t\t")
-	if len(g.analyzeRelations(model, firstBoolSet(enumSets))) > 0 {
-		fmt.Fprintf(b, "\t\tif err := resolve%sListRelations(ctx, app, rows, req.Select); err != nil { return err }\n", model.Name)
-	}
+	g.writeNamedBatchSelection(b, model.Name, call, "req.Select", "\t\t")
+	g.writeOwnedBatchRows(b, model, enums, "req.Select", "\t\t")
 	fmt.Fprintf(b, "\t\tgrouped := make(map[%s][]*%s, len(%sKeys))\n", keyType, model.Name, call.argNames[0])
 	b.WriteString("\t\tfor _, row := range rows {\n")
 	fmt.Fprintf(b, "\t\t\tkey := %s\n", loadKeyExpr(call, "row."))
@@ -1662,6 +1678,52 @@ func (g *GeneratorContext) generateRemoteNamedLoadHandler(b *strings.Builder, mo
 	b.WriteString("\t\treturn nil\n")
 	b.WriteString("\t}\n")
 	b.WriteString("}\n\n")
+}
+
+func (g *GeneratorContext) writeEmbeddedNamedLoad(b *strings.Builder, model *ast.ModelDecl, call loadCallInfo, loaderName string, enums map[string]bool) {
+	load := "ReadEmbeddedNamed" + loaderName
+	fmt.Fprintf(b, "// %s reads and hydrates a named batch within the App's database context.\n", load)
+	fmt.Fprintf(b, "func (app *App) %s(ctx context.Context, selected []*selection.Field", load)
+	for i, argName := range call.argNames {
+		fmt.Fprintf(b, ", %sKeys []%s", argName, call.argTypes[i])
+	}
+	private := embeddedPrivateLookup(model, call)
+	if private {
+		fmt.Fprintf(b, ", visit func(*%s, int) error", model.Name)
+	}
+	fmt.Fprintf(b, ") ([]*%s, error) {\n", model.Name)
+	g.writeNamedBatchSelection(b, model.Name, call, "selected", "\t")
+	g.writeOwnedBatchRows(b, model, enums, "selected", "\t")
+	if private {
+		writeEmbeddedNamedVisit(b, call, loaderName)
+	}
+	b.WriteString("\treturn rows, nil\n}\n\n")
+}
+
+// Resolve hidden grouping values to positions in the caller's original keys.
+func writeEmbeddedNamedVisit(b *strings.Builder, call loadCallInfo, loaderName string) {
+	keyType := call.argTypes[0]
+	if len(call.argNames) > 1 {
+		keyType = "load" + loaderName + "Key"
+	}
+	first := call.argNames[0]
+	fmt.Fprintf(b, "\tkeyIndexes := make(map[%s]int, len(%sKeys))\n", keyType, first)
+	fmt.Fprintf(b, "\tfor i := range %sKeys { keyIndexes[%s] = i }\n", first, requestLoadKeyExpr(call, keyType))
+	b.WriteString("\tfor _, row := range rows {\n")
+	fmt.Fprintf(b, "\t\tif index, ok := keyIndexes[%s]; ok {\n", loadKeyExpr(call, "row."))
+	b.WriteString("\t\t\tif err := visit(row, index); err != nil { return nil, err }\n\t\t}\n\t}\n")
+}
+
+func (g *GeneratorContext) writeNamedBatchSelection(b *strings.Builder, model string, call loadCallInfo, selected, indent string) {
+	fmt.Fprintf(b, "%sfields := select%sSQLColumns(%s)\n", indent, model, selected)
+	for _, argName := range call.argNames {
+		g.generateRequiredSQLField(b, g.sqlColumn(argName))
+	}
+	if len(call.argNames) == 1 {
+		fmt.Fprintf(b, "%sconds := []lux.Condition{lux.New%s(%q).In(%sKeys...)}\n", indent, goTypeToCondField(call.argTypes[0]), g.sqlColumn(call.argNames[0]), call.argNames[0])
+	} else {
+		g.generateCompositeLoadConditions(b, indent, call, true)
+	}
 }
 
 func loadKeyExpr(call loadCallInfo, prefix string) string {

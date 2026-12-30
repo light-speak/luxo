@@ -332,7 +332,7 @@ func (s *Server) processCallContext(ctx context.Context, conn io.Writer, envelop
 	req := api.GetRequest()
 	defer api.PutRequest(req)
 	decodeStarted := trace.Start()
-	if parseErr := s.registry.ParseBinaryRequestInto(envelope.body, req); parseErr != nil {
+	if parseErr := s.registry.ParseRPCRequestInto(envelope.body, req); parseErr != nil {
 		trace.Finish(decodeStarted, api.DebugSpanMeta{Name: "service.decode", Category: "service"})
 		return writeCallError(conn, 400, "BadRequest", parseErr.Error(), trace)
 	}

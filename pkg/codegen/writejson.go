@@ -20,6 +20,13 @@ func generateWriteJSONFile(result *semantic.Result, packageName string, enums ma
 }
 
 func (g *GeneratorContext) generateWriteJSONFile(result *semantic.Result, packageName string, enums map[string]bool) []byte {
+	if g.bindingSource != result && g.needsEmbeddedLoaders(result.Files) {
+		g = g.bindingContext(result, enums)
+	}
+	return g.generateWriteJSONFileWithBindings(result, packageName, enums, g.embeddedBindingSuffix(result, enums))
+}
+
+func (g *GeneratorContext) generateWriteJSONFileWithBindings(result *semantic.Result, packageName string, enums map[string]bool, embeddedSuffix string) []byte {
 	result = g.withoutValueAliases(result)
 	var models []*ast.ModelDecl
 	for _, file := range result.Files {
@@ -58,8 +65,6 @@ func (g *GeneratorContext) generateWriteJSONFile(result *semantic.Result, packag
 		}
 	}
 
-	var header strings.Builder
-	writeHeader(&header, packageName, "writejson.gen.go")
 	importDecls := append(append([]*ast.ModelDecl{}, models...), stubs...)
 	for _, file := range result.Files {
 		for _, t := range file.Types {
@@ -79,6 +84,10 @@ func (g *GeneratorContext) generateWriteJSONFile(result *semantic.Result, packag
 	}
 	g = depthContext.withCodecDepthNames(result, importDecls)
 	writers.GeneratorContext = *g
+	embedded := g.needsEmbeddedLoaders(result.Files)
+	if embedded {
+		writers.collectEmbeddedOutput(stubs, g.events.embeddedModels, embeddedPolicyStore+embeddedSuffix)
+	}
 	var input strings.Builder
 	// Each declaration emits both an object reader and a list reader, even
 	// when all fields are hidden. Reserve their fixed boilerplate together.
@@ -90,23 +99,30 @@ func (g *GeneratorContext) generateWriteJSONFile(result *semantic.Result, packag
 			g.generateReadIdentityInput(&input, declaration, enums, modelNames[declaration.Name])
 		}
 	}
-	writers.writeWriteJSONImports(&header, importDecls, generatedPackages(input.String()), helpers)
+	// Import discovery also prepares the typed visibility plans used below.
+	needs := writers.collectWriteJSONImportNeeds(importDecls)
 
 	var b strings.Builder
 	// Row and column codecs cover the same declarations as the JSON readers.
 	b.Grow(initialSourceSize(2 * int64(input.Len())))
+	needs.outputImports |= writers.writeEmbeddedOutputBindings(&b, stubs, enums, embeddedSuffix)
 	for _, m := range models {
 		writers.generateWriteLuxo(&b, m, enums, modelNames)
+		needs.outputImports |= writers.writeOwnerOutputPolicies(&b, m, enums)
 		g.generateReadLuxo(&b, m, enums)
 		g.generateReadColumnar(&b, m, enums)
 		writers.generateWriteColumnar(&b, m, enums, modelNames)
 	}
 
 	for _, s := range stubs {
-		writers.generateWriteLuxo(&b, s, enums, modelNames)
+		output := s
+		if embedded {
+			output = writers.embeddedOutputModel(s)
+		}
+		writers.generateWriteLuxo(&b, output, enums, modelNames)
 		g.generateReadLuxo(&b, s, enums)
 		g.generateReadColumnar(&b, s, enums)
-		writers.generateWriteColumnar(&b, s, enums, modelNames)
+		writers.generateWriteColumnar(&b, output, enums, modelNames)
 	}
 
 	// type declarations — generate WriteLuxo with VALUE receiver (can call on literal)
@@ -121,6 +137,9 @@ func (g *GeneratorContext) generateWriteJSONFile(result *semantic.Result, packag
 		}
 	}
 
+	var header strings.Builder
+	writeHeader(&header, packageName, "writejson.gen.go")
+	writers.writeWriteJSONImports(&header, needs, generatedPackages(input.String()), helpers)
 	return joinGeneratedSource(header.String(), input.String(), b.String(), helpers)
 }
 
@@ -151,14 +170,14 @@ func (g *GeneratorContext) extendStubModel(ext *ast.ExtendDecl) *ast.ModelDecl {
 
 // writeJSONImportNeeds tracks which imports writejson.gen.go requires.
 type writeJSONImportNeeds struct {
-	time    bool
-	json    bool
-	uuid    bool
-	decimal bool
-	strings bool
-	str     bool
-	math    bool
-	inline  generatedImports
+	time          bool
+	json          bool
+	uuid          bool
+	decimal       bool
+	strings       bool
+	str           bool
+	math          bool
+	outputImports generatedImports
 }
 
 func (w *writeJSONContext) scanWriteJSONImports(m *ast.ModelDecl, needs *writeJSONImportNeeds) {
@@ -182,7 +201,7 @@ func (w *writeJSONContext) scanWriteJSONImports(m *ast.ModelDecl, needs *writeJS
 		transform := findDirective(f.Directives, "transform")
 		if transform != nil && w.fieldTransforms[f] == "" && !fieldBodyPropagatesError(transform.Body) {
 			if expression := compileTransformDirectiveExpr(f, "value"); expression != "value" {
-				needs.inline |= generatedPackages(expression)
+				needs.outputImports |= generatedPackages(expression)
 			}
 		}
 		switch f.Type.Name {
@@ -226,25 +245,29 @@ func (w *writeJSONContext) scanVisibleImportNeeds(field *ast.FieldDecl, directiv
 	})
 	if typed {
 		plan := w.prepareVisibleCondition(field, directive, identity)
-		needs.inline |= generatedPackages(plan.code)
+		needs.outputImports |= generatedPackages(plan.code)
 	}
 }
 
 func writeWriteJSONImports(b *strings.Builder, declarations []*ast.ModelDecl, inputImports generatedImports, helperBodies ...string) {
-	(&writeJSONContext{}).writeWriteJSONImports(b, declarations, inputImports, helperBodies...)
+	w := &writeJSONContext{}
+	w.writeWriteJSONImports(b, w.collectWriteJSONImportNeeds(declarations), inputImports, helperBodies...)
 }
 
-func (w *writeJSONContext) writeWriteJSONImports(b *strings.Builder, declarations []*ast.ModelDecl, inputImports generatedImports, helperBodies ...string) {
+func (w *writeJSONContext) collectWriteJSONImportNeeds(declarations []*ast.ModelDecl) writeJSONImportNeeds {
 	var needs writeJSONImportNeeds
 	for _, m := range declarations {
 		w.scanWriteJSONImports(m, &needs)
 	}
+	return needs
+}
 
+func (w *writeJSONContext) writeWriteJSONImports(b *strings.Builder, needs writeJSONImportNeeds, inputImports generatedImports, helperBodies ...string) {
 	var helperBody string
 	if len(helperBodies) != 0 {
 		helperBody = helperBodies[0]
 	}
-	helperImports := generatedPackages(helperBody) | needs.inline
+	helperImports := generatedPackages(helperBody) | needs.outputImports
 	if needs.math {
 		helperImports |= generatedPackageBit("math")
 	}
@@ -255,7 +278,7 @@ func (w *writeJSONContext) writeWriteJSONImports(b *strings.Builder, declaration
 	b.WriteString("import (\n")
 	writeFieldFunctionExtraImports(b, helperImports)
 	for _, name := range []string{"bytes", "fmt"} {
-		if inputImports.has(name) || helperImports.has(name) {
+		if inputImports.has(name) || helperImports.has(name) || name == "fmt" && len(w.embeddedOutput) != 0 {
 			writeStringParts(b, "\t\"", name, "\"\n")
 		}
 	}
@@ -264,6 +287,14 @@ func (w *writeJSONContext) writeWriteJSONImports(b *strings.Builder, declaration
 	}
 	if needs.strings {
 		b.WriteString("\t\"strings\"\n")
+	}
+	if len(w.embeddedOutput) != 0 {
+		b.WriteByte('\t')
+		if name := w.embeddedAtomicName(); name != "atomic" {
+			b.WriteString(name)
+			b.WriteByte(' ')
+		}
+		b.WriteString("\"sync/atomic\"\n")
 	}
 	if needs.time {
 		b.WriteString("\t\"time\"\n")
@@ -287,7 +318,11 @@ func (w *writeJSONContext) writeWriteJSONImports(b *strings.Builder, declaration
 	}
 	b.WriteString(")\n\n")
 
-	// Suppress unused import warnings
+	writeWriteJSONImportGuards(b, needs)
+}
+
+// Optional inline serializers can eliminate the last reference to a type.
+func writeWriteJSONImportGuards(b *strings.Builder, needs writeJSONImportNeeds) {
 	var suppressions []string
 	if needs.time {
 		suppressions = append(suppressions, `var _ = time.RFC3339`)
@@ -337,10 +372,11 @@ func isArenaField(f *ast.FieldDecl, enums map[string]bool) bool {
 // Emits: var _arenaLen int; _arenaLen += len(...); ...
 // Always writes a totalStringLen prefix; returns whether any arena fields exist.
 func writeArenaLenCalc(b *strings.Builder, m *ast.ModelDecl, recv string, enums map[string]bool, masked bool, indent string) bool {
-	return defaultGenerator().writeArenaLenCalc(b, m, recv, enums, masked, indent, false)
+	w := writeJSONContext{GeneratorContext: *defaultGenerator(), enums: enums}
+	return w.writeArenaLenCalc(b, m, recv, enums, masked, indent, false)
 }
 
-func (g *GeneratorContext) writeArenaLenCalc(b *strings.Builder, m *ast.ModelDecl, recv string, enums map[string]bool, masked bool, indent string, compact bool) bool {
+func (g *writeJSONContext) writeArenaLenCalc(b *strings.Builder, m *ast.ModelDecl, recv string, enums map[string]bool, masked bool, indent string, compact bool) bool {
 	started := false
 	for _, f := range m.Fields {
 		if !isArenaField(f, enums) || hasDirective(f.Directives, "hidden") || hasDirective(f.Directives, "internal") {
@@ -358,7 +394,10 @@ func (g *GeneratorContext) writeArenaLenCalc(b *strings.Builder, m *ast.ModelDec
 		if masked {
 			condition = rowFieldSelected(fieldID, compact)
 		}
-		writeArenaFieldLength(b, indent, recv+"."+str.Capitalize(f.Name), condition, f.Type.Nullable, enums[f.Type.Name])
+		// A bound owner can omit or rewrite this field. Count the raw
+		// value only on unbound rows, without invoking any callback twice.
+		unboundOnly := masked && len(g.embeddedOutput) != 0 && g.embeddedOutput[f].exists()
+		writeArenaFieldLength(b, indent, recv+"."+str.Capitalize(f.Name), condition, f.Type.Nullable, enums[f.Type.Name], unboundOnly)
 	}
 	if started {
 		writeStringParts(b, indent, "buf.WriteLuxoVarint(uint64(_arenaLen))\n")
@@ -368,11 +407,15 @@ func (g *GeneratorContext) writeArenaLenCalc(b *strings.Builder, m *ast.ModelDec
 	return started
 }
 
-func writeArenaFieldLength(b *strings.Builder, indent, field, condition string, nullable, enum bool) {
+func writeArenaFieldLength(b *strings.Builder, indent, field, condition string, nullable, enum, unboundOnly bool) {
 	b.WriteString(indent)
 	guarded := condition != "" || nullable
 	if guarded {
-		writeStringParts(b, "if ", condition)
+		b.WriteString("if ")
+		if unboundOnly {
+			b.WriteString("_embeddedPolicies == nil && ")
+		}
+		b.WriteString(condition)
 		if nullable {
 			if condition != "" {
 				b.WriteString(" && ")
@@ -436,8 +479,16 @@ func (g *writeJSONContext) generateWriteLuxo(b *strings.Builder, m *ast.ModelDec
 	// directive-aware path even when the field mask is empty.
 	hasRelations := g.hasWriteRelation(m, enums)
 	compact := !hasRelations && g.useByteRowProjection(m)
+	store := g.embeddedModels[m.Name]
+	if store != "" {
+		writeStringParts(b, "\t_embeddedPolicies := ", store, ".Load()\n")
+	}
 	if !hasOutputDirectives(m) && !compact {
-		fmt.Fprintf(b, "\tif len(mask) == 0 {\n")
+		b.WriteString("\tif len(mask) == 0")
+		if store != "" {
+			writeStringParts(b, " && _embeddedPolicies == nil && ", recv, ".luxoOwnerOutput[0] & 1 == 0")
+		}
+		b.WriteString(" {\n")
 		g.writeArenaLenCalc(b, m, recv, enums, false, "\t\t", false)
 		g.generateWriteLuxoAllFields(b, m, recv, enums)
 		fmt.Fprintf(b, "\t\tbuf.B = append(buf.B, 0x00)\n")
@@ -475,7 +526,7 @@ func (g *writeJSONContext) generateWriteLuxo(b *strings.Builder, m *ast.ModelDec
 		}
 
 		// @visible: conditional field visibility based on identity
-		hasVisible := g.writeVisibleDirectiveWithEnums(b, f, enums)
+		hasVisible := g.writeVisibleDirectiveWithEnums(b, f, enums, recv)
 
 		goField := recv + "." + str.Capitalize(f.Name)
 		baseType := f.Type.Name
@@ -484,6 +535,7 @@ func (g *writeJSONContext) generateWriteLuxo(b *strings.Builder, m *ast.ModelDec
 			g.writeNestedRowField(b, f, fieldID, goField, "selectionMask", "\t\t", nestedModelTarget(f.Type.Name, modelSets), g.isModelReference(f.Type.Name))
 		} else {
 			// @transform: apply value transformation before writing
+			goField = g.writeProjectedValue(b, f, goField, "\t\t", recv)
 			goField = g.writeFieldTransform(b, f, goField, "		")
 
 			// @mask: apply masking before writing string fields
@@ -1025,8 +1077,9 @@ func writeVisibleDirectiveWithEnums(b *strings.Builder, f *ast.FieldDecl, enums 
 	return true
 }
 
-func (w *writeJSONContext) writeVisibleDirectiveWithEnums(b *strings.Builder, f *ast.FieldDecl, enums map[string]bool) bool {
+func (w *writeJSONContext) writeVisibleDirectiveWithEnums(b *strings.Builder, f *ast.FieldDecl, enums map[string]bool, receiver string) bool {
 	cond := w.writeVisibleConditionAt(b, f, enums, "\t")
+	cond = w.writeProjectedVisibility(b, f, cond, "\t", receiver)
 	if cond == "" {
 		return false
 	}

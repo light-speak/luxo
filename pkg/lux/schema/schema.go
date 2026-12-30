@@ -2,12 +2,16 @@ package schema
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
+	"math/bits"
 	"sort"
 
+	"github.com/light-speak/luxo/internal/rpcmask"
 	"github.com/light-speak/luxo/pkg/cachepolicy"
 	"github.com/light-speak/luxo/pkg/lux/codec"
+	luxerrors "github.com/light-speak/luxo/pkg/lux/errors"
 	"github.com/light-speak/luxo/pkg/lux/selection"
 )
 
@@ -586,10 +590,149 @@ func (m *Model) HasExtendFields() bool {
 // SelectToFieldMask converts a selection tree to the canonical recursive
 // binary selection mask. Unknown fields and invalid nested selections fail.
 func SelectToFieldMask(fields []*selection.Field, model *Model, schema *Schema) ([]byte, error) {
-	return selectToFieldMask(fields, model, schema, 0)
+	return selectToFieldMask(fields, model, schema, 0, nil)
 }
 
-func selectToFieldMask(fields []*selection.Field, model *Model, schema *Schema, depth int) ([]byte, error) {
+// SelectToBatchFieldMask creates a canonical selection for an internal batch
+// request. The caller can then encode it for the LRPC wire budget.
+func SelectToBatchFieldMask(fields []*selection.Field, model *Model, schema *Schema) ([]byte, error) {
+	return RemoteDefaults(nil).SelectToBatchFieldMask(fields, model, schema)
+}
+
+// PrepareRequestFieldMask resolves bare stored relations in the request-owned
+// selection and builds the effective mask used to write the response.
+func (s *Schema) PrepareRequestFieldMask(fields []*selection.Field, model *Model) ([]byte, error) {
+	return selectToFieldMask(fields, model, s, 0, &selectionMaskPreparation{expand: true})
+}
+
+// PrepareBoundedRequestFieldMask limits the effective projection of an
+// already decoded compact request. It checks mask size before allocating each
+// encoded node and bounds the default fields materialized for bare relations.
+func (s *Schema) PrepareBoundedRequestFieldMask(fields []*selection.Field, model *Model, limit int) ([]byte, error) {
+	preparation := selectionMaskPreparation{expand: true, remaining: &limit}
+	return selectToFieldMask(fields, model, s, 0, &preparation)
+}
+
+// PrepareJSONFieldMasks returns the effective mask and retains the original
+// wire mask only when the request contains a bare stored relation.
+func (s *Schema) PrepareJSONFieldMasks(fields []*selection.Field, model *Model) (effective, wire []byte, err error) {
+	var preparation selectionMaskPreparation
+	mask, err := selectToFieldMask(fields, model, s, 0, &preparation)
+	if err != nil || !preparation.bare {
+		return mask, nil, err
+	}
+	effective, err = s.PrepareRequestFieldMask(fields, model)
+	return effective, mask, err
+}
+
+// RemoteDefaults records the owner's sorted public column IDs. An extension
+// may expose a strict subset, so the local schema alone cannot prove that a
+// child selection can be represented by a bare relation on the next hop.
+type RemoteDefaults map[string][]int
+
+// SelectToFieldMask encodes a batch load without mutating shared selections.
+// The owner expands only exact matches; partial selections keep their children.
+func (d RemoteDefaults) SelectToFieldMask(fields []*selection.Field, model *Model, schema *Schema) ([]byte, error) {
+	return selectToFieldMask(fields, model, schema, 0, &selectionMaskPreparation{remote: d})
+}
+
+// SelectToBatchFieldMask applies the internal batch budget before building
+// each canonical node, including descendants outside the owner's schema.
+func (d RemoteDefaults) SelectToBatchFieldMask(fields []*selection.Field, model *Model, schema *Schema) ([]byte, error) {
+	remaining := rpcmask.ExpandedLimit
+	explicit := selectionMaskPreparation{remaining: &remaining}
+	preparation := selectionMaskPreparation{remote: d, remaining: &remaining, explicit: &explicit}
+	mask, err := selectToFieldMask(fields, model, schema, 0, &preparation)
+	if err == errSelectionMaskBudget {
+		message := fmt.Sprintf("field mask expansion exceeds limit %d", rpcmask.ExpandedLimit)
+		return nil, luxerrors.New("BadRequest", 400, message)
+	}
+	return mask, err
+}
+
+var errSelectionMaskBudget = errors.New("selection mask expansion exceeds its size limit")
+
+type selectionMaskPreparation struct {
+	expand    bool
+	bare      bool
+	remote    RemoteDefaults
+	remaining *int
+	explicit  *selectionMaskPreparation
+}
+
+// A service can have a narrower view of another module's fields. Once a
+// path leaves the receiving service, retain the explicit mask on every hop.
+func (p *selectionMaskPreparation) forField(s *Schema, parent *Model, field *Field) *selectionMaskPreparation {
+	if p == nil || p.remote == nil {
+		return p
+	}
+	if s == nil || !field.Relation || field.Type != FieldModel || field.Module != "" || s.Models[parent.Name] != parent {
+		return p.explicit
+	}
+	target := s.Models[field.TypeName]
+	if target == nil || parent.Module != target.Module || field.TargetModule != "" && field.TargetModule != target.Module {
+		return p.explicit
+	}
+	return p
+}
+
+// Only a stored model defines the default projection for a bare relation.
+func (p *selectionMaskPreparation) canProjectRelation(s *Schema, parent *Model, field *Field) bool {
+	return p != nil && field.Relation && field.Type == FieldModel && s != nil && s.Models[parent.Name] == parent
+}
+
+func (p *selectionMaskPreparation) childMask(s *Schema, parent *Model, field *Field, f *selection.Field, depth int) ([]byte, error) {
+	if p.canProjectRelation(s, parent, field) {
+		if len(f.Children) == 0 {
+			if p.expand {
+				return p.bareRelationMask(s, f, field, depth)
+			}
+			p.bare = true
+		} else if p.remote != nil && depth < codec.MaxSelectionDepth && p.remote.matches(s.Models[field.TypeName], f.Children) {
+			return nil, nil
+		}
+	}
+	if f.Children == nil {
+		return nil, nil
+	}
+	if (!field.Relation && field.Type != FieldSealed) || s == nil {
+		return nil, fmt.Errorf("field %s.%s does not support nested selection", parent.Name, f.Name)
+	}
+	nested := s.SelectionModel(field.TypeName)
+	if nested == nil {
+		return nil, fmt.Errorf("nested type %q for %s.%s is not registered", field.TypeName, parent.Name, f.Name)
+	}
+	return selectToFieldMask(f.Children, nested, s, depth, p)
+}
+
+func (d RemoteDefaults) matches(model *Model, fields []*selection.Field) bool {
+	ids := d[model.Name]
+	if len(ids) == 0 || len(fields) != len(ids) {
+		return false
+	}
+	// Keep the comparison independent of declaration and merge order. Check
+	// duplicates and unknown fields before skipping the recursive encoder.
+	selected := make(map[int]bool, len(fields))
+	for _, f := range fields {
+		mf := model.FieldByName(f.Name)
+		if mf == nil || f.Children != nil || !storedSelectionField(mf) || selected[mf.ID] {
+			return false
+		}
+		selected[mf.ID] = true
+	}
+	for i, id := range ids {
+		if !selected[id] || i > 0 && id <= ids[i-1] {
+			return false
+		}
+	}
+	return true
+}
+
+func storedSelectionField(field *Field) bool {
+	return !field.Relation && !field.Computed && field.Type != FieldModel && field.Type != FieldSealed
+}
+
+func selectToFieldMask(fields []*selection.Field, model *Model, schema *Schema, depth int, prepare *selectionMaskPreparation) ([]byte, error) {
 	if len(fields) == 0 {
 		return nil, nil // nil = select all
 	}
@@ -599,34 +742,31 @@ func selectToFieldMask(fields []*selection.Field, model *Model, schema *Schema, 
 	if depth >= codec.MaxSelectionDepth {
 		return nil, fmt.Errorf("selection depth exceeds 32")
 	}
-	var fieldMask []byte
-	children := make([]codec.SelectionMaskChild, 0)
-	seen := make(map[string]struct{}, len(fields))
+	// Small bitmaps and one nested relation fit on the stack. Only the
+	// encoded mask survives the call. Sparse IDs use the same checked growth.
+	var bitmap [8]byte
+	var child [1]codec.SelectionMaskChild
+	fieldMask, children := bitmap[:0], child[:0]
 	for _, f := range fields {
-		if _, exists := seen[f.Name]; exists {
-			return nil, fmt.Errorf("duplicate selected field %q on %s", f.Name, model.Name)
-		}
-		seen[f.Name] = struct{}{}
 		mf := model.FieldByName(f.Name)
 		if mf == nil {
 			return nil, fmt.Errorf("unknown selected field %q on %s", f.Name, model.Name)
+		}
+		// Registered fields have unique IDs. An empty bitmap means all
+		// fields to readers, but here it means no ID has been encoded yet.
+		if len(fieldMask) != 0 && codec.FieldMaskHas(fieldMask, mf.ID) {
+			return nil, fmt.Errorf("duplicate selected field %q on %s", f.Name, model.Name)
 		}
 		var err error
 		fieldMask, err = codec.FieldMaskSet(fieldMask, mf.ID)
 		if err != nil {
 			return nil, err
 		}
-		if f.Children == nil {
+		if f.Children == nil && !mf.Relation {
 			continue
 		}
-		if (!mf.Relation && mf.Type != FieldSealed) || schema == nil {
-			return nil, fmt.Errorf("field %s.%s does not support nested selection", model.Name, f.Name)
-		}
-		nested := schema.SelectionModel(mf.TypeName)
-		if nested == nil {
-			return nil, fmt.Errorf("nested type %q for %s.%s is not registered", mf.TypeName, model.Name, f.Name)
-		}
-		childMask, err := selectToFieldMask(f.Children, nested, schema, depth+1)
+		next := prepare.forField(schema, model, mf)
+		childMask, err := next.childMask(schema, model, mf, f, depth+1)
 		if err != nil {
 			return nil, err
 		}
@@ -634,5 +774,92 @@ func selectToFieldMask(fields []*selection.Field, model *Model, schema *Schema, 
 			children = append(children, codec.SelectionMaskChild{FieldID: mf.ID, Mask: childMask})
 		}
 	}
+	if prepare != nil && prepare.remaining != nil && !prepare.reserveNode(len(fieldMask), children) {
+		return nil, errSelectionMaskBudget
+	}
 	return codec.AppendSelectionMask(nil, fieldMask, children)
+}
+
+func (p *selectionMaskPreparation) reserveNode(bitmapSize int, children []codec.SelectionMaskChild) bool {
+	size := bitmapSize + selectionSizeBytes(bitmapSize)
+	// Child masks already reserved their bytes. Account here for the
+	// field ID and length added by this parent.
+	for _, child := range children {
+		size += selectionSizeBytes(child.FieldID) + selectionSizeBytes(len(child.Mask))
+	}
+	if size > *p.remaining {
+		return false
+	}
+	*p.remaining -= size
+	return true
+}
+
+func selectionSizeBytes(value int) int {
+	return max(1, (bits.Len(uint(value))+6)/7)
+}
+
+// A handwritten object field may refer to a registered DTO, which has
+// no stored columns to expand. A declared join still requires its model.
+func (s *Schema) plainObjectTarget(field *Field) bool {
+	dto := s.typeModels[field.TypeName]
+	return dto != nil && s.SelectionModel(field.TypeName) == dto &&
+		field.RelationKind == "" && field.Module == "" && field.TargetModule == "" &&
+		field.ForeignKey == "" && field.LocalKey == "" && field.RemoteKey == ""
+}
+
+// A registered model already identifies unique stored fields. Build the tree
+// and its leaf bitmap together instead of looking up each child by name again.
+func (p *selectionMaskPreparation) bareRelationMask(s *Schema, f *selection.Field, relation *Field, depth int) ([]byte, error) {
+	target := relation.TypeName
+	model := s.Models[target]
+	if model == nil && s.plainObjectTarget(relation) {
+		return nil, nil
+	}
+	if model == nil || s.SelectionModel(target) != model {
+		return nil, fmt.Errorf("relation model %q is not registered", target)
+	}
+	if depth >= codec.MaxSelectionDepth {
+		return nil, fmt.Errorf("selection depth exceeds 32")
+	}
+	count, highest := 0, 0
+	for i := range model.Fields {
+		field := &model.Fields[i]
+		if storedSelectionField(field) {
+			count++
+			highest = max(highest, field.ID)
+		}
+	}
+	if count == 0 {
+		return nil, fmt.Errorf("relation model %q requires explicit subfields", target)
+	}
+	if highest > codec.MaxSelectionFieldID {
+		return nil, codec.ErrInvalidSelectionField
+	}
+	size := (highest + 7) / 8
+	if p.remaining != nil && !p.reserveNode(size, nil) {
+		return nil, errSelectionMaskBudget
+	}
+	// Leave room for the length prefix. The codec writes the finished node
+	// back into this buffer even for a sparse, multi-byte length.
+	prefix := selectionSizeBytes(size)
+	dst := make([]byte, 0, prefix+size)
+	bitmap := dst[prefix:prefix]
+	nodes := make([]selection.Field, count)
+	selected := make([]*selection.Field, 0, count)
+	for i := range model.Fields {
+		field := &model.Fields[i]
+		if !storedSelectionField(field) {
+			continue
+		}
+		var err error
+		bitmap, err = codec.FieldMaskSet(bitmap, field.ID)
+		if err != nil {
+			return nil, err
+		}
+		node := &nodes[len(selected)]
+		node.Name = field.Name
+		selected = append(selected, node)
+	}
+	f.Children = selected
+	return codec.AppendSelectionMask(dst, bitmap, nil)
 }

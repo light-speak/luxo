@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/light-speak/luxo/pkg/lux/codec"
 	"github.com/light-speak/luxo/pkg/lux/errors"
 	"github.com/light-speak/luxo/pkg/lux/jsonutil"
 	"github.com/light-speak/luxo/pkg/lux/selection"
@@ -151,10 +152,11 @@ type Request struct {
 	Page          int                        // page number (default 1)
 	PageSize      int                        // page size (default 20)
 	BinaryMode    bool                       // true when X-Luxo-Mode: binary
-	FieldMask     []byte                     // binary field mask (binary mode)
+	FieldMask     []byte                     // effective field mask used by the response writer
 	ClientKey     string                     // transport-provided key for per-client policies
 	Internal      bool                       // trusted internal RPC dispatch; public-edge policies already ran
 	pageSizeSet   bool                       // true when pageSize was explicitly supplied
+	maskExpanded  bool                       // the canonical request body retains the wire mask
 
 	// Typed binary params and prepared JSON structured messages share inline storage.
 	// paramSlots stores values by index (position in API param list)
@@ -725,6 +727,25 @@ func (r *Request) BinaryRequest() []byte {
 // BinaryParams returns the canonical parameter fields including the end marker.
 func (r *Request) BinaryParams() []byte {
 	return r.binaryParams
+}
+
+// HasSeparateWireMask reports whether FieldMask contains a decoded or
+// expanded projection. A local JSON call has no forwarding frame.
+// Equal mask lengths do not imply the same selection.
+func (r *Request) HasSeparateWireMask() bool { return r.maskExpanded }
+
+// WireFieldMask returns the original mask of a canonical request prepared for
+// forwarding. Internal batch requests may retain their compact LRPC mask.
+func (r *Request) WireFieldMask() []byte {
+	if !r.maskExpanded {
+		return r.FieldMask
+	}
+	_, apiBytes := codec.ReadVarint(r.binaryRequest, 0)
+	length, sizeBytes := codec.ReadVarint(r.binaryRequest, apiBytes)
+	start := apiBytes + sizeBytes
+	end := start + int(length)
+	// A borrowed mask must not expose parameter bytes as spare capacity.
+	return r.binaryRequest[start:end:end]
 }
 
 // Small requests retain inline storage. Only larger registered schemas allocate.

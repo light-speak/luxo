@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/bits"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/light-speak/luxo/internal/decimaltext"
+	"github.com/light-speak/luxo/internal/rpcmask"
 	"github.com/light-speak/luxo/pkg/lux"
 	"github.com/light-speak/luxo/pkg/lux/codec"
 	"github.com/light-speak/luxo/pkg/lux/datetime"
@@ -57,7 +59,7 @@ type BinaryMessage []byte
 // BinaryMessages is a list of length-delimited structured Luxo values.
 type BinaryMessages [][]byte
 
-const maxFieldMaskSize = 10 * 1024 // Entire encoded selection tree, not the per-level field ID limit.
+const maxFieldMaskSize = rpcmask.WireLimit // Entire encoded selection tree, not the per-level field ID limit.
 
 const (
 	// BinaryFiltersFieldID and BinarySortersFieldID are reserved request TLV
@@ -122,6 +124,16 @@ func (r *APIRegistry) ParseBinaryRequest(body []byte) (*Request, error) {
 // ParseBinaryRequestInto decodes a binary request into reusable storage.
 // The destination is reset before decoding so pooled requests cannot leak state.
 func (r *APIRegistry) ParseBinaryRequestInto(body []byte, req *Request) error {
+	return r.parseBinaryRequestInto(body, req, false)
+}
+
+// ParseRPCRequestInto also accepts the compact mask of a generated internal
+// batch request. Only the unary LRPC transport uses this entry point.
+func (r *APIRegistry) ParseRPCRequestInto(body []byte, req *Request) error {
+	return r.parseBinaryRequestInto(body, req, true)
+}
+
+func (r *APIRegistry) parseBinaryRequestInto(body []byte, req *Request, rpc bool) error {
 	if req == nil {
 		return fmt.Errorf("nil binary request destination")
 	}
@@ -129,7 +141,8 @@ func (r *APIRegistry) ParseBinaryRequestInto(body []byte, req *Request) error {
 	if len(body) == 0 {
 		return fmt.Errorf("empty binary request")
 	}
-	plan, fields, fieldMask, off, err := r.parseBinaryHeader(body)
+	var maskExpanded bool
+	plan, fields, fieldMask, off, err := r.parseBinaryHeader(body, &maskExpanded, rpc)
 	if err != nil {
 		return err
 	}
@@ -160,6 +173,7 @@ func (r *APIRegistry) ParseBinaryRequestInto(body []byte, req *Request) error {
 	}
 	req.binaryRequest = body
 	req.binaryParams = body[off:]
+	req.maskExpanded = maskExpanded
 
 	return nil
 }
@@ -195,7 +209,7 @@ func validateRequiredParams(req *Request, definition *schema.API) error {
 	return nil
 }
 
-func (r *APIRegistry) parseBinaryHeader(body []byte) (*binaryAPIPlan, []*selection.Field, []byte, int, error) {
+func (r *APIRegistry) parseBinaryHeader(body []byte, expanded *bool, rpc bool) (*binaryAPIPlan, []*selection.Field, []byte, int, error) {
 	apiID, n := codec.ReadVarint(body, 0)
 	if n <= 0 {
 		return nil, nil, nil, 0, fmt.Errorf("invalid API ID varint")
@@ -225,12 +239,53 @@ func (r *APIRegistry) parseBinaryHeader(body []byte) (*binaryAPIPlan, []*selecti
 	if maskEnd > len(body) {
 		return nil, nil, nil, 0, fmt.Errorf("field mask exceeds body")
 	}
-	mask := body[off:maskEnd]
+	mask := body[off:maskEnd:maskEnd]
+	var compact bool
 	if _, _, valid := codec.SplitSelectionMask(mask); !valid {
-		return nil, nil, nil, 0, fmt.Errorf("invalid recursive field mask")
+		if !rpc || !rpcmask.IsEncoded(mask) || !compactBatchAPI(plan.definition) {
+			return nil, nil, nil, 0, fmt.Errorf("invalid recursive field mask")
+		}
+		var err error
+		mask, err = r.decodeBatchFieldMask(plan.definition.ReturnType, mask)
+		if err != nil {
+			return nil, nil, nil, 0, err
+		}
+		compact = true
 	}
-	fields, err := r.decodeFieldMask(plan.name, mask)
+	fields, mask, err := r.prepareBinaryFieldMask(plan.name, mask, expanded, compact)
+	if compact && err == nil {
+		*expanded = true
+	}
 	return plan, fields, mask, maskEnd, err
+}
+
+func compactBatchAPI(definition *schema.API) bool {
+	if definition == nil || !definition.Internal || definition.Stream || !definition.ReturnList || definition.ReturnType == "" {
+		return false
+	}
+	if target, ok := strings.CutPrefix(definition.Name, "svc:batchLoad:"); ok {
+		return target == definition.ReturnType
+	}
+	target, ok := strings.CutPrefix(definition.Name, "svc:load:")
+	if !ok {
+		return false
+	}
+	model, fields, named := strings.Cut(target, ":")
+	return named && fields != "" && model == definition.ReturnType
+}
+
+func (r *APIRegistry) decodeBatchFieldMask(model string, mask []byte) ([]byte, error) {
+	if r.schema.Models[model] == nil {
+		return nil, fmt.Errorf("compact batch field mask requires a stored return model")
+	}
+	decoded, err := rpcmask.Decode(mask)
+	if err != nil {
+		return nil, err
+	}
+	if _, _, valid := codec.SplitSelectionMask(decoded); !valid {
+		return nil, fmt.Errorf("invalid recursive field mask")
+	}
+	return decoded, nil
 }
 
 type binaryParamDecoder struct {
@@ -357,19 +412,42 @@ func (d *binaryParamDecoder) decodeParam(fieldID uint64) error {
 }
 
 func (r *APIRegistry) decodeFieldMask(apiName string, mask []byte) ([]*selection.Field, error) {
+	return decodeFieldMask(mask, r.fieldMaskModel(apiName), r.schema, 0)
+}
+
+func (r *APIRegistry) fieldMaskModel(apiName string) *schema.Model {
 	if r.schema == nil {
-		return nil, nil
+		return nil
 	}
 	apiMeta := r.schema.APIs[apiName]
 	if apiMeta == nil || apiMeta.ReturnType == "" {
-		return nil, nil
+		return nil
 	}
-	model := r.schema.SelectionModel(apiMeta.ReturnType)
-	return decodeFieldMask(mask, model, r.schema, 0)
+	return r.schema.SelectionModel(apiMeta.ReturnType)
+}
+
+func (r *APIRegistry) prepareBinaryFieldMask(apiName string, mask []byte, expanded *bool, compact bool) ([]*selection.Field, []byte, error) {
+	model := r.fieldMaskModel(apiName)
+	var bare bool
+	fields, err := decodeSelection(mask, model, r.schema, 0, &bare)
+	if err != nil || !bare {
+		return fields, mask, err
+	}
+	if compact {
+		mask, err = r.schema.PrepareBoundedRequestFieldMask(fields, model, rpcmask.ExpandedLimit)
+	} else {
+		mask, err = r.schema.PrepareRequestFieldMask(fields, model)
+	}
+	*expanded = err == nil
+	return fields, mask, err
 }
 
 // decodeFieldMask converts a recursive binary selection mask to a selection tree.
 func decodeFieldMask(mask []byte, model *schema.Model, schemas *schema.Schema, depth int) ([]*selection.Field, error) {
+	return decodeSelection(mask, model, schemas, depth, nil)
+}
+
+func decodeSelection(mask []byte, model *schema.Model, schemas *schema.Schema, depth int, bare *bool) ([]*selection.Field, error) {
 	if model == nil {
 		return nil, nil
 	}
@@ -388,14 +466,15 @@ func decodeFieldMask(mask []byte, model *schema.Model, schemas *schema.Schema, d
 		// A validated canonical bitmap ends in a nonzero byte.
 		last := len(fieldMask) - 1
 		id := last*8 + bits.TrailingZeros8(fieldMask[last]) + 1
-		return allocateSingleSelectedField(model, id, schemas)
+		return allocateSingleSelectedField(model, id, schemas, bare)
 	}
 	// Only nested selections need an ID index; scalar-only masks never use it.
 	var selectedByID map[int]*selection.Field
 	if len(children) > 0 {
 		selectedByID = make(map[int]*selection.Field)
 	}
-	fields, err := allocateSelectedFields(fieldMask, count, model, selectedByID, schemas)
+	trackBare := bare != nil
+	fields, bareCount, err := allocateSelectedFields(fieldMask, count, model, selectedByID, schemas, trackBare)
 	if err != nil {
 		return nil, err
 	}
@@ -414,22 +493,28 @@ func decodeFieldMask(mask []byte, model *schema.Model, schemas *schema.Schema, d
 		if nested == nil {
 			return nil, fmt.Errorf("field mask nested type %q is not registered", field.TypeName)
 		}
-		nestedFields, err := decodeFieldMask(children[off:end], nested, schemas, depth+1)
+		nestedFields, err := decodeSelection(children[off:end], nested, schemas, depth+1, bare)
 		if err != nil {
 			return nil, err
 		}
 		selected.Children = nestedFields
+		if trackBare && field.Relation && field.Type == schema.FieldModel {
+			bareCount--
+		}
 		off = end
+	}
+	if bareCount > 0 && schemas != nil && schemas.Models[model.Name] == model {
+		*bare = true
 	}
 	return fields, nil
 }
 
-func allocateSelectedFields(mask []byte, count int, model *schema.Model, relations map[int]*selection.Field, schemas *schema.Schema) ([]*selection.Field, error) {
+func allocateSelectedFields(mask []byte, count int, model *schema.Model, relations map[int]*selection.Field, schemas *schema.Schema, trackBare bool) ([]*selection.Field, int, error) {
 	// Each request owns one contiguous node block and its pointer view. Neither
 	// the registered schema nor another decoded tree shares mutable nodes.
 	nodes := make([]selection.Field, count)
 	fields := make([]*selection.Field, count)
-	matched := 0
+	matched, bareCount := 0, 0
 	modelFields := model.Fields
 	for i := range modelFields {
 		field := &modelFields[i]
@@ -437,7 +522,7 @@ func allocateSelectedFields(mask []byte, count int, model *schema.Model, relatio
 			continue
 		}
 		if matched == count {
-			return nil, fmt.Errorf("field mask for %s matches duplicate schema field IDs", model.Name)
+			return nil, 0, fmt.Errorf("field mask for %s matches duplicate schema field IDs", model.Name)
 		}
 		selected := &nodes[matched]
 		selected.Name = field.Name
@@ -450,15 +535,18 @@ func allocateSelectedFields(mask []byte, count int, model *schema.Model, relatio
 			if relations != nil {
 				relations[field.ID] = selected
 			}
+			if trackBare && field.Relation && field.Type == schema.FieldModel {
+				bareCount++
+			}
 		}
 	}
 	if matched != count {
-		return nil, fmt.Errorf("field mask for %s contains an unknown field ID", model.Name)
+		return nil, 0, fmt.Errorf("field mask for %s contains an unknown field ID", model.Name)
 	}
-	return fields, nil
+	return fields, bareCount, nil
 }
 
-func allocateSingleSelectedField(model *schema.Model, id int, schemas *schema.Schema) ([]*selection.Field, error) {
+func allocateSingleSelectedField(model *schema.Model, id int, schemas *schema.Schema, bare *bool) ([]*selection.Field, error) {
 	var match *schema.Field
 	for i := range model.Fields {
 		field := &model.Fields[i]
@@ -476,6 +564,9 @@ func allocateSingleSelectedField(model *schema.Model, id int, schemas *schema.Sc
 	field := &selection.Field{Name: match.Name}
 	if (match.Relation || match.Type == schema.FieldSealed) && binaryImplicitChild(model, match, schemas) {
 		field.Children = []*selection.Field{}
+		if bare != nil && match.Relation && match.Type == schema.FieldModel && schemas != nil && schemas.Models[model.Name] == model {
+			*bare = true
+		}
 	}
 	return []*selection.Field{field}, nil
 }
@@ -486,7 +577,7 @@ func binaryImplicitChild(model *schema.Model, field *schema.Field, schemas *sche
 	if field.Type != schema.FieldModel || schemas == nil {
 		return true
 	}
-	if schemas.Types[model.Name] != nil {
+	if schemas.Types[model.Name] != nil && schemas.Models[model.Name] != model {
 		return false
 	}
 	return len(schemas.Sealeds) == 0 || schemas.Models[model.Name] != nil ||

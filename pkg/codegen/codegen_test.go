@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/semantic"
@@ -1271,6 +1272,62 @@ func TestExtendStubDedup(t *testing.T) {
 	code := string(src)
 	if strings.Count(code, "type Project struct") > 1 {
 		t.Error("Project struct should appear only once")
+	}
+}
+
+func TestEmbeddedOutputUsesOnlyTheSelectedOwners(t *testing.T) {
+	owner := parseStreamEnumSource(t, "origin/billing/line.luxo", "model Line @noTime { id: Int @id label: String @transform { it.uppercase() } }")
+	label := &ast.FieldDecl{Name: "label", Type: &ast.TypeRef{Name: "String"}}
+	other := &ast.FieldDecl{Name: "label", Type: &ast.TypeRef{Name: "String"}}
+	stubs := []*ast.ModelDecl{
+		{Name: "Line", Fields: []*ast.FieldDecl{label}},
+		{Name: "Note", Fields: []*ast.FieldDecl{other}},
+	}
+	w := writeJSONContext{}
+	w.ids.ModelFields = map[string]map[string]int{"Line": {"label": 2}, "Note": {"label": 2}}
+	w.collectEmbeddedOutput(stubs, nil, embeddedPolicyStore)
+	if w.embeddedOutput != nil || w.embeddedModels != nil {
+		t.Fatal("a projection without owner policies reserved callbacks")
+	}
+	// Only the parent owns a relation. Its nested rows still need their own output rules.
+	w.collectEmbeddedOutput(stubs, map[string]embeddedProjection{
+		"Invoice": {owner: &ast.ModelDecl{Name: "Invoice"}},
+		"Line":    {outputFields: map[string]*ast.FieldDecl{"label": owner.Models[0].Fields[1]}},
+	}, embeddedPolicyStore)
+	if !w.embeddedOutput[label].value || w.embeddedModels["Line"] != embeddedPolicyStore || w.embeddedOutput[other].exists() || w.embeddedModels["Note"] != "" {
+		t.Fatalf("output policies leaked or disappeared: %v", w.embeddedModels)
+	}
+}
+
+func TestEventContextProjectionFootprint(t *testing.T) {
+	// EventContext is allocated even when a project has no remote projections.
+	const budget = 16 * unsafe.Sizeof(uintptr(0))
+	if size := unsafe.Sizeof(EventContext{}); size > budget {
+		t.Fatalf("base event context uses %d bytes, want at most %d", size, budget)
+	}
+}
+
+func TestLoaderInputsFootprint(t *testing.T) {
+	// The binding pass retains these inputs even when generation stops before emitting loaders.
+	const budget = 14 * unsafe.Sizeof(uintptr(0))
+	if size := unsafe.Sizeof(dataLoaderInputs{}); size > budget {
+		t.Fatalf("loader inputs use %d bytes, want at most %d", size, budget)
+	}
+}
+
+func TestEventContextRemoteKeyKeepsOwnerPolicies(t *testing.T) {
+	files := []*ast.File{
+		parseStreamEnumSource(t, "origin/owner/models.luxo", "model Vault @noTime { id: Int @id code: String @encrypt }"),
+		parseStreamEnumSource(t, "origin/reader/query.luxo", "extend Vault { code: String } api read(id: Int): Vault? { return Vault.load(id) }"),
+	}
+	for _, full := range []bool{false, true} {
+		events := buildEventContext(files, "", countProjectDeclarations(files), full)
+		// A direct load may register the same key again after indexing an extension.
+		events.markRemotePrimaryKey("Vault")
+		g := mustNewGenerator(t, GeneratorConfig{Events: events})
+		if !g.projectionFields("Vault")["code"].encrypted {
+			t.Fatalf("owner encryption policy lost on repeated registration (full=%t)", full)
+		}
 	}
 }
 
