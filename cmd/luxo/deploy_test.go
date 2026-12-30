@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -38,6 +39,7 @@ func TestDeployEmptyModulesRejectExistingGeneratedArtifacts(t *testing.T) {
 			if tc.customizeChart {
 				writeCoverageFile(t, "deploy/helm/Chart.yaml", "apiVersion: v2\nname: customized\nversion: 0.1.0\n")
 				writeCoverageFile(t, "deploy/helm/values.yaml", "# deployment-specific values\n")
+				writeCoverageFile(t, "deploy/helm/values.schema.json", "{}\n")
 			}
 			before := addProjectSnapshot(t)
 			output, err := captureCLIResponse(t, func() error { return runDeploy(nil, []string{tc.target}) })
@@ -56,6 +58,7 @@ func TestDeployEmptyModulesKeepsHandwrittenArtifacts(t *testing.T) {
 	writeCoverageFile(t, "docker-compose.yml", "services: {}\n")
 	writeCoverageFile(t, "deploy/helm/Chart.yaml", "apiVersion: v2\nname: handwritten\nversion: 0.1.0\n")
 	writeCoverageFile(t, "deploy/helm/values.yaml", "retries: 3\n")
+	writeCoverageFile(t, "deploy/helm/values.schema.json", "{}\n")
 	const marker = codegen.HelmGeneratedFileComment + "\n"
 	writeCoverageFile(t, "deploy/helm/templates/other.yaml", marker)
 	writeCoverageFile(t, "deploy/helm/templates/module-custom-job.yaml", marker)
@@ -918,7 +921,7 @@ func TestDeployComposeRecoversAfterPreparedIgnoreLookupFailure(t *testing.T) {
 	writeCoverageFile(t, composeDockerIgnore, "cached/\n"+composeEnvironmentRules)
 	writeCoverageFile(t, composeDockerfile, "FROM previous\n")
 	writeCoverageFile(t, composeYAML, "services: {}\n")
-	deploy, err := planComposeDeployment()
+	deploy, err := planComposeDeployment(openPublicationTestRoot(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1459,11 +1462,13 @@ func TestDeployHelmFilesystemPermissionFailuresKeepPreviousChart(t *testing.T) {
 		{"read-only chart", chart, 0400},
 		{"unreadable templates directory", templates, 0100},
 		{"unreadable retired template", stale, 0000},
+		{"unreadable module settings schema", "deploy/helm/values.schema.json", 0000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prepareDeployProject(t, "example.com/deploy-probe")
 			writeCoverageFile(t, chart, "apiVersion: v2\nname: original\n")
 			writeCoverageFile(t, stale, codegen.HelmGeneratedFileComment+"\nkind: Service\n")
+			writeCoverageFile(t, "deploy/helm/values.schema.json", codegen.HelmValuesSchemaHeader+"\n\"type\":\"object\"}\n")
 			before := addProjectSnapshot(t)
 			if !t.Run("blocked", func(t *testing.T) {
 				restrictCoveragePath(t, filepath.FromSlash(tc.path), tc.mode)
@@ -1887,4 +1892,269 @@ func TestDeployInvalidModulePathPreservesProject(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestComposeUsesRetainedDirectoryNamesOnlyForTheSamePath(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	root := openPublicationTestRoot(t)
+	for _, dir := range []string{"Lucis/MODULES/app", "Lucis/Gateway", "Lucis/POST"} {
+		if err := root.MkdirAll(filepath.FromSlash(dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := root.Stat("lucis")
+	caseSensitive := errors.Is(err, os.ErrNotExist)
+	if err != nil && !caseSensitive {
+		t.Fatal(err)
+	}
+	if caseSensitive {
+		// Keep the old spelling and the new one as distinct directories.
+		for _, dir := range []string{"lucis/modules/app", "lucis/Gateway", "lucis/POST", "lucis/Post"} {
+			if err := root.MkdirAll(filepath.FromSlash(dir), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	index := composeEntryIndex{root: root}
+	for _, tc := range []struct{ requested, retained string }{
+		{"lucis/modules/App", "Lucis/MODULES/app"},
+		{"lucis/gateway", "Lucis/Gateway"},
+		{"lucis/Post", "Lucis/POST"},
+		{"lucis/missing", "Lucis/missing"},
+	} {
+		want := tc.retained
+		if caseSensitive {
+			want = tc.requested
+		}
+		for range 2 {
+			got, err := index.directory(tc.requested)
+			if err != nil || got != want {
+				t.Errorf("requested %q: got %q, %v; want %q", tc.requested, got, err, want)
+			}
+		}
+	}
+}
+
+func TestComposeEntryLookupIsIndependentOfSiblingCount(t *testing.T) {
+	for _, count := range []int{16, 17} {
+		entries := []string{"ItEm", "İtem"}
+		for i := len(entries); i < count; i++ {
+			entries = append(entries, fmt.Sprintf("worker%d", i))
+		}
+		for range 2 {
+			names := indexComposeEntries(slices.Clone(entries))
+			if got := names.lookup("ITEM"); got != "ItEm" {
+				t.Errorf("%d entries: got %q, want ItEm", count, got)
+			}
+			aliases := indexComposeEntries(append(slices.Clone(entries), "item"))
+			if got := aliases.lookup("ItEm"); got != "ItEm" {
+				t.Errorf("%d entries: lost exact spelling %q", count, got)
+			}
+			slices.Reverse(entries)
+		}
+	}
+}
+
+func TestComposeEntryExactSpellingReusesDirectoryListing(t *testing.T) {
+	for _, siblings := range []int{1, 64} {
+		t.Run(fmt.Sprintf("%d", siblings), func(t *testing.T) {
+			enterCacheGenerationScratch(t)
+			root := openPublicationTestRoot(t)
+			for i := range siblings {
+				if err := root.MkdirAll(filepath.Join("lucis", fmt.Sprintf("Store%d", i)), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			index := composeEntryIndex{root: root}
+			const want = "lucis/Store0"
+			var got string
+			var err error
+			allocs := testing.AllocsPerRun(20, func() { got, err = index.directory(want) })
+			if got != want || err != nil || allocs != 0 {
+				t.Fatalf("exact spelling = %q, err = %v, allocations = %v", got, err, allocs)
+			}
+			candidate := "lucis/STORE0"
+			if _, err := root.Stat(filepath.FromSlash(candidate)); err == nil {
+				candidate = want
+			} else if !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if got, err := index.directory("lucis/STORE0"); err != nil || got != candidate {
+					t.Fatalf("retained spelling = %q, %v, want %q", got, err, candidate)
+				}
+				if got, err := index.directory("lucis/missing"); err != nil || got != "lucis/missing" {
+					t.Fatalf("missing entry = %q, %v", got, err)
+				}
+			}
+		})
+	}
+}
+
+func TestComposeEntryLookupFailureDoesNotPublish(t *testing.T) {
+	prepareDeployProject(t, "example.com/project")
+	writeCoverageFile(t, "lucis", "not a directory\n")
+	writeCoverageFile(t, composeDockerfile, "existing\n")
+	if _, err := captureCLIResponse(t, runDeployCompose); err == nil || !strings.Contains(err.Error(), "lucis") {
+		t.Fatalf("invalid source layout was accepted: %v", err)
+	}
+	assertPublicationContent(t, composeDockerfile, "existing\n")
+	if _, err := os.Stat(composeYAML); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Compose output published after lookup failure: %v", err)
+	}
+}
+
+func TestComposeEntryObservationErrors(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	if err := os.Mkdir("Lucis", 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("lookup", func(t *testing.T) {
+		root, err := os.OpenRoot(".")
+		if err != nil {
+			t.Fatal(err)
+		}
+		index := composeEntryIndex{root: root}
+		if _, err := index.names("."); err != nil {
+			t.Fatal(err)
+		}
+		if err := root.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := index.directory("lucis/app"); err == nil {
+			t.Fatal("ignored failure while checking the requested directory")
+		}
+		if _, err := index.names("Lucis"); err == nil {
+			t.Fatal("ignored failure while opening the parent")
+		}
+	})
+	t.Run("listed directory removed", func(t *testing.T) {
+		index := composeEntryIndex{root: openPublicationTestRoot(t)}
+		if _, err := index.sameDirectory("Lucis", "removed"); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("ignored vanished directory: %v", err)
+		}
+		if same, err := index.sameDirectory("missing", "Lucis"); err != nil || same {
+			t.Fatalf("redirected absent directory: same=%v, err=%v", same, err)
+		}
+	})
+}
+
+func BenchmarkCLIComposePlan(b *testing.B) {
+	for _, count := range []int{1, 16} {
+		for _, prefix := range []string{"shop", "Shop"} {
+			b.Run(fmt.Sprintf("%s_%d", prefix, count), func(b *testing.B) {
+				enterCacheGenerationScratch(b)
+				if err := os.Mkdir("origin", 0700); err != nil {
+					b.Fatal(err)
+				}
+				if err := os.WriteFile("go.mod", []byte("module example.com/shop\n\ngo 1.27.4\n"), 0600); err != nil {
+					b.Fatal(err)
+				}
+				for i := range count {
+					name := fmt.Sprintf("%s%d", prefix, i)
+					source := fmt.Sprintf("api read%d(): Int { return %d }", i, i)
+					if err := os.WriteFile(filepath.Join("origin", name+".luxo"), []byte(source), 0600); err != nil {
+						b.Fatal(err)
+					}
+					if err := os.MkdirAll(filepath.Join("lucis", strings.ToLower(name)), 0700); err != nil {
+						b.Fatal(err)
+					}
+				}
+				root, err := openGenerationRoot()
+				if err != nil {
+					b.Fatal(err)
+				}
+				defer root.Close()
+				b.ReportAllocs()
+				for b.Loop() {
+					files, err := planComposeDeployment(root)
+					if err != nil || files == nil {
+						b.Fatalf("plan Compose: %v", err)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestDeployCaseCollisionPreservesProject(t *testing.T) {
+	for _, target := range []string{"compose", "helm"} {
+		t.Run(target, func(t *testing.T) {
+			enterCacheGenerationScratch(t)
+			writeCoverageFile(t, "origin/foo.luxo", "api first(): Int { return 1 }")
+			writeCoverageFile(t, "origin/Foo/main.luxo", "api second(): Int { return 2 }")
+			before := addProjectSnapshot(t)
+			output, err := captureCLIResponse(t, func() error { return runDeploy(nil, []string{target}) })
+			if err == nil || output != "" || !strings.Contains(err.Error(), "semantic") && !strings.Contains(err.Error(), "1 error") {
+				t.Fatalf("expected conflict before publishing %s: %q, %v", target, output, err)
+			}
+			assertAddProjectSnapshot(t, before)
+		})
+	}
+}
+
+func TestDeployHelmDoesNotOverwriteCustomValuesSchema(t *testing.T) {
+	prepareDeployProject(t, "example.com/deploy-probe")
+	const file = "deploy/helm/values.schema.json"
+	writeCoverageFile(t, file, "{\"type\":\"object\",\"title\":\"my project's extra settings\"}\n")
+	before := addProjectSnapshot(t)
+	output, err := captureCLIResponse(t, func() error { return runDeployHelm(t.Context()) })
+	if err == nil || !strings.Contains(err.Error(), "values.schema.json") || output != "" {
+		t.Fatalf("custom schema must block regeneration before publishing: %v, output=%q", err, output)
+	}
+	assertAddProjectSnapshot(t, before)
+}
+
+func TestDeployHelmSynchronizesValuesSchema(t *testing.T) {
+	prepareDeployProject(t, "example.com/deploy-probe")
+	const path = "deploy/helm/values.schema.json"
+	verify := func(names ...string) {
+		t.Helper()
+		if err := runDeployHelm(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			Properties map[string]struct{ Required []string }
+		}
+		if err := json.Unmarshal(data, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if got := doc.Properties["modules"].Required; !slices.Equal(got, names) {
+			t.Fatalf("schema has %q, want current modules %q", got, names)
+		}
+	}
+	verify("post", "user")
+	verify("post", "user")
+	if err := os.Rename("origin/post.luxo", "origin/Post.luxo"); err != nil {
+		t.Fatal(err)
+	}
+	verify("Post", "user")
+	if err := os.Remove("origin/Post.luxo"); err != nil {
+		t.Fatal(err)
+	}
+	verify("user")
+	if err := os.Remove("origin/user.luxo"); err != nil {
+		t.Fatal(err)
+	}
+	writeCoverageFile(t, "origin/common.luxo", "type Payload { value: String }")
+	if err := os.Remove("deploy/helm/Chart.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove("deploy/helm/values.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	// Move the test templates aside to isolate a leftover generated schema.
+	if err := os.Rename("deploy/helm/templates", "deploy/prior-templates"); err != nil {
+		t.Fatal(err)
+	}
+	before := addProjectSnapshot(t)
+	output, err := captureCLIResponse(t, func() error { return runDeployHelm(t.Context()) })
+	if err == nil || !strings.Contains(err.Error(), path) || output != "" {
+		t.Fatalf("leftover schema must be reported as stale: %v, output=%q", err, output)
+	}
+	assertAddProjectSnapshot(t, before)
 }

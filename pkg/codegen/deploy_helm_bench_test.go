@@ -61,3 +61,21 @@ func BenchmarkGenerateHelmFiles(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkHelmModuleOverrides(b *testing.B) {
+	for _, sample := range []struct {
+		name    string
+		modules []string
+	}{
+		{"case", []string{"Post", "user"}},
+		{"collisions", []string{"a_b_", "a__b", "Order_Items", "Order__Items", "Gateway", "_Shop", "Shop_", "Shop___Parts"}},
+	} {
+		b.Run(sample.name, func(b *testing.B) {
+			result := makeHelmResult(sample.modules...)
+			b.ReportAllocs()
+			for b.Loop() {
+				benchmarkHelmChart = GenerateHelmFiles(result, "demo")
+			}
+		})
+	}
+}

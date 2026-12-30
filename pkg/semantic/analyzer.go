@@ -263,6 +263,9 @@ func (a *Analyzer) AnalyzeWithModules(files []*ast.File) *Result {
 
 func (a *Analyzer) analyzeInternal(files []*ast.File, root sourceRoot) *Result {
 	a.integerConstants = nil
+	if a.moduleMap != nil && len(files) > 1 {
+		a.checkModuleAddressCollisions(files, root)
+	}
 	files, scopedDeletes := a.resolveDeclarations(files)
 	scopeAuth := a.runBodyPass(files)
 	a.checkInferredDeleteScopes(scopedDeletes)

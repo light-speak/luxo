@@ -1000,6 +1000,20 @@ If a previously applied file has a mixed `DOWN` section, leave its recorded file
 
 Standalone PostgreSQL statements and migration-history changes commit separately. An error can mean the statement returned without a confirmed success, PostgreSQL returned success but the history change remained uncommitted, or the history commit could not be confirmed. Check the affected database objects and the migration history before retrying.
 
+### Module names in Docker and Helm
+
+Before running `luxo deploy helm`, move any edits you made to `deploy/helm/values.yaml` into a separate file such as `production.yaml`. Luxo regenerates the defaults. Helm can only validate overrides that you still pass to it.
+
+After a case-only module rename, regenerate the application and deployment files on the same checkout. Docker builds from the directory spelling stored on disk. For a module named `Post`, Compose uses service `post` and target `post-run`. Helm uses image path `post` and keeps the key `modules.Post`. Reserved names may get an alias. The RPC contract still uses `Post`. Check service overrides and published image names before rolling out.
+
+Helm module keys are case-sensitive. For `post` → `Post`, change `modules.post` to `modules.Post` in overrides and `--set` arguments. Quote YAML keys such as `"on"` and `"null"` to keep them as strings. Helm parses YAML before checking the generated `values.schema.json`, which rejects unknown module keys. Luxo stops before replacing a hand-written schema.
+
+Run `helm lint --strict deploy/helm -f production.yaml` and `helm template demo deploy/helm -f production.yaml` with schema validation enabled. Check replicas, service addresses, ports and resource limits. Compare resource names for long names and naming collisions. After renaming or removing modules, reconcile the previous release's values with the new defaults and pass the reviewed overrides instead of reusing stale keys.
+
+A leading or trailing underscore, or three or more consecutive underscores, requires a Docker alias. Luxo generates a readable prefix and a stable 16-digit hexadecimal suffix. Use the generated build targets and image paths when publishing. Single and double underscores between words stay intact.
+
+Module names must map to distinct service addresses. For example, `Post` and `post` would both read `POST_SERVICE_ADDR`. Rename one of them before generating the project.
+
 ### Helm startup and migrations
 
 Regenerate the chart with `luxo deploy helm` after upgrading the CLI. Keep overrides in a separate values file. Each module checks `/health` every 5 seconds during startup and allows 60 consecutive failures (about 5 minutes). After startup, `/health` checks liveness and `/ready` controls traffic. The gateway keeps its existing probes.

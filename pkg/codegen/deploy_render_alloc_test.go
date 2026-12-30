@@ -23,7 +23,7 @@ func TestDeployRenderAllocations(t *testing.T) {
 						modules[i].hasRateLimit = backends.mode.selection.RateLimit == "redis"
 					}
 					docker := testing.AllocsPerRun(100, func() {
-						if len(generateDockerfile(modules, nil)) == 0 {
+						if len(generateDockerfile(modules, nil, dockerEntryPaths{})) == 0 {
 							t.Fatal("empty Dockerfile")
 						}
 					})
