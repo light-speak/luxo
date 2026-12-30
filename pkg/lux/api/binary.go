@@ -240,17 +240,15 @@ func (r *APIRegistry) parseBinaryHeader(body []byte, expanded *bool, rpc bool) (
 		return nil, nil, nil, 0, fmt.Errorf("field mask exceeds body")
 	}
 	mask := body[off:maskEnd:maskEnd]
-	var compact bool
-	if _, _, valid := codec.SplitSelectionMask(mask); !valid {
-		if !rpc || !rpcmask.IsEncoded(mask) || !compactBatchAPI(plan.definition) {
-			return nil, nil, nil, 0, fmt.Errorf("invalid recursive field mask")
-		}
+	// The zero marker cannot encode a valid bitmap length. Only a generated
+	// LRPC batch can expand it. Both paths validate the resulting mask below.
+	compact := rpc && rpcmask.IsEncoded(mask) && compactBatchAPI(plan.definition)
+	if compact {
 		var err error
 		mask, err = r.decodeBatchFieldMask(plan.definition.ReturnType, mask)
 		if err != nil {
 			return nil, nil, nil, 0, err
 		}
-		compact = true
 	}
 	fields, mask, err := r.prepareBinaryFieldMask(plan.name, mask, expanded, compact)
 	if compact && err == nil {
@@ -278,14 +276,7 @@ func (r *APIRegistry) decodeBatchFieldMask(model string, mask []byte) ([]byte, e
 	if r.schema.Models[model] == nil {
 		return nil, fmt.Errorf("compact batch field mask requires a stored return model")
 	}
-	decoded, err := rpcmask.Decode(mask)
-	if err != nil {
-		return nil, err
-	}
-	if _, _, valid := codec.SplitSelectionMask(decoded); !valid {
-		return nil, fmt.Errorf("invalid recursive field mask")
-	}
-	return decoded, nil
+	return rpcmask.Decode(mask)
 }
 
 type binaryParamDecoder struct {
@@ -416,10 +407,7 @@ func (r *APIRegistry) decodeFieldMask(apiName string, mask []byte) ([]*selection
 }
 
 func (r *APIRegistry) fieldMaskModel(apiName string) *schema.Model {
-	if r.schema == nil {
-		return nil
-	}
-	apiMeta := r.schema.APIs[apiName]
+	apiMeta := r.apiDefinition(apiName)
 	if apiMeta == nil || apiMeta.ReturnType == "" {
 		return nil
 	}
@@ -427,9 +415,17 @@ func (r *APIRegistry) fieldMaskModel(apiName string) *schema.Model {
 }
 
 func (r *APIRegistry) prepareBinaryFieldMask(apiName string, mask []byte, expanded *bool, compact bool) ([]*selection.Field, []byte, error) {
+	// Even scalar or untyped responses must reject invalid or over-deep masks.
+	bitmap, children, valid := codec.SplitSelectionMask(mask)
+	if !valid {
+		return nil, nil, fmt.Errorf("invalid recursive field mask")
+	}
 	model := r.fieldMaskModel(apiName)
+	if model == nil {
+		return nil, mask, nil
+	}
 	var bare bool
-	fields, err := decodeSelection(mask, model, r.schema, 0, &bare)
+	fields, err := decodeSelectionParts(bitmap, children, model, r.schema, 0, &bare)
 	if err != nil || !bare {
 		return fields, mask, err
 	}
@@ -458,6 +454,11 @@ func decodeSelection(mask []byte, model *schema.Model, schemas *schema.Schema, d
 	if !ok {
 		return nil, fmt.Errorf("invalid field mask for %s", model.Name)
 	}
+	return decodeSelectionParts(fieldMask, children, model, schemas, depth, bare)
+}
+
+// Both slices must come from the same successful SplitSelectionMask call.
+func decodeSelectionParts(fieldMask, children []byte, model *schema.Model, schemas *schema.Schema, depth int, bare *bool) ([]*selection.Field, error) {
 	count := countFieldMaskBits(fieldMask)
 	if count > len(model.Fields) {
 		return nil, fmt.Errorf("field mask for %s contains an unknown field ID", model.Name)
@@ -546,7 +547,12 @@ func allocateSelectedFields(mask []byte, count int, model *schema.Model, relatio
 	return fields, bareCount, nil
 }
 
-func allocateSingleSelectedField(model *schema.Model, id int, schemas *schema.Schema, bare *bool) ([]*selection.Field, error) {
+func singleSelectedField(model *schema.Model, id int) (*schema.Field, error) {
+	// Registered models already validate uniqueness and index sparse IDs.
+	// Direct decoding also accepts raw models without a prepared index.
+	if field := model.FieldByID(id); field != nil {
+		return field, nil
+	}
 	var match *schema.Field
 	for i := range model.Fields {
 		field := &model.Fields[i]
@@ -561,14 +567,30 @@ func allocateSingleSelectedField(model *schema.Model, id int, schemas *schema.Sc
 	if match == nil {
 		return nil, fmt.Errorf("field mask for %s contains an unknown field ID", model.Name)
 	}
-	field := &selection.Field{Name: match.Name}
+	return match, nil
+}
+
+func allocateSingleSelectedField(model *schema.Model, id int, schemas *schema.Schema, bare *bool) ([]*selection.Field, error) {
+	match, err := singleSelectedField(model, id)
+	if err != nil {
+		return nil, err
+	}
+	// Keep the leaf and its one-element slice backing array in the same
+	// allocation. Both remain owned by this tree when the request is reused.
+	leaf := new(struct {
+		field selection.Field
+		view  [1]*selection.Field
+	})
+	field := &leaf.field
+	field.Name = match.Name
 	if (match.Relation || match.Type == schema.FieldSealed) && binaryImplicitChild(model, match, schemas) {
 		field.Children = []*selection.Field{}
 		if bare != nil && match.Relation && match.Type == schema.FieldModel && schemas != nil && schemas.Models[model.Name] == model {
 			*bare = true
 		}
 	}
-	return []*selection.Field{field}, nil
+	leaf.view[0] = field
+	return leaf.view[:], nil
 }
 
 // A bare object in a DTO or a variant payload selects the entire value.
