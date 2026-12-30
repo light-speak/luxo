@@ -1388,6 +1388,8 @@ func TestHelmCaseRenameMaintainsResourceOwnership(t *testing.T) {
 	long := strings.Repeat("s", 67)
 	for _, sample := range []struct{ before, after, sibling string }{
 		{"a_b_", "A_b_", "a__b"},
+		{"module", "Module", "___"},
+		{"module", "MODULE", "__"},
 		{long, strings.ToUpper(long), "user"},
 	} {
 		render := func(name string) deploymentAliases {

@@ -78,17 +78,26 @@ func assignHelmResourceNames(modules []moduleInfo, images deploymentAliases) dep
 	maps.Copy(names, images)
 	// Fold names before sorting and hashing so case alone cannot transfer a
 	// label to another module or change the suffix of a long resource name.
+	pending := normalize[:0]
 	for _, module := range normalize {
-		names[module] = strings.ToLower(images.name(module))
+		name := strings.ToLower(images.name(module))
+		names[module] = name
+		// Reserve case-only aliases before assigning fallback names. For
+		// example, Module owns "module" even alongside an all-underscore name.
+		if isHelmModuleLabel(name) {
+			claimed[name] = true
+			continue
+		}
+		pending = append(pending, module)
 	}
 	// Keep valid labels first. Prefer the shorter original spelling when several normalize to the same label.
-	slices.SortFunc(normalize, func(a, b string) int {
+	slices.SortFunc(pending, func(a, b string) int {
 		if len(a) != len(b) {
 			return len(a) - len(b)
 		}
 		return strings.Compare(names[a], names[b])
 	})
-	for _, module := range normalize {
+	for _, module := range pending {
 		name := normalizedDeploymentLabel(names[module], false)
 		for index, base := 2, name; claimed[name]; index++ {
 			suffix := "-" + strconv.Itoa(index)
