@@ -173,6 +173,48 @@ func TestParseBase64(t *testing.T) {
 	}
 }
 
+func TestParseValidatedBase64(t *testing.T) {
+	for _, test := range []struct {
+		raw    string
+		space  int
+		reused bool
+	}{
+		{`"AQI="`, 2, false},
+		{`"AQI="`, 3, true},
+		{`"\u0041QI="`, 3, true},
+		{`"A\r\nQI="`, 3, true},
+		{`"AQJ="`, 48, true},
+	} {
+		raw := []byte(test.raw)
+		buf := make([]byte, test.space)
+		got, err := ParseValidatedBase64(raw, buf[:0])
+		if err != nil || !bytes.Equal(got, []byte{1, 2}) || string(raw) != test.raw ||
+			(&got[0] == &buf[0]) != test.reused || cap(got) != 3 {
+			t.Errorf("%s, scratch %d: got %x (cap %d), err %v", test.raw, test.space, got, cap(got), err)
+		}
+	}
+	var buf [48]byte
+	for _, size := range []int{47, 48, 49, 128} {
+		want := bytes.Repeat([]byte{0xf1}, size)
+		raw := []byte(`"` + base64.StdEncoding.EncodeToString(want) + `"`)
+		got, err := ParseValidatedBase64(raw, buf[:])
+		if err != nil || !bytes.Equal(got, want) || (&got[0] == &buf[0]) != (size <= len(buf)) {
+			t.Fatalf("%d bytes: got %x, err %v", size, got, err)
+		}
+	}
+	for _, raw := range []string{`""`, `"\r\n"`} {
+		got, err := ParseValidatedBase64([]byte(raw), nil)
+		if err != nil || got == nil || len(got) != 0 {
+			t.Fatalf("%s: got %#v, err %v", raw, got, err)
+		}
+	}
+	for raw, want := range map[string]error{`null`: errExpectedBase64, `"AQIDAA?="`: base64.CorruptInputError(6)} {
+		if got, err := ParseValidatedBase64([]byte(raw), buf[:]); err != want || got != nil {
+			t.Fatalf("%s: got %x, err %v, want %v", raw, got, err, want)
+		}
+	}
+}
+
 func TestParseBase64PaddedQuantumBoundary(t *testing.T) {
 	for size := 0; size <= 52; size++ {
 		want := bytes.Repeat([]byte{0xb7}, size)
@@ -549,6 +591,28 @@ func TestStaticScalarAllocation(t *testing.T) {
 	}); count != 0 {
 		t.Fatalf("static scalar reads allocated %v times", count)
 	}
+}
+
+func FuzzParseValidatedBase64(f *testing.F) {
+	for _, raw := range []string{`"AQI="`, `"A\r\nQI="`, `"\u0041QI="`, `"AQJ="`, `""`, `"AQIDAA?="`, `null`, `[]`, `"` + strings.Repeat("YWFh", 17) + `"`} {
+		f.Add([]byte(raw), uint8(48))
+	}
+	f.Fuzz(func(t *testing.T, raw []byte, capacity uint8) {
+		if len(raw) > 65536 {
+			return
+		}
+		token := bytes.Trim(raw, " \r\n\t")
+		if !jsontext.Value(token).IsValid() {
+			return
+		}
+		original := bytes.Clone(token)
+		got, err := ParseValidatedBase64(token, make([]byte, 0, capacity))
+		var want []byte
+		accepted := token[0] == '"' && json.Unmarshal(token, &want) == nil
+		if !bytes.Equal(token, original) || (err == nil) != accepted || (got != nil) != accepted || accepted && !bytes.Equal(got, want) {
+			t.Fatalf("%q, scratch %d: got %x / %v, want %x (accepted=%t)", original, capacity, got, err, want, accepted)
+		}
+	})
 }
 
 func FuzzStaticJSONScalars(f *testing.F) {

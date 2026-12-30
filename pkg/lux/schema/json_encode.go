@@ -280,7 +280,10 @@ func writeJSONDateTime(enc *codec.Encoder, raw json.RawMessage) error {
 }
 
 func writeJSONBytes(enc *codec.Encoder, raw json.RawMessage) error {
-	value, err := jsonutil.ParseBase64(raw)
+	// Object and array readers have validated the token. WriteBytes copies
+	// the decoded bytes, so short fields need no separately owned result.
+	var scratch [48]byte
+	value, err := jsonutil.ParseValidatedBase64(raw, scratch[:])
 	if err != nil {
 		return fmt.Errorf("expected base64 bytes: %w", err)
 	}

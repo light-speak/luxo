@@ -2,7 +2,9 @@ package schema
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -11,16 +13,82 @@ import (
 	"github.com/light-speak/luxo/pkg/lux/codec"
 )
 
-func TestJSONToBinaryBytesRejectNumericArrays(t *testing.T) {
+func TestJSONToBinaryBytesRejectInvalidValues(t *testing.T) {
 	s := New()
-	s.RegisterType(&TypeDecl{Name: "Blob", Fields: []Field{
+	if err := s.RegisterType(&TypeDecl{Name: "Blob", Fields: []Field{
 		{ID: 1, Name: "data", Type: FieldBytes},
 		{ID: 2, Name: "items", Type: FieldBytes, IsList: true},
-	}})
-	for _, raw := range []string{`{"data":[]}`, `{"data":[1,2]}`, `{"items":[[1,2]]}`, `{"items":["AQI=",[]]}`} {
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{
+		`{"data":[]}`, `{"data":[1,2]}`, `{"items":[[1,2]]}`, `{"items":["AQI=",[]]}`,
+		"{\"data\":\"A\r\nQI=\"}", "{\"items\":[\"AQI=\",\"\xff\"]}", `{"items":["AQI=","\uD800"]}`,
+	} {
 		if value, err := s.JSONToBinary("Blob", []byte(raw)); err == nil || value != nil {
-			t.Errorf("structured Bytes accepted numeric arrays: %s: %x / %v", raw, value, err)
+			t.Errorf("structured Bytes accepted %q: %x / %v", raw, value, err)
 		}
+	}
+	value, err := s.JSONToBinary("Blob", []byte(`{"items":["AQI=","\u0041QIDAA?="]}`))
+	if value != nil || !errors.Is(err, base64.CorruptInputError(6)) ||
+		!strings.HasPrefix(err.Error(), "Blob.items: element 1: expected base64 bytes: ") {
+		t.Fatalf("invalid Base64 list item: %x / %v", value, err)
+	}
+}
+
+func TestJSONToBinaryOwnsDecodedBytes(t *testing.T) {
+	s := New()
+	if err := s.RegisterType(&TypeDecl{Name: "Blob", Fields: []Field{
+		{ID: 1, Name: "data", Type: FieldBytes},
+		{ID: 2, Name: "items", Type: FieldBytes, IsList: true},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	long := bytes.Repeat([]byte{0xff}, 49)
+	raw := []byte(`{"data":"\u0041QI=","items":["AQID","","A\r\nw==","` + base64.StdEncoding.EncodeToString(long) + `"]}`)
+	message, err := s.JSONToBinary("Blob", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(raw)
+	dec := codec.NewDecoder(message)
+	dec.SkipArenaHeader()
+	assertNextField(t, dec, 1)
+	if got := dec.ReadBytes(); !bytes.Equal(got, []byte{1, 2}) {
+		t.Fatalf("decoded bytes = %x", got)
+	}
+	assertNextField(t, dec, 2)
+	want := [][]byte{{1, 2, 3}, {}, {3}, long}
+	got := dec.ReadBytesArray()
+	if len(got) != len(want) {
+		t.Fatalf("decoded %d items, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if !bytes.Equal(got[i], want[i]) {
+			t.Errorf("item %d = %x, want %x", i, got[i], want[i])
+		}
+	}
+	if dec.NextField() || dec.Err() != nil {
+		t.Fatalf("invalid complete message: %v", dec.Err())
+	}
+}
+
+func TestWriteJSONBytesShortEscapesDoNotAllocatePerValue(t *testing.T) {
+	const count = 128
+	raw := []byte(`"\u0041QI="`)
+	enc := codec.NewEncoder(make([]byte, 0, count*3))
+	allocations := func(values int) float64 {
+		return testing.AllocsPerRun(20, func() {
+			enc.Reset()
+			for range values {
+				if err := writeJSONBytes(&enc, raw); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+	if single, batch := allocations(1), allocations(count); batch > single {
+		t.Fatalf("encoding %d values allocated %g times, one value allocated %g times", count, batch, single)
 	}
 }
 

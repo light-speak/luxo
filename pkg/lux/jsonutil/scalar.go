@@ -121,7 +121,7 @@ func ParseString(raw []byte) (string, error) {
 // ParseBase64 reads strict JSON text directly into independently owned bytes.
 // Numeric arrays and null cannot stand in for Base64 strings.
 func ParseBase64(raw []byte) ([]byte, error) {
-	return parseBase64(raw, false)
+	return parseBase64(raw, nil, false)
 }
 
 // ParseBase64Array checks the size before storing each decoded value. Empty
@@ -133,12 +133,18 @@ func ParseBase64Array(raw []byte, limit int) ([][]byte, error) {
 			return nil, errArrayLimit
 		}
 		count++
-		return parseBase64(value, true)
+		return ParseValidatedBase64(value, nil)
 	})
 }
 
-// The strict array reader supplies a validated token without boundary whitespace.
-func parseBase64(raw []byte, validated bool) ([]byte, error) {
+// ParseValidatedBase64 decodes a strict JSON token without surrounding whitespace.
+// It ignores len(scratch). The full capacity must not overlap raw and may be
+// overwritten even on error. Reusing scratch invalidates results that borrow it.
+func ParseValidatedBase64(raw, scratch []byte) ([]byte, error) {
+	return parseBase64(raw, scratch, true)
+}
+
+func parseBase64(raw, dst []byte, validated bool) ([]byte, error) {
 	if !validated {
 		raw = bytes.Trim(raw, " \t\r\n")
 	}
@@ -164,12 +170,17 @@ func parseBase64(raw []byte, validated bool) ([]byte, error) {
 			return nil, errExpectedBase64
 		}
 	}
-	value := make([]byte, base64.StdEncoding.DecodedLen(len(text)))
-	n, err := base64.StdEncoding.Decode(value, text)
+	size := base64.StdEncoding.DecodedLen(len(text))
+	if dst == nil || cap(dst) < size {
+		dst = make([]byte, size)
+	} else {
+		dst = dst[:size:size]
+	}
+	n, err := base64.StdEncoding.Decode(dst, text)
 	if err != nil {
 		return nil, err
 	}
-	return value[:n], nil
+	return dst[:n], nil
 }
 
 const maxShortBase64Text = 64
