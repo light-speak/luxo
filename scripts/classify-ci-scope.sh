@@ -7,6 +7,25 @@ full_scope() {
   exit 0
 }
 
+# Standalone SDK suites read checked-in packages and protocol fixtures.
+# Backend-facing cases use freshly generated clients in the go-interop jobs.
+# Compare Git objects as well as the streamed diff before narrowing a shared
+# transport change. Missing parents, paths, or an incomplete listing fail closed.
+unchanged_sdk_inputs() {
+  local base tested path
+  local sha='^[0-9a-f]{40}$'
+  local inputs=(.github .node-version VERSION go.mod go.sum packages tests
+                pkg/lux/codec/testdata scripts/changed_sdk.py scripts/check-node.sh scripts/setup-modules.sh)
+  case "${EVENT_NAME:-}" in pull_request|push) ;; *) return 1 ;; esac
+  [[ "${EVENT_BASE_SHA:-}" =~ $sha && "${TESTED_SHA:-}" =~ $sha ]] || return 1
+  base=$(git ls-tree "$EVENT_BASE_SHA" -- "${inputs[@]}" 2>/dev/null) || return 1
+  tested=$(git ls-tree "$TESTED_SHA" -- "${inputs[@]}" 2>/dev/null) || return 1
+  [[ "$base" == "$tested" ]] || return 1
+  for path in "${inputs[@]}"; do
+    [[ "$base"$'\n' == *$'\t'"$path"$'\n'* ]] || return 1
+  done
+}
+
 header_pattern='^:([0-9]{6}) ([0-9]{6}) [0-9a-f]{40} [0-9a-f]{40} ([ADM])$'
 tool_source='^scripts/bench(gate|plan|run|scope)/[A-Za-z0-9_-]+\.go$'
 layout_source='^internal/benchlayout/(layout|layout_test|profile)\.go$'
@@ -24,8 +43,11 @@ race_compiler="^pkg/(ast|semantic|parser|lexer|codegen|token|formatter)/$race_fi
 lock_contract='^(internal/wire/contract(_test)?|pkg/lockfile/(compatibility|contract_test|lockfile|read(_test)?|update(_test)?|validation(_test)?))\.go$'
 binary_input='^pkg/lux/(api/binary(_test|_selection_test)?|schema/(convert(_test|_json_test|_nested_test)?|json_encode(_test|_depth_test)?))\.go$'
 adapter_sums='^(cmd/luxo|pkg/lux/(pg|cache/redis|nats|storage/s3))/go\.sum$'
-shared_transport='^pkg/lux/(api|codec|errors|h2transport|luvia|rpc|schema|selection)/'
+transport_package='(pkg/lux/(api|codec|errors|h2transport|luvia|rpc|schema|selection)|pkg/lockfile|internal/wire)'
+shared_transport="^$transport_package/"
 wire_generator='^pkg/codegen/(read|write|handler|param_|stream|gateway_|.*(binary|codec|rpc|schema|wire))'
+transport_source="^($transport_package|pkg/codegen)/$race_file"
+verify_sdk_inputs=false
 checks=false
 check_dart=false
 check_kotlin=false
@@ -110,13 +132,18 @@ while IFS= read -r -d '' header; do
     race_scope=all
     continue
   elif [[ "$changed_path" =~ $backend ]]; then
-    # HTTP and WebSocket share frame IDs and error envelopes with SDKs.
-    if [[ "$changed_path" =~ $shared_transport || "$changed_path" =~ $wire_generator ]]; then
-      full_scope
-    fi
     case "$changed_path" in
-      internal/benchlayout/*|internal/wire/*|pkg/lockfile/*|*/testdata/*) full_scope ;;
+      internal/benchlayout/*|*/testdata/*) full_scope ;;
     esac
+    if [[ "$changed_path" =~ $shared_transport || "$changed_path" =~ $wire_generator ]]; then
+      # Even a transport test keeps the live Go clients and both race suites.
+      [[ "$status" != D && "$changed_path" =~ $transport_source ]] || full_scope
+      verify_sdk_inputs=true
+      go_source=true
+      go_only=false
+      race_scope=all
+      continue
+    fi
     go_source=true
     # SDK fixtures use tests/sdk-interop and generated services. They do
     # not import Go test files, the standalone CLI or the language server.
@@ -168,6 +195,7 @@ elif [[ -n "$scope" ]]; then
   [[ "$go_source" == false && "$docs" == false && "$benchmarks" == false ]] || full_scope
 elif [[ "$go_source" == true ]]; then
   [[ "$interop_allowed" == true ]] || full_scope
+  if [[ "$verify_sdk_inputs" == true ]]; then unchanged_sdk_inputs || full_scope; fi
   if [[ "$go_only" == true && "$docs" == false ]]; then
     scope=go-only
   else

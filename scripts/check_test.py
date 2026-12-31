@@ -713,10 +713,49 @@ func TestIgnore(t *testing.T) {
         self.write("scripts/new.sh", "unclassified")
         self.assertIn("lint.sh", self.check("--plan"))
 
+    def test_ci_tooling_does_not_retest_the_unmodified_local_checker(self):
+        skip = "-skip '^TestLocalChangeChecks$'"
+        self.write("scripts/classify-ci-scope.sh", "# CI only\n")
+        self.write("scripts/ci_scope_test.go",
+                   'package scripts\n\nimport "testing"\n\nfunc TestLocalChangeChecks(t *testing.T) {}\n')
+        self.write("docs/reference.md", "CI scope\n")
+        self.git("add", ".")
+        plan = self.check("--plan", "--base", self.base)
+        self.assertIn("go vet ./scripts", plan)
+        self.assertIn(skip + " ./scripts", plan)
+        self.assertIn("TestReferenceAPIsCheckGenerateAndBuild", plan)
+        self.assertNotIn(skip, self.check("--plan", "--all"))
+        self.assertNotIn(skip, self.check("--plan", "--run", "^TestLocalChangeChecks$"))
+
+        self.write("scripts/check_test.py", "# affects Python fixtures\n")
+        self.assertIn(skip, self.check("--plan", "--staged"))
+        self.assertNotIn(skip, self.check("--plan"))
+        self.git("add", ".")
+        self.assertNotIn(skip, self.check("--plan", "--staged"))
+
+    def test_ci_workflow_rechecks_checker_for_shared_or_missing_inputs(self):
+        skip = "-skip '^TestLocalChangeChecks$'"
+        self.write(".github/workflows/test.yml", "name: Tests\n")
+        self.write("scripts/performance_test.go", "package scripts\n")
+        self.write("scripts/benchplan/tool.go", "package benchplan\n")
+        plan = self.check("--plan")
+        self.assertIn(skip + " ./scripts", plan)
+        self.assertIn("./scripts/benchplan", plan)
+        for path in ("scripts/quality_test.go", "scripts/benchscope/tool.go", "internal/benchlayout/tool.go"):
+            with self.subTest(shared=path):
+                self.write(path, "package scripts\n")
+                self.assertNotIn(skip, self.check("--plan"))
+                (self.root / path).unlink()
+        self.git("add", ".")
+        self.git("update-ref", "HEAD", self.git("commit-tree", self.git("write-tree"), "-p", "HEAD", "-m", "CI"))
+        (self.root / "scripts/performance_test.go").unlink()
+        self.assertNotIn(skip, self.check("--plan"))
+
     def test_ci_tooling_is_checked_by_the_workflow_tests(self):
         self.write(".github/workflows/test.yml", "name: Tests")
         self.write("scripts/verified_merge.py", "pass")
         plan = self.check("--plan")
+        self.assertIn("-skip '^TestLocalChangeChecks$'", plan)
         self.assertIn("go test ./scripts -count=1", plan)
         self.assertNotIn("lint.sh", plan)
         self.assertNotIn("pnpm", plan)

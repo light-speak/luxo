@@ -507,7 +507,23 @@ def check_platform_files(args, names, graph):
         schedule(args, ".", ["go", "vet", *sorted(packages)], GOOS=system, GOARCH=arch)
 
 
-def go_checks(args, scratch, changed, full, docs, scripts, pinned):
+def script_test_flags(names):
+    # TestLocalChangeChecks builds Git fixtures from the local selectors, shared
+    # benchmark layout, benchscope and SDK files. None consumes these CI inputs.
+    independent = {
+        ".github/workflows/test.yml", "scripts/classify-ci-scope.sh", "scripts/ci_scope_test.go",
+        "scripts/performance_test.go", "scripts/verified_merge.py", "scripts/verified_merge_test.py",
+        "docs/reference.md", "docs/reference.zh.md",
+    }
+    for name in names:
+        if name not in independent and not re.fullmatch(r"scripts/bench(gate|plan|run)/[a-zA-Z0-9_-]+\.go", name):
+            return []
+        if not Path(name).is_file():
+            return []
+    return ["-skip", "^TestLocalChangeChecks$"]
+
+
+def go_checks(args, scratch, changed, full, docs, scripts, pinned, script_flags):
     from changed_go import GENERATED_RUNNERS, select_packages
     graph, ignored, fixtures, test_files = package_graph(workspace(scratch))
     files = ["./" + f for f in changed if f.endswith(".go") and Path(f).is_file()]
@@ -560,6 +576,8 @@ def go_checks(args, scratch, changed, full, docs, scripts, pinned):
             group = ["./" + d for d in selected if d not in early and (d in consumers) == fresh]
             if group:
                 flags = ["-count=1"] if fresh else []
+                if group == ["./scripts"]:
+                    flags.extend(script_flags)
                 schedule(args, ".", [*command, *flags, *group])
     return selected
 
@@ -980,12 +998,12 @@ def example_checks(args, scratch, names, checked):
         schedule(args, ".", ["go", "test", "-count=1", "-run", selector, "./" + directory])
 
 
-def script_checks(args, docs, scripts, pinned, checked):
+def script_checks(args, docs, scripts, pinned, checked, script_flags=()):
     if "scripts" in checked:
         return
     command = ["go", "test", "./scripts", "-count=1"]
     if scripts:
-        schedule(args, ".", command, GOWORK="off")
+        schedule(args, ".", [*command, *script_flags], GOWORK="off")
         return
     selectors = [DOC_TESTS] if docs else []
     if "packages/dart/README.md" in docs:
@@ -1047,7 +1065,8 @@ def check(args, scratch):
         raise ValueError("--run requires changed Go files")
     check_split_modules(args, scratch, names)
     pinned = compiler_benchmark_fixtures(go) if not (full or args.static) else set()
-    affected = go_checks(args, scratch, go, full, docs, scripts, pinned) if full or go else {}
+    script_flags = script_test_flags(names) if base and not (full or args.static or args.run) else []
+    affected = go_checks(args, scratch, go, full, docs, scripts, pinned, script_flags) if full or go else {}
     if args.run:
         return
     independent_checks(args, modules, scratch, names)
@@ -1058,7 +1077,7 @@ def check(args, scratch):
             schedule(args, ".", ["go", "test", "./scripts", "-count=1", "-run",
                                  "^TestGoAdapterCandidateBindings$"], GOWORK="off")
         if not pinned:
-            script_checks(args, docs, scripts, pinned, affected)
+            script_checks(args, docs, scripts, pinned, affected, script_flags)
         example_checks(args, scratch, names, affected)
     sdk_suite(args, scratch, sorted(names), affected)
 
