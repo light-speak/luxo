@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"strings"
+
+	"github.com/light-speak/luxo/internal/benchlayout"
 )
 
 type sampleKey struct {
@@ -86,8 +88,8 @@ func verifySamples(input io.Reader, expected []sampleKey) error {
 		return err
 	}
 	for key, count := range counts {
-		if count != 10 {
-			return fmt.Errorf("%s/%s: got %d samples, require exactly 10", key.Package, key.Name, count)
+		if count != benchlayout.SamplePairs {
+			return fmt.Errorf("%s/%s: got %d samples, require exactly %d", key.Package, key.Name, count, benchlayout.SamplePairs)
 		}
 	}
 	return nil

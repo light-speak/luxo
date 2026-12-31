@@ -59,3 +59,24 @@ func Packages(root, logical string) ([]string, error) {
 	}
 	return found, nil
 }
+
+// SamplePairs and MaxTimeRegression bind the PR median envelope to the
+// same thresholds as the full comparison gate.
+const (
+	SamplePairs       = 10
+	MaxTimeRegression = 5.0
+)
+
+// Companion identifies the sibling a benchmark needs for its reference
+// output. Names omit the Benchmark prefix and retain the CPU suffix.
+func Companion(pkg, name string) string {
+	switch {
+	case strings.HasSuffix(name, "/after-2"):
+		return strings.TrimSuffix(name, "/after-2") + "/before-2"
+	case strings.HasSuffix(name, "/After-2"):
+		return strings.TrimSuffix(name, "/After-2") + "/Before-2"
+	case pkg == "pkg/lux/api" && strings.HasPrefix(name, "BinaryJSONDocuments/") && strings.HasSuffix(name, "/typed-2"):
+		return strings.TrimSuffix(name, "/typed-2") + "/boxed-2"
+	}
+	return ""
+}

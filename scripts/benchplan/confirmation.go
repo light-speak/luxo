@@ -31,13 +31,17 @@ func writeConfirmationPlan(args []string) error {
 	if err := os.WriteFile(args[3], []byte(formatConfirmationBatch(keys)), 0o644); err != nil {
 		return err
 	}
-	file, err := os.Create(args[4])
+	return writePlanJSON(args[4], expectedSamples{Base: keys, Head: keys})
+}
+
+func writePlanJSON(path string, plan any) error {
+	file, err := os.Create(path)
 	if err != nil {
 		return err
 	}
 	encoder := json.NewEncoder(file)
 	encoder.SetIndent("", "  ")
-	return errors.Join(encoder.Encode(expectedSamples{Base: keys, Head: keys}), file.Close())
+	return errors.Join(encoder.Encode(plan), file.Close())
 }
 
 func confirmationSampleKeys(primary expectedSamples, selection string) ([]sampleKey, error) {
@@ -65,12 +69,7 @@ func confirmationSampleKeys(primary expectedSamples, selection string) ([]sample
 		seen[key] = true
 		keys = append(keys, key)
 	}
-	slices.SortFunc(keys, func(left, right sampleKey) int {
-		if order := strings.Compare(left.Package, right.Package); order != 0 {
-			return order
-		}
-		return strings.Compare(left.Name, right.Name)
-	})
+	slices.SortFunc(keys, compareSampleKeys)
 	return keys, nil
 }
 
@@ -117,4 +116,11 @@ func writeConfirmationFilter(batch *strings.Builder, path string) {
 		batch.WriteString(regexp.QuoteMeta(part))
 		batch.WriteByte('$')
 	}
+}
+
+func compareSampleKeys(left, right sampleKey) int {
+	if order := strings.Compare(left.Package, right.Package); order != 0 {
+		return order
+	}
+	return strings.Compare(left.Name, right.Name)
 }

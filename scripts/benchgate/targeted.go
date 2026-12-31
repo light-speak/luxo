@@ -53,18 +53,8 @@ func confirmationCases(primary evaluation) (map[costKey]struct{}, error) {
 }
 
 func pairedFixtureContext(target costKey, comparisons map[comparisonKey]struct{}) (costKey, bool) {
-	name := target.Benchmark
-	var companion string
-	// A fixture can initialize its reference output in the earlier sibling.
-	switch {
-	case strings.HasSuffix(name, "/after-2"):
-		companion = strings.TrimSuffix(name, "/after-2") + "/before-2"
-	case strings.HasSuffix(name, "/After-2"):
-		companion = strings.TrimSuffix(name, "/After-2") + "/Before-2"
-	case target.Package == benchmarkPackagePrefix+"pkg/lux/api" &&
-		strings.HasPrefix(name, "BinaryJSONDocuments/") && strings.HasSuffix(name, "/typed-2"):
-		companion = strings.TrimSuffix(name, "/typed-2") + "/boxed-2"
-	default:
+	companion := benchlayout.Companion(strings.TrimPrefix(target.Package, benchmarkPackagePrefix), target.Benchmark)
+	if companion == "" {
 		return costKey{}, false
 	}
 	for _, unit := range comparisonUnits {

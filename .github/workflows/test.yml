@@ -1059,10 +1059,10 @@ jobs:
           mkdir -p .tmp/bin/base .tmp/bin/head .tmp/test-tmp
           sh scripts/setup-modules.sh .tmp/base
           sh scripts/setup-modules.sh .tmp/head
-          GOWORK=off go build -o .tmp/bin/benchrun ./scripts/benchrun
+          GOWORK=off go build -o .tmp/bin/ ./scripts/benchrun ./scripts/benchplan ./scripts/benchgate
           .tmp/bin/benchrun performance-profile > .tmp/benchmark-compile-profile.txt
           cmp .tmp/benchmark-compile-profile.txt .tmp/plan/benchmark-compile-profile.txt
-          GOWORK=off go run ./scripts/benchplan --verify-profile-batch primary .tmp/benchmark-expected.json .tmp/benchmark-batch.tsv
+          .tmp/bin/benchplan --verify-profile-batch primary .tmp/benchmark-expected.json .tmp/benchmark-batch.tsv
           while IFS=$'\t' read -r package profile filter; do
             .tmp/bin/benchrun compile-performance-baseline .tmp/base .tmp/bin/base "${package}" "${profile}"
             .tmp/bin/benchrun compile-performance .tmp/head .tmp/bin/head "${package}" "${profile}"
@@ -1086,6 +1086,12 @@ jobs:
           set -euo pipefail
           target_options=(--confirmation-targets)
           if [[ "${PERFORMANCE_MODE:-strict}" == advisory ]]; then target_options+=(--advisory-timing); fi
+          primary_plan=.tmp/benchmark-expected.json
+          screen_pr=false
+          if [[ "${GITHUB_EVENT_NAME:-}" == pull_request && "${PERFORMANCE_MODE:-strict}" == advisory ]]; then
+            primary_plan=.tmp/benchmark-pr-complete.json
+            screen_pr=true
+          fi
           run_package() {
             local source_root="$1"
             local binary_root="$2"
@@ -1116,33 +1122,45 @@ jobs:
                   run_package "${GITHUB_WORKSPACE}/.tmp/base" "${GITHUB_WORKSPACE}/.tmp/bin/base" "${base_output}" "${package}" "${profile}" "${filter}"
                 fi
               done < "${batch}"
+              if [[ "$screen_pr" == true && "$group" == primary ]]; then
+                printf '# luxo-pair %s\n' "$sample" >> "$base_output"
+                printf '# luxo-pair %s\n' "$sample" >> "$head_output"
+                if (( sample >= 6 )); then
+                  .tmp/bin/benchplan --pr-progress "$sample" .tmp > .tmp/benchmark-pr-summary.txt
+                  batch=.tmp/benchmark-pr-next.tsv
+                fi
+              fi
             done
-            GOWORK=off go run ./scripts/benchplan --normalize "${base_output}" ".tmp/benchmark-${group}-base.txt"
-            GOWORK=off go run ./scripts/benchplan --normalize "${head_output}" ".tmp/benchmark-${group}-head.txt"
+            if [[ "$screen_pr" == true && "$group" == primary ]]; then
+              test -s .tmp/benchmark-pr-summary.txt
+              return
+            fi
+            .tmp/bin/benchplan --normalize "${base_output}" ".tmp/benchmark-${group}-base.txt"
+            .tmp/bin/benchplan --normalize "${head_output}" ".tmp/benchmark-${group}-head.txt"
           }
           run_group primary .tmp/benchmark-batch.tsv
-          GOWORK=off go run ./scripts/benchplan --verify .tmp/benchmark-expected.json .tmp/benchmark-primary-base.txt .tmp/benchmark-primary-head.txt
+          .tmp/bin/benchplan --verify "$primary_plan" .tmp/benchmark-primary-base.txt .tmp/benchmark-primary-head.txt
           .tmp/bin/benchstat -alpha 0.01 base=.tmp/benchmark-primary-base.txt head=.tmp/benchmark-primary-head.txt
           .tmp/bin/benchstat -alpha 0.01 -filter '.unit:(sec/op OR B/op OR allocs/op)' -format csv base=.tmp/benchmark-primary-base.txt head=.tmp/benchmark-primary-head.txt > .tmp/benchstat-primary.csv 2> .tmp/benchstat-primary-warnings.txt
-          GOWORK=off go run ./scripts/benchgate "${target_options[@]}" .tmp/benchstat-primary.csv > .tmp/benchmark-confirmation-targets.tsv
+          .tmp/bin/benchgate "${target_options[@]}" .tmp/benchstat-primary.csv > .tmp/benchmark-confirmation-targets.tsv
           if [[ -s .tmp/benchmark-confirmation-targets.tsv ]]; then
             echo "Primary samples found regression candidates. Running targeted confirmation samples."
-            GOWORK=off go run ./scripts/benchplan --confirmation-plan .tmp/benchmark-expected.json .tmp/benchmark-confirmation-targets.tsv .tmp/benchmark-confirmation-batch.tsv .tmp/benchmark-confirmation-expected.json
+            .tmp/bin/benchplan --confirmation-plan "$primary_plan" .tmp/benchmark-confirmation-targets.tsv .tmp/benchmark-confirmation-batch.tsv .tmp/benchmark-confirmation-expected.json
             test -s .tmp/benchmark-confirmation-batch.tsv
             test -s .tmp/benchmark-confirmation-expected.json
-            GOWORK=off go run ./scripts/benchplan --verify-profile-batch confirmation .tmp/benchmark-confirmation-expected.json .tmp/benchmark-confirmation-batch.tsv
+            .tmp/bin/benchplan --verify-profile-batch confirmation .tmp/benchmark-confirmation-expected.json .tmp/benchmark-confirmation-batch.tsv
             run_group confirmation .tmp/benchmark-confirmation-batch.tsv
-            GOWORK=off go run ./scripts/benchplan --verify .tmp/benchmark-confirmation-expected.json .tmp/benchmark-confirmation-base.txt .tmp/benchmark-confirmation-head.txt
+            .tmp/bin/benchplan --verify .tmp/benchmark-confirmation-expected.json .tmp/benchmark-confirmation-base.txt .tmp/benchmark-confirmation-head.txt
             .tmp/bin/benchstat -alpha 0.01 base=.tmp/benchmark-confirmation-base.txt head=.tmp/benchmark-confirmation-head.txt
             .tmp/bin/benchstat -alpha 0.01 -filter '.unit:(sec/op OR B/op OR allocs/op)' -format csv base=.tmp/benchmark-confirmation-base.txt head=.tmp/benchmark-confirmation-head.txt > .tmp/benchstat-confirmation.csv 2> .tmp/benchstat-confirmation-warnings.txt
             if [[ "${PERFORMANCE_MODE:-strict}" == qualification ]]; then
               run_group control .tmp/benchmark-confirmation-batch.tsv
-              GOWORK=off go run ./scripts/benchplan --verify .tmp/benchmark-confirmation-expected.json .tmp/benchmark-control-base.txt .tmp/benchmark-control-head.txt
+              .tmp/bin/benchplan --verify .tmp/benchmark-confirmation-expected.json .tmp/benchmark-control-base.txt .tmp/benchmark-control-head.txt
               .tmp/bin/benchstat -alpha 0.01 -filter '.unit:(sec/op OR B/op OR allocs/op)' -format csv base=.tmp/benchmark-control-base.txt head=.tmp/benchmark-control-head.txt > .tmp/benchstat-control.csv 2> .tmp/benchstat-control-warnings.txt
               .tmp/bin/benchstat -alpha 0.01 -filter '.unit:(sec/op OR B/op OR allocs/op)' -format csv base=.tmp/benchmark-control-head.txt head=.tmp/benchmark-control-base.txt > .tmp/benchstat-control-reversed.csv 2> .tmp/benchstat-control-reversed-warnings.txt
               control_failed=false
               for direction in control control-reversed; do
-                if ! GOWORK=off go run ./scripts/benchgate ".tmp/benchstat-${direction}.csv" | tee ".tmp/benchmark-${direction}-gate.txt"; then
+                if ! .tmp/bin/benchgate ".tmp/benchstat-${direction}.csv" | tee ".tmp/benchmark-${direction}-gate.txt"; then
                   control_failed=true
                 fi
               done
@@ -1167,10 +1185,10 @@ jobs:
           test -f .tmp/benchmark-confirmation-targets.tsv
           if [[ -s .tmp/benchmark-confirmation-targets.tsv ]]; then
             test -s .tmp/benchstat-confirmation.csv
-            GOWORK=off go run ./scripts/benchgate "${gate_options[@]}" --targeted-confirmation .tmp/benchstat-primary.csv .tmp/benchstat-confirmation.csv | tee .tmp/benchmark-gate.txt
+            .tmp/bin/benchgate "${gate_options[@]}" --targeted-confirmation .tmp/benchstat-primary.csv .tmp/benchstat-confirmation.csv | tee .tmp/benchmark-gate.txt
           else
             test ! -s .tmp/benchstat-confirmation.csv
-            GOWORK=off go run ./scripts/benchgate "${gate_options[@]}" .tmp/benchstat-primary.csv | tee .tmp/benchmark-gate.txt
+            .tmp/bin/benchgate "${gate_options[@]}" .tmp/benchstat-primary.csv | tee .tmp/benchmark-gate.txt
           fi
 
       - name: Summarize performance observations
@@ -1184,6 +1202,7 @@ jobs:
               printf 'Review timing observations on affected hot paths with a separate qualification run.\n\n'
             fi
             printf '```text\n'
+            if [[ -s .tmp/benchmark-pr-summary.txt ]]; then cat .tmp/benchmark-pr-summary.txt; fi
             cat .tmp/benchmark-gate.txt
             printf '```\n'
           } >> "$GITHUB_STEP_SUMMARY"
@@ -1201,6 +1220,8 @@ jobs:
             .tmp/benchstat-*-warnings.txt
             .tmp/benchmark-batch.tsv
             .tmp/benchmark-expected.json
+            .tmp/benchmark-pr-bounds.json
+            .tmp/benchmark-pr-complete.json
             .tmp/benchmark-confirmation-targets.tsv
             .tmp/benchmark-confirmation-batch.tsv
             .tmp/benchmark-confirmation-expected.json

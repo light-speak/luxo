@@ -513,3 +513,18 @@ func TestPGSQLTraceProfileRequiresExactRootsAndPackage(t *testing.T) {
 	}
 	t.Fatal("SQL trace discovery lost an original root")
 }
+
+func TestPRFixtureCompanions(t *testing.T) {
+	for _, c := range []struct{ pkg, name, want string }{
+		{"pkg/a", "Example/after-2", "Example/before-2"},
+		{"pkg/b", "Example/After-2", "Example/Before-2"},
+		{"pkg/lux/api", "BinaryJSONDocuments/128/typed-2", "BinaryJSONDocuments/128/boxed-2"},
+		{"pkg/other", "BinaryJSONDocuments/128/typed-2", ""},
+		{"pkg/lux/api", "Other/128/typed-2", ""},
+		{"pkg/lux/api", "Other/128/after-4", ""},
+	} {
+		if got := Companion(c.pkg, c.name); got != c.want {
+			t.Errorf("%s/%s -> %q, want %q", c.pkg, c.name, got, c.want)
+		}
+	}
+}

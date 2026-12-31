@@ -10,14 +10,16 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/light-speak/luxo/internal/benchlayout"
 )
 
 const (
 	confirmationFlag         = "--requires-confirmation"
 	confirmationTargetsFlag  = "--confirmation-targets"
 	targetedConfirmationFlag = "--targeted-confirmation"
-	maxTimeRegression        = 5.0
-	minimumSamples           = 10
+	maxTimeRegression        = benchlayout.MaxTimeRegression
+	minimumSamples           = benchlayout.SamplePairs
 )
 
 var comparisonUnits = [...]string{"sec/op", "B/op", "allocs/op"}
