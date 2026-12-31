@@ -1425,6 +1425,30 @@ func TestIgnore(t *testing.T) {
         self.write("pkg/a/testdata/case/other_test.go", "package service\n")
         self.assertIn("lint.sh", self.check("--plan"))
 
+    def test_sdk_templates_use_verified_go_owners_and_keep_sdk_checks(self):
+        interop = "tests/sdk-interop/"
+        self.write(interop + "server.go", 'package interop\n\nimport _ "embed"\n\n'
+                   '//go:embed server.go.txt\nvar source string\n')
+        self.write(interop + "server_test.go", 'package interop\n\nimport "embed"\n\n'
+                   '//go:embed server.go.txt gateway.go.txt\nvar inputs embed.FS\n')
+        self.write("pkg/c/c.go", 'package c\n\nimport _ "example.org/check/tests/sdk-interop"\n')
+        self.write(interop + "server.go.txt", "old")
+        self.write(interop + "gateway.go.txt", "old")
+        self.git("add", "tests", "pkg/c")
+        self.git("update-ref", "HEAD", self.git("commit-tree", self.git("write-tree"), "-p", "HEAD", "-m", "embed"))
+        self.write(interop + "gateway.go.txt", "new")
+        plan = self.check("--plan")
+        for command in ("-count=1 ./tests/sdk-interop", "pnpm", "test/go_interop_test.dart", "gradle"):
+            self.assertIn(command, plan)
+        for unrelated in ("lint.sh", "./pkg/c", "./pkg/a", "stage_release.py"):
+            self.assertNotIn(unrelated, plan)
+        self.write(interop + "server.go.txt", "new")
+        plan = self.check("--plan")
+        self.assertIn("./pkg/c", plan)
+        self.assertNotIn("lint.sh", plan)
+        self.write(interop + "unknown.go.txt", "new")
+        self.assertIn("lint.sh", self.check("--plan"))
+
     def test_licenses_and_benchmark_guide_run_the_release_checks(self):
         for path in ("packages/client/NOTICE", "pkg/lux/pg/NOTICE", "LICENSE", "benchmark/compare/README.md"):
             self.write(path, "fixture")

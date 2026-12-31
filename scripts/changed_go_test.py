@@ -139,6 +139,19 @@ class TestChangedGo(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertIsNone(select_packages(["pkg/lsp/server.go", path], graph))
 
+    def test_sdk_template_requires_an_active_owner(self):
+        owner = "tests/sdk-interop"
+        template = owner + "/server.go.txt"
+        graph = {owner: ([], []), "pkg/c": ([owner], [])}
+        self.assertIsNone(select_packages([template], graph))
+        self.assertIsNone(select_packages([template], {}, {template: {owner}}))
+        self.assertIsNone(select_packages([template], {}, production_inputs={template}))
+        for other in ("pkg/c/server.go.txt", owner + "/nested/server.go.txt", owner + "/../server.go.txt"):
+            self.assertIsNone(select_packages([other], graph, {other: {owner}}, {other}))
+        self.assertEqual(set(select_packages([template], graph, {template: {owner}})), {owner})
+        both = select_packages([template], graph, {template: {owner}}, {template})
+        self.assertEqual(set(both), {owner, "pkg/c"})
+
     def test_empty_change_list_has_no_go_impact(self):
         self.assertEqual(select_packages([], {}), {})
 
