@@ -1149,9 +1149,11 @@ PR 只修改 CLI 和语言服务器包内的普通 Go 文件时，跳过编译�
 
 只修改 [TypeScript](../packages/vite-plugin/src/fixtures/go-consumer.ts.txt) 或 [Dart](../packages/dart/test/fixtures/go_consumer.dart.txt) 的联调模板时，CI 只运行对应 SDK 的检查。本地 `./scripts/check` 只跑读取相应模板的联调用例。增删模板、修改共用协议夹具或同时修改多个 SDK 时仍执行更广的检查。
 
-符合条件的 Go PR 使用 `go-interop`，保留 Go 检查并用生成的客户端调用真实服务。Vite 验证 TypeScript，两个 Dart 版本均验证 VM、JavaScript 和 Wasm，Kotlin 验证两版枚举的直连和网关请求。修改已纳入的 Binary 字段选择、JSON 转换、锁文件契约或五个嵌套 Go 模块的校验和时，两组 Go 竞态检查都保留。修改共享协议夹具、其他传输实现、模块声明、工作流或发行版本时扩大范围。
+符合条件的 Go PR 使用 `go-interop`，保留 Go 检查并用生成的客户端调用真实服务。Vite 验证 TypeScript，两个 Dart 版本均验证 VM、JavaScript 和 Wasm，Kotlin 验证两版枚举的直连和网关请求。修改传输实现、协议生成器、锁文件或嵌套 Go 模块校验和时保留两组 Go 竞态检查。对原先需要全测的传输、协议和锁文件目录，只有新增或修改包内普通 Go 源码且两次提交中的 SDK、测试、协议夹具和构建输入一致时，才省去独立 SDK 测试。删除这些源码、输入变动或无法核实文件树时扩大检查范围。
 
 只修改 `scripts/check` 及其测试时，CI 运行项目规则测试和静态检查。修改 `changed_sdk.py` 时追加 Dart 检查，修改 Kotlin 插件的构建脚本时追加 Kotlin 检查。CI 使用基线提交中的分类规则，修改分类器本身的 PR 会扩大检查范围。
+
+本地仅修改 CI 分类、合并核验或独立性能工具时，`./scripts/check` 保留工作流测试，省去本地检查器自测所需的临时 Git 仓库。改动共享输入、删除文件或指定 `--all` 时保留完整检查。可用 `--plan` 查看实际范围。
 
 合并时核对被测源码树、两个父提交和实际通过的 SDK 步骤。只修改 SDK 时可直接复用对应测试结果。涉及 Go 的变更仍需匹配的覆盖文件。证据不足时重新执行检查。只有同一 PR 的新提交可以取消其旧检查。
 

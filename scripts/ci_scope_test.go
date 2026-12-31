@@ -774,3 +774,104 @@ func TestEditorRunsNativeMacChecksOnRequest(t *testing.T) {
 		t.Fatal("macOS editor validation must be available without blocking automatic checks")
 	}
 }
+
+// Use real Git trees so a narrow list of paths alone cannot authorize the
+// stand-alone SDK cut. The workflow loads the base revision's classifier.
+func sdkInputFixture(t *testing.T) qualityFixture {
+	t.Helper()
+	f := performanceGitFixture(t)
+	f.write(t, "scripts/classify-ci-scope.sh", readQualityFile(t, "classify-ci-scope.sh"))
+	f.write(t, "bin/bash", "#!/bin/sh\nexec /bin/bash \"$@\"\n")
+	out, _, err := f.run(t, `set -euo pipefail
+mkdir -p .github/workflows packages/client tests/sdk-interop pkg/lux/codec/testdata \
+  pkg/lux/api pkg/lockfile internal/wire pkg/codegen pkg/semantic
+for file in .github/workflows/test.yml .node-version VERSION LICENSE NOTICE go.mod go.sum \
+  packages/client/sdk.ts tests/sdk-interop/main.go pkg/lux/codec/testdata/protocol-v1.json \
+  scripts/changed_sdk.py scripts/check-node.sh scripts/setup-modules.sh pkg/lux/api/binary_plan.go pkg/codegen/handler.go; do
+  echo first > "$file"
+done
+git add .github .node-version VERSION LICENSE NOTICE go.mod go.sum packages tests pkg internal scripts
+git write-tree > .git/sdk-base
+`)
+	if err != nil {
+		t.Fatalf("prepare SDK inputs: %v\n%s", err, out)
+	}
+	return f
+}
+
+const sdkTreeEnv = `set -euo pipefail
+export EVENT_NAME=pull_request CHECKOUT_OUTCOME=success GITHUB_OUTPUT=outputs
+export GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid
+export GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=fixture@example.invalid
+base=$(cat .git/sdk-base)
+export EVENT_BASE_SHA=$(git commit-tree "$base" -m base)
+git read-tree "$base"
+`
+
+func TestCIScopeChecksStandaloneSDKInputs(t *testing.T) {
+	f := sdkInputFixture(t)
+	step := readQualityWorkflow(t).Jobs["pr-test-scope"].Steps[1]
+	for _, tc := range []struct{ change, want string }{
+		{"pkg/lux/api/binary_plan.go pkg/lux/api/wide_test.go pkg/semantic/analyzer.go", "go-interop"},
+		{"pkg/lux/codec/array.go", "go-interop"},
+		{"pkg/codegen/handler.go", "go-interop"},
+		{"pkg/lockfile/snapshot.go internal/wire/public.go", "go-interop"},
+		{"pkg/lux/api/wide.go packages/client/sdk.ts", "full"},
+		{"pkg/lux/api/wide.go pkg/lux/codec/testdata/protocol-v1.json", "full"},
+		{"pkg/lux/codec/testdata/fake.go", "full"},
+		{"pkg/lux/api/wide.go tests/sdk-interop/main.go", "full"},
+		{"pkg/lux/api/wide.go go.mod", "full"},
+		{"pkg/lux/api/wide.go .github/workflows/test.yml", "full"},
+		{"pkg/lux/api/wide.go scripts/changed_sdk.py", "full"},
+	} {
+		t.Run(tc.change, func(t *testing.T) {
+			prepare := sdkTreeEnv + "for file in " + tc.change + `; do
+  printf '%s\n' "$file" >> "$file"
+  git add "$file"
+done
+tree=$(git write-tree)
+export EVENT_HEAD_SHA=$(git commit-tree "$tree" -p "$EVENT_BASE_SHA" -m head)
+export TESTED_SHA=$(git commit-tree "$tree" -p "$EVENT_BASE_SHA" -p "$EVENT_HEAD_SHA" -m merge)
+git update-ref --no-deref HEAD "$TESTED_SHA"
+: > "$GITHUB_OUTPUT"
+`
+			out, _, err := f.run(t, prepare+step.Run+"\ncat \"$GITHUB_OUTPUT\"")
+			if err != nil || !strings.HasSuffix(out, "kind="+tc.want+"\n") {
+				t.Fatalf("expected %s with all backend jobs enabled: %v\n%s", tc.want, err, out)
+			}
+		})
+	}
+}
+
+func TestCIScopeCannotTrustPartialTransportDiff(t *testing.T) {
+	f := sdkInputFixture(t)
+	const probe = `git diff --raw -z --no-renames --no-abbrev "$base" "$go_tree" -- |
+  bash scripts/classify-ci-scope.sh --with-race
+`
+	for _, tc := range []struct{ setup, want string }{
+		{"", "go-interop"},
+		{"export EVENT_NAME=push", "go-interop"},
+		{"unset EVENT_BASE_SHA", "full"},
+		{"export TESTED_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "full"},
+		{"export TESTED_SHA=HEAD", "full"},
+		{"export EVENT_NAME=workflow_dispatch", "full"},
+		{"git update-index --force-remove VERSION\nexport TESTED_SHA=$(git write-tree)", "full"},
+		{"git update-index --force-remove VERSION\nexport TESTED_SHA=$(git write-tree) EVENT_BASE_SHA=$(git write-tree)", "full"},
+		{"echo changed >> LICENSE\ngit add LICENSE\nexport TESTED_SHA=$(git write-tree)", "full"},
+		{"git update-index --force-remove NOTICE\nexport TESTED_SHA=$(git write-tree)", "full"},
+		{"echo changed >> scripts/check-node.sh\ngit add scripts\nexport TESTED_SHA=$(git write-tree)", "full"},
+		{"echo changed >> scripts/setup-modules.sh\ngit add scripts\nexport TESTED_SHA=$(git write-tree)", "full"},
+		{"echo changed >> packages/client/sdk.ts\ngit add packages\nexport TESTED_SHA=$(git write-tree)", "full"},
+		{"echo changed >> pkg/lux/codec/testdata/protocol-v1.json\ngit add pkg\nexport TESTED_SHA=$(git write-tree)", "full"},
+		{"git update-index --force-remove pkg/lux/api/binary_plan.go\ngo_tree=$(git write-tree)\nexport TESTED_SHA=$go_tree", "full"},
+	} {
+		out, _, err := f.run(t, sdkTreeEnv+`echo transport >> pkg/lux/api/binary_plan.go
+git add pkg/lux/api/binary_plan.go
+go_tree=$(git write-tree)
+export TESTED_SHA=$go_tree
+`+tc.setup+"\n"+probe)
+		if err != nil || out != tc.want+"\n" {
+			t.Fatalf("setup %q: got %q, %v, want %s", tc.setup, out, err, tc.want)
+		}
+	}
+}
