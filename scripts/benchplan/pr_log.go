@@ -23,10 +23,12 @@ type prMetrics struct {
 	extra    bool
 }
 
+const pairMarker = "# luxo-pair "
+
 type prLog struct {
 	keys    []sampleKey
 	metrics map[sampleKey]*prMetrics
-	rows    []prRow
+	rounds  [][]prRow
 	lines   []string
 }
 
@@ -58,6 +60,7 @@ func readPRLog(dir string, side int, keys []sampleKey, platform *prPlatform) (*p
 
 func (l *prLog) parse(platform *prPlatform) error {
 	var completion benchmarkCompletion
+	var rows []prRow
 	var observed prPlatform
 	var pkg string
 	for _, line := range l.lines {
@@ -65,6 +68,15 @@ func (l *prLog) parse(platform *prPlatform) error {
 			return err
 		}
 		switch {
+		case strings.HasPrefix(line, pairMarker):
+			// One round can contain many package/profile runs, including PASS-only runs.
+			n := len(l.rounds) + 1
+			if line != pairMarker+strconv.Itoa(n) || completion.finish() != nil {
+				return fmt.Errorf("invalid PR benchmark boundary for pair %d", n)
+			}
+			l.rounds = append(l.rounds, rows)
+			rows = nil
+			completion = benchmarkCompletion{}
 		case strings.HasPrefix(line, "Unit ") || strings.HasPrefix(line, "Unit\t"):
 			return errors.New("PR screening requires benchstat's default median estimator")
 		case strings.HasPrefix(line, "goos: "):
@@ -92,10 +104,13 @@ func (l *prLog) parse(platform *prPlatform) error {
 			if err != nil {
 				return err
 			}
-			l.rows = append(l.rows, row)
+			rows = append(rows, row)
 		}
 	}
-	return completion.finish()
+	if len(rows) != 0 || completion.passed {
+		return errors.New("missing final PR benchmark boundary")
+	}
+	return nil
 }
 
 // Input has already passed normalize's iteration, name and finite-value checks.
@@ -123,10 +138,10 @@ func parsePRMeasurement(pkg string, fields []string) (prRow, error) {
 func (l *prLog) consume(n int, stopped map[sampleKey]bool) error {
 	// Only paired leaves can retire, so each side loses the same number.
 	count := len(l.keys) - len(stopped)
-	if len(l.rows) < count {
-		return fmt.Errorf("missing PR measurement in pair %d", n)
+	if len(l.rounds) < n || len(l.rounds[n-1]) != count {
+		return fmt.Errorf("unexpected PR measurement count in pair %d", n)
 	}
-	for _, row := range l.rows[:count] {
+	for _, row := range l.rounds[n-1] {
 		m := l.metrics[row.key]
 		if m == nil || stopped[row.key] || len(m.observed) != n-1 {
 			return fmt.Errorf("unexpected or repeated PR measurement in pair %d: %+v", n, row.key)
@@ -134,7 +149,6 @@ func (l *prLog) consume(n int, stopped map[sampleKey]bool) error {
 		m.observed = append(m.observed, row.value)
 		m.extra = m.extra || row.extra
 	}
-	l.rows = l.rows[count:]
 	return nil
 }
 
@@ -148,7 +162,7 @@ func (l *prLog) filter(stopped map[sampleKey]bool) []byte {
 		if strings.HasPrefix(line, "Benchmark") && stopped[sampleKey{pkg, strings.Fields(line)[0]}] {
 			continue
 		}
-		if line != "" {
+		if line != "" && !strings.HasPrefix(line, pairMarker) {
 			kept.WriteString(line)
 			kept.WriteByte('\n')
 		}

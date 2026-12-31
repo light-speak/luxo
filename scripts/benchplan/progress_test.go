@@ -59,7 +59,7 @@ func (f prefixFixture) emit(t *testing.T, n int, metric func(string, string, int
 					fmt.Fprintf(&log, "Benchmark%s-2 55 %s\n", name, v)
 				}
 			}
-			log.WriteString("PASS\n")
+			fmt.Fprintf(&log, "PASS\n# luxo-pair %d\n", pass)
 		}
 		f.put(t, "raw-primary-"+rev+".txt", log.String())
 	}
@@ -144,7 +144,7 @@ func (f prefixFixture) verifyFullSamples(t *testing.T) {
 	verify := []string{"--verify", filepath.Join(f.root, "benchmark-pr-complete.json")}
 	for _, side := range []string{"base", "head"} {
 		filtered := f.get(t, "primary-"+side+".txt")
-		if strings.Contains(filtered, "BenchmarkLate-") || strings.Contains(filtered, "do[+]") ||
+		if strings.Contains(filtered, "# luxo-pair") || strings.Contains(filtered, "BenchmarkLate-") || strings.Contains(filtered, "do[+]") ||
 			strings.Count(filtered, "BenchmarkMemory-2") != 10 || strings.Count(f.get(t, "raw-primary-"+side+".txt"), "BenchmarkLate-2") != 7 {
 			t.Fatal(filtered)
 		}
@@ -173,8 +173,15 @@ func TestPRProgressRetainsAPairedWitness(t *testing.T) {
 
 func TestPRProgressRejectsBadEvidence(t *testing.T) {
 	for _, c := range []struct{ name, from, to string }{
+		{"missing boundary", "# luxo-pair 1\n", ""},
+		{"misnumbered boundary", "# luxo-pair 2", "# luxo-pair 3"},
+		{"duplicate boundary", "# luxo-pair 1", "# luxo-pair 1\n# luxo-pair 2"},
+		{"unfinished invocation", "PASS\n# luxo-pair 1", "# luxo-pair 1\nPASS"},
+		{"unterminated round", "# luxo-pair 6\n", ""},
 		{"earlier failure", "PASS", "FAIL"},
 		{"incomplete", "PASS\n", ""},
+		{"restart before pass", "BenchmarkTwo", "pkg: github.com/light-speak/luxo/pkg/test\nBenchmarkTwo"},
+		{"trailing run", "# luxo-pair 6", "# luxo-pair 6\nPASS"},
 		{"unexpected", "BenchmarkOne", "BenchmarkOther"},
 		{"repeated", "BenchmarkOne", "BenchmarkTwo"},
 		{"assumption", "goos: linux", "Unit sec/op assume=normal\ngoos: linux"},
@@ -268,4 +275,29 @@ func TestPRProgressPropagatesFileErrors(t *testing.T) {
 			t.Fatalf("missing write failure for %s: %v", path, err)
 		}
 	}
+}
+
+func TestPRProgressRejectsMeasurementsMovedBetweenPairs(t *testing.T) {
+	const a = "BenchmarkOne-2 55 " + flatSample + "\n"
+	const b = "BenchmarkTwo-2 55 " + flatSample + "\n"
+	const header = "goos: linux\ngoarch: amd64\npkg: github.com/light-speak/luxo/pkg/test\ncpu: Unit CPU\n"
+	for _, sep := range []string{"", "PASS\n" + header} {
+		f := prFixture(t, "One Two", "One Two")
+		f.emit(t, 6, func(_, _ string, _ int) string { return flatSample })
+		// Leave the flattened total and key order valid across the first two rounds.
+		data := strings.Replace(f.get(t, "raw-primary-base.txt"), a, "", 1)
+		f.put(t, "raw-primary-base.txt", strings.Replace(data, a+b, a+b+sep+a, 1))
+		if err := run([]string{"--pr-progress", "6", f.root}, io.Discard); err == nil {
+			t.Error("accepted missing evidence in one pair compensated by the next")
+		}
+	}
+}
+
+func TestPRProgressMultipleInvocationsPerPair(t *testing.T) {
+	const header = "goos: linux\ngoarch: amd64\npkg: github.com/light-speak/luxo/pkg/test\ncpu: Unit CPU\n"
+	f := prFixture(t, "One Two", "One Two")
+	f.emit(t, 6, func(_, _ string, _ int) string { return flatSample })
+	data := f.get(t, "raw-primary-head.txt")
+	f.put(t, "raw-primary-head.txt", strings.ReplaceAll(data, "BenchmarkTwo", "PASS\nPASS\n"+header+"BenchmarkTwo"))
+	f.step(t, 6)
 }

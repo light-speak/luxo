@@ -1011,7 +1011,7 @@ func TestPerformancePRScreeningRunsRealPlanner(t *testing.T) {
 		prefix := samplingPrefix(f, "") + fmt.Sprintf("export GITHUB_EVENT_NAME=pull_request PERFORMANCE_MODE=advisory INVALID=%t\n", invalid)
 		output, log, err := f.run(t, prefix+sample)
 		if invalid {
-			if err == nil || strings.Contains(log, "benchstat") || !strings.Contains(output, "unexpected or repeated PR measurement in pair 1") {
+			if err == nil || strings.Contains(log, "benchstat") || !strings.Contains(output, "unexpected PR measurement count in pair 1") {
 				t.Fatalf("invalid PR evidence was not rejected: %v\n%s", err, output)
 			}
 			continue

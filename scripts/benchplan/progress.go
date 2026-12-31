@@ -83,7 +83,7 @@ func replayPR(expected expectedSamples, dir string, n int, out io.Writer) error 
 		}
 	}
 	for _, log := range history.sides {
-		if len(log.rows) != 0 {
+		if len(log.rounds) != n {
 			return fmt.Errorf("unexpected measurements after pair %d", n)
 		}
 	}

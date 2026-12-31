@@ -1122,9 +1122,13 @@ jobs:
                   run_package "${GITHUB_WORKSPACE}/.tmp/base" "${GITHUB_WORKSPACE}/.tmp/bin/base" "${base_output}" "${package}" "${profile}" "${filter}"
                 fi
               done < "${batch}"
-              if [[ "$screen_pr" == true && "$group" == primary ]] && (( sample >= 6 )); then
-                .tmp/bin/benchplan --pr-progress "$sample" .tmp > .tmp/benchmark-pr-summary.txt
-                batch=.tmp/benchmark-pr-next.tsv
+              if [[ "$screen_pr" == true && "$group" == primary ]]; then
+                printf '# luxo-pair %s\n' "$sample" >> "$base_output"
+                printf '# luxo-pair %s\n' "$sample" >> "$head_output"
+                if (( sample >= 6 )); then
+                  .tmp/bin/benchplan --pr-progress "$sample" .tmp > .tmp/benchmark-pr-summary.txt
+                  batch=.tmp/benchmark-pr-next.tsv
+                fi
               fi
             done
             if [[ "$screen_pr" == true && "$group" == primary ]]; then
