@@ -7,6 +7,7 @@ from typing import Optional
 GO_SOURCE_PATH = re.compile(
     r"(?:[A-Za-z0-9][A-Za-z0-9_-]*/)*[A-Za-z0-9][A-Za-z0-9_.-]*\.go"
 )
+INTEROP_TEMPLATE = re.compile(r"tests/sdk-interop/[A-Za-z0-9][A-Za-z0-9_-]*\.go\.txt")
 GENERATED_RUNNERS = ("pkg/codegen", "cmd/luxo", "tests/sdk-interop")
 
 
@@ -14,6 +15,7 @@ def select_packages(
     changed: list[str],
     graph: dict[str, tuple[list[str], list[str]]],
     test_fixtures: Optional[dict[str, set[str]]] = None,
+    production_inputs: Optional[set[str]] = None,
 ) -> Optional[dict[str, str]]:
     """Return selected packages and reasons, or None for a full Go check."""
     if not changed:
@@ -22,12 +24,22 @@ def select_packages(
     production = {}
     test_changes = {}
     for path in changed:
-        if not isinstance(path, str) or not GO_SOURCE_PATH.fullmatch(path):
+        if not isinstance(path, str):
             return None
         package = path.rpartition("/")[0] or "."
-        if package not in graph:
+        template = INTEROP_TEMPLATE.fullmatch(path)
+        if not template and not GO_SOURCE_PATH.fullmatch(path):
+            return None
+        if template and production_inputs and path in production_inputs:
+            if package not in graph:
+                return None
+            production[package] = "embeds " + path
+            continue
+        if template or package not in graph:
             if test_fixtures and path in test_fixtures:
                 for owner in test_fixtures[path]:
+                    if owner not in graph:
+                        return None
                     test_changes[owner] = "tests embed " + path
                 continue
             return None

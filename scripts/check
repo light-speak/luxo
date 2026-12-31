@@ -194,6 +194,7 @@ def go_package_records(raw):
 
 
 def package_graph(patterns, *, tests_only=False):
+    from changed_go import INTEROP_TEMPLATE
     fields = ("ImportPath,Dir,Imports,TestImports,XTestImports,IgnoredGoFiles,"
               "EmbedFiles,TestEmbedPatterns,XTestEmbedPatterns,TestGoFiles,XTestGoFiles")
     flags = []
@@ -219,11 +220,13 @@ def package_graph(patterns, *, tests_only=False):
         # go list without -test reports test patterns. Only literal file names
         # can prove ownership here. Globs and deleted directories fall back.
         for name in pkg.get("TestEmbedPatterns", []) + pkg.get("XTestEmbedPatterns", []):
-            if name.startswith("testdata/") and name.endswith(".go"):
-                fixtures.setdefault((Path(directory) / name).as_posix(), set()).add(directory)
+            path = Path(directory) / name
+            if ((name.startswith("testdata/") and name.endswith(".go"))
+                    or (INTEROP_TEMPLATE.fullmatch(path.as_posix()) and path.is_file())):
+                fixtures.setdefault(path.as_posix(), set()).add(directory)
         production.update((Path(directory) / file).as_posix() for file in pkg.get("EmbedFiles", []))
     graph = {d: tuple([dirs[i] for i in group if i in dirs] for group in edges) for d, edges in imports.items()}
-    return graph, ignored, {k: v for k, v in fixtures.items() if k not in production}, test_files
+    return graph, ignored, {k: v for k, v in fixtures.items() if k not in production}, test_files, production
 
 
 def schedule(args, directory, command, **extra):
@@ -320,7 +323,7 @@ def quick_go_tests(args, scratch, changed, base):
     if tests:
         workspace(scratch)
         directories = sorted({f"./{Path(name).parent}" for name in tests})
-        _, _, _, active = package_graph(directories, tests_only=True)
+        _, _, _, active, _ = package_graph(directories, tests_only=True)
         tests = [f for f in tests if Path(f).name in active.get(str(Path(f).parent), [])]
     if not tests:
         raise ValueError("No changed Go tests for this platform. Select an existing test with --run.")
@@ -525,7 +528,7 @@ def script_test_flags(names):
 
 def go_checks(args, scratch, changed, full, docs, scripts, pinned, script_flags):
     from changed_go import GENERATED_RUNNERS, select_packages
-    graph, ignored, fixtures, test_files = package_graph(workspace(scratch))
+    graph, ignored, fixtures, test_files, embedded = package_graph(workspace(scratch))
     files = ["./" + f for f in changed if f.endswith(".go") and Path(f).is_file()]
     changed = [SPLIT_EMBEDDED_INPUTS.get(name, name) for name in changed]
     check_platform_files(args, (name for name in changed if name in ignored or not Path(name).exists()), graph)
@@ -534,7 +537,7 @@ def go_checks(args, scratch, changed, full, docs, scripts, pinned, script_flags)
     if ignored.intersection(changed):
         print("Platform-specific sources require CI on the target platform.")
     else:
-        selected = select_packages(changed, graph, fixtures)
+        selected = select_packages(changed, graph, fixtures, embedded)
         if selected is not None and not args.static and uses_benchmark_fixture(changed):
             needs_benchrun = True
             selected.setdefault("scripts/benchrun", "checks the source of a benchmark fixture")
@@ -655,6 +658,7 @@ def verified_workspace_sums(scratch, names, base):
 
 
 def classify(names, full):
+    from changed_go import INTEROP_TEMPLATE
     from changed_sdk import INTEROP_TOOLS, KOTLIN_CONSUMER, KOTLIN_INTEROP, NODE_CONFIG, SDK_DIRS, SDK_RELEASE_FILES
     go, docs, scripts = [], [], []
     modules = set()
@@ -674,7 +678,7 @@ def classify(names, full):
                 modules.add(parent.as_posix())
         elif name.startswith((KOTLIN_INTEROP + "/", KOTLIN_CONSUMER + "/")):
             continue
-        elif name.endswith(".go") or name in SPLIT_EMBEDDED_INPUTS:
+        elif name.endswith(".go") or name in SPLIT_EMBEDDED_INPUTS or INTEROP_TEMPLATE.fullmatch(name):
             go.append(name)
         elif name in notices or name in MOBILE_EXAMPLES or name in {
             "benchmark/compare/README.md", ".agents/skills/luxo/references/quick-start.md",
