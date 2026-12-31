@@ -25,23 +25,23 @@ func command(args []string, output, errorOutput io.Writer) int {
 }
 
 func run(args []string, output io.Writer) error {
-	if len(args) > 0 && args[0] == "--normalize" {
-		return normalizeFiles(args)
-	}
-	if len(args) > 0 && args[0] == "--verify" {
-		return verifyFiles(args)
-	}
-	if len(args) > 0 && args[0] == "--confirmation-plan" {
-		return writeConfirmationPlan(args)
-	}
-	if len(args) > 0 && args[0] == "--verify-equal-inventories" {
-		return verifyEqualInventories(args)
-	}
-	if len(args) > 0 && args[0] == "--verify-profile-inventory" {
-		return verifyProfileInventory(args)
-	}
-	if len(args) > 0 && args[0] == "--verify-profile-batch" {
-		return verifyProfileBatch(args)
+	if len(args) > 0 {
+		switch args[0] {
+		case "--pr-progress":
+			return readPRProgress(args, output)
+		case "--normalize":
+			return normalizeFiles(args)
+		case "--verify":
+			return verifyFiles(args)
+		case "--confirmation-plan":
+			return writeConfirmationPlan(args)
+		case "--verify-equal-inventories":
+			return verifyEqualInventories(args)
+		case "--verify-profile-inventory":
+			return verifyProfileInventory(args)
+		case "--verify-profile-batch":
+			return verifyProfileBatch(args)
+		}
 	}
 	pr := len(args) > 0 && args[0] == "--pr"
 	if pr {

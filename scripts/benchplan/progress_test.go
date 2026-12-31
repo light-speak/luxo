@@ -1,0 +1,271 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+type prefixFixture struct {
+	root  string
+	keys  expectedSamples
+	sides [2][]string
+}
+
+func prFixture(t *testing.T, base, head string) prefixFixture {
+	f := prefixFixture{root: benchmarkTempDir(t)}
+	f.sides = [2][]string{strings.Fields(base), strings.Fields(head)}
+	for side, dest := range []*[]sampleKey{&f.keys.Base, &f.keys.Head} {
+		for _, name := range f.sides[side] {
+			*dest = append(*dest, sampleKey{"pkg/test", "Benchmark" + name + "-2"})
+		}
+	}
+	data, err := json.Marshal(f.keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.put(t, "expected.json", string(data))
+	return f
+}
+
+func (f prefixFixture) put(t *testing.T, name, contents string) {
+	t.Helper()
+	writeFixture(t, filepath.Join(f.root, "benchmark-"+name), contents)
+}
+
+func (f prefixFixture) get(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(f.root, "benchmark-"+name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func (f prefixFixture) emit(t *testing.T, n int, metric func(string, string, int) string) {
+	t.Helper()
+	for i, rev := range []string{"base", "head"} {
+		var log strings.Builder
+		for pass := 1; pass <= n; pass++ {
+			log.WriteString("goos: linux\ngoarch: amd64\npkg: github.com/light-speak/luxo/pkg/test\ncpu: Unit CPU\n")
+			for _, name := range f.sides[i] {
+				v := metric(rev, name, pass)
+				if v != "" {
+					fmt.Fprintf(&log, "Benchmark%s-2 55 %s\n", name, v)
+				}
+			}
+			log.WriteString("PASS\n")
+		}
+		f.put(t, "raw-primary-"+rev+".txt", log.String())
+	}
+}
+
+func (f prefixFixture) step(t *testing.T, n int) string {
+	t.Helper()
+	var out bytes.Buffer
+	if err := run([]string{"--pr-progress", fmt.Sprint(n), f.root}, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out.String()
+}
+
+const flatSample = "100 ns/op 0 B/op 0 allocs/op"
+
+func mixedSample(rev, name string, n int) string {
+	switch name {
+	case "A/do[+]":
+		if n > 6 {
+			return ""
+		}
+	case "A/after", "Time":
+		if rev == "head" {
+			return "106 ns/op 0 B/op 0 allocs/op"
+		}
+	case "Memory":
+		if rev == "head" {
+			return "20 ns/op 1 B/op 0 allocs/op"
+		}
+	case "Extra":
+		return flatSample + " 8 msg/s"
+	case "Late":
+		if n > 7 {
+			return ""
+		}
+		if n == 1 && rev == "base" {
+			return "10 ns/op 0 B/op 0 allocs/op"
+		}
+	}
+	return flatSample
+}
+
+func TestPRProgressSeparatesProofFromFullMeasurements(t *testing.T) {
+	const all = "A/do[+] A/before A/after Time Memory Extra Late"
+	f := prFixture(t, all+" Removed", all+" Added")
+	for n := 6; n <= 10; n++ {
+		f.emit(t, n, mixedSample)
+		f.step(t, n)
+		if n == 10 {
+			break
+		}
+		batch := f.get(t, "pr-next.tsv")
+		if strings.Contains(batch, "do") || strings.Contains(batch, "Late") != (n == 6) {
+			t.Fatal(batch)
+		}
+		for _, s := range []string{"before", "after", "Time", "Memory", "Extra", "Removed", "Added"} {
+			if !strings.Contains(batch, s) {
+				t.Fatalf("lost %s in %s", s, batch)
+			}
+		}
+	}
+	f.checkProofs(t)
+	f.verifyFullSamples(t)
+}
+
+func (f prefixFixture) checkProofs(t *testing.T) {
+	t.Helper()
+	var proofs []prProof
+	if err := json.Unmarshal([]byte(f.get(t, "pr-bounds.json")), &proofs); err != nil {
+		t.Fatal(err)
+	}
+	if len(proofs) != 2 || proofs[0].Pairs != 6 || proofs[0].Name != "BenchmarkA/do[+]-2" ||
+		proofs[0].Package != "pkg/test" || proofs[1].Pairs != 7 || proofs[1].Name != "BenchmarkLate-2" ||
+		proofs[1].BaseMin != (reading{100, 0, 0}) || proofs[1].HeadMax != proofs[1].BaseMin {
+		t.Fatalf("%+v", proofs)
+	}
+}
+
+func (f prefixFixture) verifyFullSamples(t *testing.T) {
+	t.Helper()
+	verify := []string{"--verify", filepath.Join(f.root, "benchmark-pr-complete.json")}
+	for _, side := range []string{"base", "head"} {
+		filtered := f.get(t, "primary-"+side+".txt")
+		if strings.Contains(filtered, "BenchmarkLate-") || strings.Contains(filtered, "do[+]") ||
+			strings.Count(filtered, "BenchmarkMemory-2") != 10 || strings.Count(f.get(t, "raw-primary-"+side+".txt"), "BenchmarkLate-2") != 7 {
+			t.Fatal(filtered)
+		}
+		verify = append(verify, filepath.Join(f.root, "benchmark-primary-"+side+".txt"))
+	}
+	if err := run(verify, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	verify[1] = filepath.Join(f.root, "benchmark-expected.json")
+	if err := run(verify, io.Discard); err == nil {
+		t.Fatal("raw plan must not pass the strict gate with missing measurements")
+	}
+}
+
+func TestPRProgressRetainsAPairedWitness(t *testing.T) {
+	for _, names := range []string{"One", "One Two"} {
+		f := prFixture(t, names, names)
+		f.emit(t, 6, func(_, _ string, _ int) string { return flatSample })
+		f.step(t, 6)
+		next := f.get(t, "pr-next.tsv")
+		if !strings.Contains(next, "Benchmark") || strings.Contains(next, "|") {
+			t.Fatal(next)
+		}
+	}
+}
+
+func TestPRProgressRejectsBadEvidence(t *testing.T) {
+	for _, c := range []struct{ name, from, to string }{
+		{"earlier failure", "PASS", "FAIL"},
+		{"incomplete", "PASS\n", ""},
+		{"unexpected", "BenchmarkOne", "BenchmarkOther"},
+		{"repeated", "BenchmarkOne", "BenchmarkTwo"},
+		{"assumption", "goos: linux", "Unit sec/op assume=normal\ngoos: linux"},
+		{"time assumption tabs", "goos: linux", "Unit\tns/op assume=normal\ngoos: linux"},
+		{"invalid suffix", "BenchmarkOne-2", "BenchmarkOne-22"},
+		{"duplicate metric", "0 B/op", "0 B/op 0 B/op"},
+		{"malformed", "100 ns/op", "NaN ns/op"},
+		{"missing metric", "0 B/op", ""},
+		{"different CPU", "Unit CPU", "Another CPU"},
+		{"missing platform", "goos: linux\n", ""},
+		{"extra data", "PASS", "PASS\nBenchmarkOne-2 1 " + flatSample + "\nPASS"},
+		{"partial", "BenchmarkOne-2 55 " + flatSample + "\n", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := prFixture(t, "One Two", "One Two")
+			f.emit(t, 6, func(_, _ string, _ int) string { return flatSample })
+			data := f.get(t, "raw-primary-base.txt")
+			f.put(t, "raw-primary-base.txt", strings.Replace(data, c.from, c.to, 1))
+			if err := run([]string{"--pr-progress", "6", f.root}, io.Discard); err == nil {
+				t.Fatal("accepted invalid evidence")
+			}
+		})
+	}
+}
+
+func TestPRProgressNeverAcceptsMissingOrFabricatedTails(t *testing.T) {
+	for _, bad := range []string{"short", "long"} {
+		f := prFixture(t, "Keep Stop", "Keep Stop")
+		f.emit(t, 10, func(side, key string, n int) string {
+			if key == "Stop" && n > 6 && !(bad == "long" && n == 7) {
+				return ""
+			}
+			if key == "Keep" && n > 6 && bad == "short" {
+				return ""
+			}
+			if side == "head" && key == "Keep" {
+				return "120 ns/op 0 B/op 0 allocs/op"
+			}
+			return flatSample
+		})
+		if err := run([]string{"--pr-progress", "10", f.root}, io.Discard); err == nil {
+			t.Fatal("accepted " + bad + " history")
+		}
+	}
+}
+
+func TestPRProgressRejectsUnusablePlan(t *testing.T) {
+	noLogs := prFixture(t, "One", "One")
+	for _, args := range [][]string{
+		{"--pr-progress"},
+		{"--pr-progress", "five", noLogs.root},
+		{"--pr-progress", "5", noLogs.root},
+		{"--pr-progress", "11", noLogs.root},
+		{"--pr-progress", "6", filepath.Join(noLogs.root, "missing")},
+		{"--pr-progress", "6", noLogs.root},
+	} {
+		if err := run(args, io.Discard); err == nil {
+			t.Fatalf("accepted %v", args)
+		}
+	}
+	for _, bad := range [][2]string{{"", "A"}, {"A", "B"}, {"A A", "A"}} {
+		f := prFixture(t, bad[0], bad[1])
+		if err := run([]string{"--pr-progress", "6", f.root}, io.Discard); err == nil {
+			t.Fatalf("accepted %v", bad)
+		}
+	}
+}
+
+func TestPRProgressExtraCompleteRun(t *testing.T) {
+	f := prFixture(t, "One", "One")
+	f.emit(t, 7, func(_, _ string, _ int) string { return flatSample })
+	err := run([]string{"--pr-progress", "6", f.root}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "after pair 6") {
+		t.Fatalf("expected excess pair, got %v", err)
+	}
+}
+
+func TestPRProgressPropagatesFileErrors(t *testing.T) {
+	for _, path := range []string{"pr-next.tsv", "primary-base.txt", "pr-complete.json", "pr-bounds.json"} {
+		f := prFixture(t, "One", "One")
+		n := 10
+		if path == "pr-next.tsv" {
+			n = 6
+		}
+		f.emit(t, n, func(_, _ string, _ int) string { return flatSample })
+		if err := os.Mkdir(filepath.Join(f.root, "benchmark-"+path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		err := run([]string{"--pr-progress", fmt.Sprint(n), f.root}, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), path) {
+			t.Fatalf("missing write failure for %s: %v", path, err)
+		}
+	}
+}

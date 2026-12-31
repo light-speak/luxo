@@ -309,7 +309,8 @@ func TestPerformanceCIKeepsSamplingAndEvidenceGates(t *testing.T) {
 		`-test.bench="${filter}"`, "-alpha 0.01",
 		"run_group primary .tmp/benchmark-batch.tsv",
 		"run_group confirmation .tmp/benchmark-confirmation-batch.tsv",
-		"--verify .tmp/benchmark-expected.json .tmp/benchmark-primary-base.txt .tmp/benchmark-primary-head.txt",
+		"primary_plan=.tmp/benchmark-expected.json",
+		"--verify \"$primary_plan\" .tmp/benchmark-primary-base.txt .tmp/benchmark-primary-head.txt",
 		"--verify .tmp/benchmark-confirmation-expected.json .tmp/benchmark-confirmation-base.txt .tmp/benchmark-confirmation-head.txt",
 	} {
 		if !strings.Contains(script, required) {
@@ -435,6 +436,9 @@ case "$benchmark_package" in
   *) exit 42 ;;
 esac
 `)
+	for _, tool := range []string{"benchplan", "benchgate"} {
+		fixture.write(t, ".tmp/bin/"+tool, "#!/bin/sh\nexec go run ./scripts/"+tool+" \"$@\"\n")
+	}
 	fixture.tool(t, "go", fmt.Sprintf("confirmation=%t\n", confirmation)+samplingTools, false)
 	return fixture
 }
@@ -648,7 +652,7 @@ func TestPerformanceArtifactRetainsTargetedConfirmationEvidence(t *testing.T) {
 		for _, path := range []string{
 			".tmp/benchmark-confirmation-targets.tsv", ".tmp/benchmark-confirmation-batch.tsv",
 			".tmp/benchmark-confirmation-expected.json", ".tmp/benchmark-expected.json", ".tmp/benchmark-batch.tsv",
-			".tmp/benchmark-*.txt", ".tmp/benchstat-*.csv",
+			".tmp/benchmark-*.txt", ".tmp/benchstat-*.csv", ".tmp/benchmark-pr-bounds.json", ".tmp/benchmark-pr-complete.json",
 		} {
 			if !strings.Contains(step.With["path"], path+"\n") {
 				t.Errorf("performance artifact lost %s", path)
@@ -975,6 +979,75 @@ func TestPerformanceQualificationChecksSameBinaryControl(t *testing.T) {
 		}
 	}
 }
+
+func TestPerformanceRunnersBuildToolsOnce(t *testing.T) {
+	compile := performanceStep(t, "performance-samples", "Compile benchmark binaries")
+	samples := performanceStep(t, "performance-samples", "Run adaptive interleaved benchmark samples")
+	gate := performanceStep(t, "performance-samples", "Enforce performance baseline")
+	if strings.Count(compile, "GOWORK=off go build -o .tmp/bin/ ./scripts/benchrun ./scripts/benchplan ./scripts/benchgate") != 1 ||
+		strings.Contains(compile+samples+gate, "go run ./scripts/bench") {
+		t.Fatal("build the performance tools once per runner and use the same executables throughout")
+	}
+}
+
+func TestPerformancePRScreeningRunsRealPlanner(t *testing.T) {
+	sample := performanceStep(t, "performance-samples", "Run adaptive interleaved benchmark samples")
+	builder := newQualityFixture(t)
+	planner := filepath.Join(string(builder), "bin/benchplan")
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", planner, "./benchplan")
+	cmd.Env = append(os.Environ(), "GOWORK=off")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build benchplan: %v\n%s", err, out)
+	}
+	for _, invalid := range []bool{false, true} {
+		f := samplingFixture(t, true)
+		f.write(t, ".tmp/bin/benchplan", "#!/bin/sh\nexec "+shellQualityQuote(planner)+" \"$@\"\n")
+		const keys = `[{"Package":"pkg/a","Name":"BenchmarkA-2"},{"Package":"pkg/a","Name":"BenchmarkB-2"}]`
+		f.write(t, ".tmp/benchmark-expected.json", `{"Base":`+keys+`,"Head":`+keys+`}`)
+		f.write(t, ".tmp/benchmark-batch.tsv", "pkg/a\tdefault\t^(BenchmarkA|BenchmarkB)$\n")
+		for _, rev := range []string{"base", "head"} {
+			f.write(t, ".tmp/bin/"+rev+"/pkg-a.test", "#!/bin/sh\nrevision="+rev+"\n"+prScreeningEvidence)
+		}
+		prefix := samplingPrefix(f, "") + fmt.Sprintf("export GITHUB_EVENT_NAME=pull_request PERFORMANCE_MODE=advisory INVALID=%t\n", invalid)
+		output, log, err := f.run(t, prefix+sample)
+		if invalid {
+			if err == nil || strings.Contains(log, "benchstat") || !strings.Contains(output, "unexpected or repeated PR measurement in pair 1") {
+				t.Fatalf("invalid PR evidence was not rejected: %v\n%s", err, output)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("PR screening failed: %v\n%s", err, output)
+		}
+		tmp := filepath.Join(string(f), ".tmp")
+		for _, rev := range []string{"base", "head"} {
+			raw := readQualityFile(t, filepath.Join(tmp, "benchmark-raw-primary-"+rev+".txt"))
+			full := readQualityFile(t, filepath.Join(tmp, "benchmark-primary-"+rev+".txt"))
+			confirm := readQualityFile(t, filepath.Join(tmp, "benchmark-confirmation-"+rev+".txt"))
+			if strings.Count(raw, "BenchmarkA-2") != 6 || strings.Count(raw, "BenchmarkB-2") != 10 ||
+				strings.Contains(full, "BenchmarkA-2") || strings.Count(full, "BenchmarkB-2") != 10 ||
+				strings.Count(confirm, "BenchmarkB-2") != 10 || strings.Contains(confirm, "BenchmarkA-2") {
+				t.Fatalf("bad sample counts in %s\n%s\n%s\n%s", rev, raw, full, confirm)
+			}
+		}
+		if !strings.Contains(readQualityFile(t, filepath.Join(tmp, "benchmark-pr-summary.txt")), "8 measurements avoided") {
+			t.Fatal("missing PR proof summary")
+		}
+	}
+}
+
+const prScreeningEvidence = `set -eu
+printf 'goos: linux\ngoarch: amd64\npkg: github.com/light-speak/luxo/pkg/a\ncpu: CI\n'
+case "$*" in
+  *'-test.bench=^(BenchmarkA|BenchmarkB)$'*)
+    if [ "$INVALID" != true ]; then printf 'BenchmarkA-2 200 12 ns/op 0 B/op 0 allocs/op\n'; fi ;;
+  *'-test.bench=^BenchmarkB$'*) ;;
+  *) exit 42 ;;
+esac
+bytes=0
+if [ "$revision" = head ]; then bytes=80; fi
+printf 'BenchmarkB-2 2 5 ns/op %d B/op 0 allocs/op\nPASS\n' "$bytes"
+`
 
 func TestSharedPerformanceUsesAdvisoryTimingInSelectionAndGate(t *testing.T) {
 	sample := performanceStep(t, "performance-samples", "Run adaptive interleaved benchmark samples")

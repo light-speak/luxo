@@ -1294,7 +1294,16 @@ allocations or bytes per operation. Shared-runner timing is diagnostic. Before
 merging a change to a critical path, run strict qualification on that path. Before
 release, run the full benchmark matrix against the recorded baseline.
 
-Each revision uses at least 10 samples. Strict qualification repeats significant
+In a pull request's first round, CI can stop a benchmark after 6–9 pairs if
+even the worst possible remaining samples cannot push the 10-pair median
+over the time limit or increase either allocation metric. The artifact records
+the raw samples and the bounds in `benchmark-pr-bounds.json`, in the order
+`ns/op`, `B/op`, `allocs/op`. Replay the decision in a copy of the extracted
+artifact with `go run ./scripts/benchplan --pr-progress 10 <directory>`.
+Only complete comparisons go to benchstat.
+
+Strict qualification and every confirmation round use all 10 pairs.
+Strict qualification repeats significant
 timing increases above 5% and significant allocation increases. A second group
 must confirm the regression. When the baseline is zero and benchstat displays
 `?`, the gate evaluates the absolute increase. Invalid or incomplete samples fail
