@@ -785,12 +785,12 @@ func sdkInputFixture(t *testing.T) qualityFixture {
 	out, _, err := f.run(t, `set -euo pipefail
 mkdir -p .github/workflows packages/client tests/sdk-interop pkg/lux/codec/testdata \
   pkg/lux/api pkg/lockfile internal/wire pkg/codegen pkg/semantic
-for file in .github/workflows/test.yml .node-version VERSION go.mod go.sum \
+for file in .github/workflows/test.yml .node-version VERSION LICENSE NOTICE go.mod go.sum \
   packages/client/sdk.ts tests/sdk-interop/main.go pkg/lux/codec/testdata/protocol-v1.json \
   scripts/changed_sdk.py scripts/check-node.sh scripts/setup-modules.sh pkg/lux/api/binary_plan.go pkg/codegen/handler.go; do
   echo first > "$file"
 done
-git add .github .node-version VERSION go.mod go.sum packages tests pkg internal scripts
+git add .github .node-version VERSION LICENSE NOTICE go.mod go.sum packages tests pkg internal scripts
 git write-tree > .git/sdk-base
 `)
 	if err != nil {
@@ -857,6 +857,8 @@ func TestCIScopeCannotTrustPartialTransportDiff(t *testing.T) {
 		{"export EVENT_NAME=workflow_dispatch", "full"},
 		{"git update-index --force-remove VERSION\nexport TESTED_SHA=$(git write-tree)", "full"},
 		{"git update-index --force-remove VERSION\nexport TESTED_SHA=$(git write-tree) EVENT_BASE_SHA=$(git write-tree)", "full"},
+		{"echo changed >> LICENSE\ngit add LICENSE\nexport TESTED_SHA=$(git write-tree)", "full"},
+		{"git update-index --force-remove NOTICE\nexport TESTED_SHA=$(git write-tree)", "full"},
 		{"echo changed >> scripts/check-node.sh\ngit add scripts\nexport TESTED_SHA=$(git write-tree)", "full"},
 		{"echo changed >> scripts/setup-modules.sh\ngit add scripts\nexport TESTED_SHA=$(git write-tree)", "full"},
 		{"echo changed >> packages/client/sdk.ts\ngit add packages\nexport TESTED_SHA=$(git write-tree)", "full"},

@@ -14,7 +14,7 @@ full_scope() {
 unchanged_sdk_inputs() {
   local base tested path
   local sha='^[0-9a-f]{40}$'
-  local inputs=(.github .node-version VERSION go.mod go.sum packages tests
+  local inputs=(.github .node-version VERSION LICENSE NOTICE go.mod go.sum packages tests
                 pkg/lux/codec/testdata scripts/changed_sdk.py scripts/check-node.sh scripts/setup-modules.sh)
   case "${EVENT_NAME:-}" in pull_request|push) ;; *) return 1 ;; esac
   [[ "${EVENT_BASE_SHA:-}" =~ $sha && "${TESTED_SHA:-}" =~ $sha ]] || return 1
