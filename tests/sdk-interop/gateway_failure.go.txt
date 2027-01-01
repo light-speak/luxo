@@ -56,7 +56,7 @@ func TestProxyStableResolverParameters(t *testing.T) {
 				"svc:resolve:Other:parentId": resolve,
 			})
 			req := &api.Request{FieldMask: proxyTestMask(t, branches), Buf: &api.ResponseBuf{}}
-			proxyTestRequire(t, proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client, "other": client})(t.Context(), req))
+			proxyTestRequire(t, proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client, "other": client}).Handle(t.Context(), req))
 			if resolved.Load() != int32(branches) { t.Fatalf("missing resolver calls: %d", resolved.Load()) }
 		})
 	}
@@ -93,10 +93,10 @@ func TestProxyResolverMetadataPreflight(t *testing.T) {
 			}
 			handler := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client})
 			req := &api.Request{FieldMask: proxyTestMask(t, 1), Buf: &api.ResponseBuf{B: []byte{0x77}}}
-			if err := handler(t.Context(), req); err == nil || !strings.Contains(err.Error(), "children") { t.Fatalf("missing field error: %v", err) }
+			if err := handler.Handle(t.Context(), req); err == nil || !strings.Contains(err.Error(), "children") { t.Fatalf("missing field error: %v", err) }
 			if calls.Load() != 0 || !bytes.Equal(req.Buf.B, []byte{0x77}) { t.Fatal("invalid metadata reached primary service or published data") }
 			req.FieldMask = testutil.Bytes(t)(codec.AppendSelectionMask(nil, []byte{1}, nil))
-			proxyTestRequire(t, handler(t.Context(), req))
+			proxyTestRequire(t, handler.Handle(t.Context(), req))
 			if calls.Load() != 1 { t.Fatal("unselected invalid resolver blocked the primary call") }
 		})
 	}
@@ -138,7 +138,7 @@ func TestProxyUnselectedPrimaryKey(t *testing.T) {
     child := testutil.Bytes(t)(codec.AppendSelectionMask(nil, []byte{1}, nil))
     mask := testutil.Bytes(t)(codec.AppendSelectionMask(nil, fields, []codec.SelectionMaskChild{{FieldID: 2, Mask: child}}))
     req := &api.Request{FieldMask: mask, Buf: &api.ResponseBuf{}}
-    proxyTestRequire(t, proxyHandler(client, s, "parent", map[string]*rpc.Client{"child":client})(t.Context(), req))
+    proxyTestRequire(t, proxyHandler(client, s, "parent", map[string]*rpc.Client{"child":client}).Handle(t.Context(), req))
     router := api.NewRouter(); router.Schema = s
     body, err := router.StreamPayloadJSON("parent", req.Buf.B)
     proxyTestRequire(t, err)
@@ -164,7 +164,7 @@ func TestProxyPaginationExtensions(t *testing.T) {
                 "svc:resolve:Child:parentId": proxyTestResponse(proxyEmptyResolvedList()),
             })
             request := &api.Request{FieldMask: proxyTestMask(t, 1), Buf: &api.ResponseBuf{}}
-            if err := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client})(t.Context(), request); err != nil { t.Fatal(err) }
+            if err := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client}).Handle(t.Context(), request); err != nil { t.Fatal(err) }
             router := api.NewRouter(); router.Schema = s
             body, err := router.StreamPayloadJSON("parent", request.Buf.B)
             if err != nil { t.Fatal(err) }
@@ -200,7 +200,7 @@ func TestProxyNullableRoots(t *testing.T) {
 					mask := proxyTestMask(t, 1)
 					if !extensions { var err error; mask, err = codec.AppendSelectionMask(nil, []byte{1}, nil); proxyTestRequire(t, err) }
 					request := &api.Request{FieldMask: mask, Buf: &api.ResponseBuf{B: []byte{0x77}}}
-					err := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client})(t.Context(), request)
+					err := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client}).Handle(t.Context(), request)
 					if state != "null" && state != "present" {
 						if err == nil || !bytes.Equal(request.Buf.B, []byte{0x77}) { t.Fatalf("invalid root published: %x %v", request.Buf.B, err) }
 						return
@@ -247,7 +247,7 @@ func TestProxyExtensionPreservesErrorData(t *testing.T) {
 			buffer := &api.ResponseBuf{B: []byte{0x77}}
 			request := &api.Request{FieldMask: proxyTestMask(t, branches), Buf: buffer}
 			ctx, _ := api.WithDebugTrace(t.Context(), "extension-error-data")
-			err := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client, "other": client})(ctx, request)
+			err := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client, "other": client}).Handle(ctx, request)
 			value, ok := stderrors.AsType[*luxerrors.AppError](err)
 			if !ok || value.Code != 422 || value.Data == nil {
 				t.Fatalf("extension data lost: %v", err)
@@ -305,7 +305,7 @@ func verifyProxyFailure(t *testing.T, list bool, branches int, failure string) {
 	}
 	buffer := &api.ResponseBuf{B: []byte{0x77}}
 	request := &api.Request{FieldMask: proxyTestMask(t, branches), Buf: buffer}
-	err := proxyHandler(client, s, "parent", clients)(t.Context(), request)
+	err := proxyHandler(client, s, "parent", clients).Handle(t.Context(), request)
 	if err == nil {
 		t.Fatal("extension failure was returned as success")
 	}
@@ -329,7 +329,7 @@ func TestProxyProtocolFailureStatus(t *testing.T) {
 				router := api.NewRouter()
 				router.Schema = s
 				proxyTestRequire(t, router.Registry.RegisterSchemaAPIs(s))
-				router.Handle("parent", proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client}))
+				router.HandleForward("parent", proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client}))
 				body := []byte(`{"$api":"parent","$select":"id,children { id }"}`)
 				if binary {
 					var err error
@@ -389,7 +389,7 @@ func verifyProxySelectionReuse(t *testing.T, list, sameMask bool) {
 		},
 	})
 	request := &api.Request{FieldMask: proxyTestAliasMask(t, sameMask), Buf: &api.ResponseBuf{}}
-	if err := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client})(t.Context(), request); err != nil {
+	if err := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client}).Handle(t.Context(), request); err != nil {
 		t.Fatal(err)
 	}
 	wantCalls, wantFields := int32(2), uint32(3)
@@ -423,7 +423,7 @@ func TestProxyEmptyPrimaryList(t *testing.T) {
 		},
 	})
 	request := &api.Request{FieldMask: proxyTestMask(t, 1), Buf: &api.ResponseBuf{}}
-	if err := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client})(t.Context(), request); err != nil {
+	if err := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client}).Handle(t.Context(), request); err != nil {
 		t.Fatal(err)
 	}
 	if extensionCalls.Load() != 0 || !bytes.Equal(request.Buf.B, []byte{0, 0, 0}) {
@@ -451,7 +451,7 @@ func TestProxyMixedSharedTargets(t *testing.T) {
 		},
 	})
 	request := &api.Request{FieldMask: proxyTestMask(t, 3), Buf: &api.ResponseBuf{}}
-	if err := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client, "other": client})(t.Context(), request); err != nil {
+	if err := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client, "other": client}).Handle(t.Context(), request); err != nil {
 		t.Fatal(err)
 	}
 	if childCalls.Load() != 1 || otherCalls.Load() != 1 {
@@ -466,7 +466,7 @@ func TestProxyMissingPrimaryConfiguration(t *testing.T) {
 	s := proxyTestSchema(t, false, 1)
 	for _, name := range []string{"parent", "unknown"} {
 		request := &api.Request{FieldMask: proxyTestMask(t, 1), Buf: &api.ResponseBuf{}}
-		if err := proxyHandler(nil, s, name, nil)(t.Context(), request); err == nil {
+		if err := proxyHandler(nil, s, name, nil).Handle(t.Context(), request); err == nil {
 			t.Fatalf("accepted missing primary: %s", name)
 		}
 	}
@@ -477,7 +477,7 @@ func TestProxyInvalidEmptyPrimary(t *testing.T) {
 		s := proxyTestSchema(t, true, 1)
 		client := proxyTestRPC(t, s, map[string]api.HandlerFunc{"parent": proxyTestResponse(primary)})
 		request := &api.Request{FieldMask: proxyTestMask(t, 1), Buf: &api.ResponseBuf{}}
-		if err := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client})(t.Context(), request); err == nil {
+		if err := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client}).Handle(t.Context(), request); err == nil {
 			t.Fatalf("accepted incomplete empty response: %x", primary)
 		}
 	}
@@ -495,7 +495,7 @@ func TestProxyPrimaryAndPlanningFailures(t *testing.T) {
 				client.Close()
 			}
 			request := &api.Request{FieldMask: proxyTestMask(t, 1), Buf: &api.ResponseBuf{}}
-			if err := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client})(t.Context(), request); err == nil {
+			if err := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client}).Handle(t.Context(), request); err == nil {
 				t.Fatal("accepted primary/planning failure")
 			}
 			if len(request.Buf.B) != 0 {
@@ -519,7 +519,7 @@ func TestProxySuccessfulMergeKeepsBytes(t *testing.T) {
 					"svc:resolve:Other:parentId": proxyTestResponse(grouped),
 				})
 				request := &api.Request{FieldMask: proxyTestMask(t, branches), Buf: &api.ResponseBuf{}}
-				if err := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client, "other": client})(t.Context(), request); err != nil {
+				if err := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client, "other": client}).Handle(t.Context(), request); err != nil {
 					t.Fatal(err)
 				}
 				expected := bytes.Clone(primary[:len(primary)-1])
@@ -559,7 +559,7 @@ func TestProxyAcceptsNonMinimalPrimaryEndMarker(t *testing.T) {
 				"svc:resolve:Child:parentId": proxyTestResponse(codec.AppendBytes([]byte{1}, child)),
 			})
 			request := &api.Request{FieldMask: proxyTestMask(t, 1), Buf: &api.ResponseBuf{}}
-			if err := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client})(t.Context(), request); err != nil {
+			if err := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client}).Handle(t.Context(), request); err != nil {
 				t.Fatal(err)
 			}
 			want := primary
@@ -596,7 +596,7 @@ func TestProxyParallelFailureCancelsPendingRPC(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
 			request := &api.Request{FieldMask: proxyTestMask(t, 2), Buf: &api.ResponseBuf{}}
-			err := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client, "other": client})(ctx, request)
+			err := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client, "other": client}).Handle(ctx, request)
 			if ctx.Err() != nil {
 				t.Fatal("gateway waited for the request deadline instead of cancelling the pending RPC")
 			}
@@ -764,7 +764,7 @@ func TestProxyAliasShapesStayIndependent(t *testing.T) {
 				},
 			})
 			req := &api.Request{FieldMask: testutil.Bytes(t)(codec.AppendSelectionMask(nil, fields, children)), Buf: &api.ResponseBuf{}}
-			if err := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client})(t.Context(), req); err != nil {
+			if err := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client}).Handle(t.Context(), req); err != nil {
 				t.Fatal(err)
 			}
 			if calls.Load() != 4 || seen.Load() != 15 {

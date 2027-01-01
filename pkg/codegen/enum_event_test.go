@@ -25,29 +25,49 @@ func TestGeneratedEnumEvent(t *testing.T) {
 
 func TestGeneratedNullableEventLists(t *testing.T) {
 	var source strings.Builder
-	source.WriteString("package generated\nimport (\"fmt\";\"time\";\"github.com/light-speak/luxo/pkg/lux/codec\")\n")
+	source.WriteString("package generated\nimport (\"fmt\";\"time\";\"github.com/google/uuid\";\"github.com/light-speak/luxo/pkg/lux/codec\")\n")
 	decl := &ast.EventDecl{Name: "NullableLists", Params: []*ast.ParamDecl{
 		{Name: "messages", Type: &ast.TypeRef{Name: "String", IsList: true, Nullable: true}},
 		{Name: "dates", Type: &ast.TypeRef{Name: "DateTime", IsList: true, Nullable: true}},
+		{Name: "durations", Type: &ast.TypeRef{Name: "Duration", IsList: true, Nullable: true}},
+		{Name: "ids", Type: &ast.TypeRef{Name: "UUID", IsList: true, Nullable: true}},
+		{Name: "counts", Type: &ast.TypeRef{Name: "Int", IsList: true, Nullable: true}},
 	}}
-	g := mustNewGenerator(t, GeneratorConfig{IDs: StableIDs{EventFields: map[string]map[string]int{"NullableLists": {"messages": 1, "dates": 2}}}})
+	g := mustNewGenerator(t, GeneratorConfig{IDs: StableIDs{EventFields: map[string]map[string]int{"NullableLists": {"messages": 1, "dates": 2, "durations": 3, "counts": 4, "ids": 5}}}})
 	generateEventStruct(&source, decl)
 	g.generateEventCodec(&source, decl, nil, nil)
 	runGeneratedProtocolPackage(t, source.String(), nullableEventListAssertions)
 }
 
 const nullableEventListAssertions = `package generated
-import ("reflect";"testing";"time")
+import ("reflect";"testing";"time";"github.com/google/uuid")
+func TestEventArrayDecoderAllocations(t *testing.T) {
+    // Check the generated caller, where a decoder escaping across packages
+    // would allocate even if every optional array were absent.
+    value := NullableListsEvent{}
+    for _, n := range []int{0, 3} {
+        data, err := value.MarshalLuxo()
+        if err != nil { t.Fatal(err) }
+        var out NullableListsEvent
+        allocs := testing.AllocsPerRun(100, func() {
+            if err := out.UnmarshalLuxo(data); err != nil { t.Fatal(err) }
+        })
+        if allocs != float64(n) || !reflect.DeepEqual(out,value) {
+            t.Fatalf("got %#v and %g allocations, want %#v and %d",out,allocs,value,n)
+        }
+        value = NullableListsEvent{Durations:[]time.Duration{time.Hour}, Counts:[]int64{1000000}, Ids:[]uuid.UUID{{15:42}}}
+    }
+}
 func TestNullableEventLists(t *testing.T) {
-    for _,value:=range []NullableListsEvent{{},{Messages:[]string{},Dates:[]time.Time{}},{Messages:[]string{"","中"},Dates:[]time.Time{time.Unix(-1,999999999).UTC()}}} {
+    for _,value:=range []NullableListsEvent{{},{Messages:[]string{},Dates:[]time.Time{},Durations:[]time.Duration{},Counts:[]int64{},Ids:[]uuid.UUID{}},{Messages:[]string{"","中"},Dates:[]time.Time{time.Unix(-1,999999999).UTC()},Durations:[]time.Duration{-1,time.Hour},Counts:[]int64{255,256,1000000},Ids:[]uuid.UUID{{1,2,3,4},{15:42}}}} {
         data,err:=value.MarshalLuxo();if err!=nil {t.Fatal(err)}
-        out:=NullableListsEvent{Messages:[]string{"old"},Dates:[]time.Time{time.Now()}}
+        out:=NullableListsEvent{Messages:[]string{"old"},Dates:[]time.Time{time.Now()},Durations:[]time.Duration{3},Counts:[]int64{123},Ids:[]uuid.UUID{{1}}}
         if err:=out.UnmarshalLuxo(data);err!=nil || !reflect.DeepEqual(out,value) {t.Fatalf("changed nullable lists: %#v %#v %v",out,value,err)}
     }
-    for _,data:=range [][]byte{{1,2,0},{2,2,0},{1,1,127,0},{2,1,127,0}} {
+    for _,data:=range [][]byte{{1,2,0},{2,2,0},{1,1,127,0},{2,1,127,0},{3,1,127,0},{4,1,127,0},{5,1,1,0}} {
         var value NullableListsEvent
         if err:=value.UnmarshalLuxo(data);err==nil {t.Fatalf("accepted malformed nullable list: %x",data)}
-        if value.Messages!=nil || value.Dates!=nil {t.Fatal("allocated list before payload validation")}
+        if value.Messages!=nil || value.Dates!=nil || value.Durations!=nil || value.Counts!=nil || value.Ids!=nil {t.Fatal("allocated list before payload validation")}
     }
 }
 `

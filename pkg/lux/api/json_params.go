@@ -80,7 +80,7 @@ func prepareJSONControls(req *Request, definition *schema.API) error {
 }
 
 func (r *APIRegistry) encodeJSONRequestParams(req *Request, definition *schema.API) ([]byte, error) {
-	meta := r.paramOrder[req.API]
+	meta := r.ParamOrder(req.API)
 
 	if err := validateKnownJSONParams(req, meta); err != nil {
 		return nil, err
@@ -99,12 +99,10 @@ func (r *APIRegistry) encodeJSONRequestParams(req *Request, definition *schema.A
 		}
 		if meta[i].Type == "Model" {
 			if req.paramNames == nil {
-				req.paramNames = r.paramNames[req.API]
-				req.paramCount = len(meta)
+				req.paramNames = r.ParamNames(req.API)
 				req.allocateParamOverflow(len(meta))
 			}
-			*req.paramSlot(i) = value
-			req.markParamPresent(i)
+			req.storeObject(i, value)
 		}
 	}
 	if len(req.Filters) > 0 {

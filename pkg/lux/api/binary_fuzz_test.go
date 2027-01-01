@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/json/jsontext"
+	"slices"
 	"testing"
 
 	"github.com/light-speak/luxo/pkg/lux/codec"
@@ -250,6 +251,47 @@ func FuzzJSONIntegerArray(f *testing.F) {
 			if value != *want[i] {
 				t.Fatalf("%q: index %d: got %d, want %d", raw, i, value, *want[i])
 			}
+		}
+	})
+}
+
+// Compare the gateway and owned list readers with independent scalar reads.
+// Include spare trailing bytes to exercise the boundary of the next field.
+func FuzzBinaryIntegerList(f *testing.F) {
+	for _, shape := range []string{"small", "mixed", "large", "ten"} {
+		for _, n := range []byte{1, 7, 8, 9, 24, 31} {
+			f.Add(n, forwardIDList(shape, int(n))[4:])
+		}
+	}
+	f.Add(byte(8), []byte{0, 0, 0, 0, 0, 0, 0, 0x80})
+	f.Add(byte(9), bytes.Repeat([]byte{0xff}, 90))
+	f.Fuzz(func(t *testing.T, n byte, data []byte) {
+		if len(data) > 4096 {
+			return
+		}
+		end := 0
+		expected := make([]int64, n)
+		for i := range expected {
+			v, size := codec.ReadSvarint(data, end)
+			if size == 0 {
+				end = -1
+				break
+			}
+			expected[i] = v
+			end += size
+		}
+		if got := skipForwardIntegers(data, 0, int(n)); got != end {
+			t.Fatalf("forwarded to %d, want %d", got, end)
+		}
+		got, consumed, err := readBinarySignedArray[int64](data, 0, int(n), "ids", "int")
+		if end < 0 {
+			if err == nil || consumed != 0 || got != nil {
+				t.Fatal("partial list accepted")
+			}
+			return
+		}
+		if err != nil || end != consumed || !slices.Equal(got, expected) {
+			t.Fatal("decoded list differs from individual values", consumed, end, err)
 		}
 	})
 }

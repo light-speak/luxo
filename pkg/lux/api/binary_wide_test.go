@@ -130,3 +130,28 @@ func TestWideRequestFieldErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestDenseBinaryPlanUsesNoSearchTable(t *testing.T) {
+	for _, width := range []int{17, 33, 256} {
+		params := wideParameters(width, codec.MaxParameterID-width+1, 1)
+		if n := testing.AllocsPerRun(25, func() {
+			p := newBinaryParamLookup(params)
+			if p.find(params[width-1].FieldID) != width-1 {
+				t.Fatal("bad dense tail")
+			}
+		}); n != 0 {
+			t.Fatalf("width=%d: %.0f allocations for a contiguous range", width, n)
+		}
+	}
+}
+
+func TestPermutedDenseInterior(t *testing.T) {
+	params := wideParameters(64, 100, 1)
+	params[1], params[42] = params[42], params[1]
+	p := newBinaryParamLookup(params)
+	for i, f := range params {
+		if got := p.find(f.FieldID); got != i {
+			t.Fatal(i, got)
+		}
+	}
+}

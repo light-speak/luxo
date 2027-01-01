@@ -413,8 +413,10 @@ func writeEventListUnmarshal(b *strings.Builder, fieldID int, value string, ref 
 		fmt.Fprintf(b, "\t\t\tif !dec.ReadBool() { %s = nil; break }\n", value)
 	}
 	typeName := ref.Name
-	if typeName == "DateTime" {
-		fmt.Fprintf(b, "\t\t\t%s = dec.ReadDateTimeArray()\n", value)
+	if !isEnum && !isObject && (typeName == "Int" || typeName == "Duration" || typeName == "DateTime" || typeName == "UUID") {
+		b.WriteString("\t\t\t")
+		writeReadScalarArrayValue(b, typeName, value, false)
+		b.WriteByte('\n')
 		return
 	}
 	b.WriteString("\t\t\tcount := dec.ReadArrayLength()\n")

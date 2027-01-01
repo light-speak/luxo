@@ -902,10 +902,10 @@ func requestAPIName(req *Request) string {
 }
 
 func binaryStreamParams(req *Request) map[string]any {
-	params := make(map[string]any, req.paramCount)
-	for i := 0; i < req.paramCount && i < len(req.paramNames); i++ {
+	params := make(map[string]any, len(req.paramNames))
+	for i := range req.paramNames {
 		if req.paramPresent(i) {
-			params[req.paramNames[i]] = *req.paramSlot(i)
+			params[req.paramNames[i]] = req.paramValue(i)
 		}
 	}
 	return params

@@ -7,6 +7,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"sync"
 	"time"
@@ -44,7 +45,7 @@ func GetRequest() *Request {
 
 // PutRequest clears and returns a Request to the binary transport pool.
 func PutRequest(req *Request) {
-	*req = Request{}
+	req.resetBinary()
 	binaryRequestPool.Put(req)
 }
 
@@ -151,22 +152,25 @@ type Request struct {
 	Sorters       []Sorter                   // parsed $sorters
 	Page          int                        // page number (default 1)
 	PageSize      int                        // page size (default 20)
-	BinaryMode    bool                       // true when X-Luxo-Mode: binary
 	FieldMask     []byte                     // effective field mask used by the response writer
 	ClientKey     string                     // transport-provided key for per-client policies
+	BinaryMode    bool                       // true when X-Luxo-Mode: binary
 	Internal      bool                       // trusted internal RPC dispatch; public-edge policies already ran
 	pageSizeSet   bool                       // true when pageSize was explicitly supplied
 	maskExpanded  bool                       // the canonical request body retains the wire mask
 
-	// Typed binary params and prepared JSON structured messages share inline storage.
-	// paramSlots stores values by index (position in API param list)
-	// paramNames points to the static name list from Registry (never allocated per request)
-	paramSlots    [16]any
-	paramOverflow *[]overflowParamSlot
 	paramNames    []string // shared, not owned
-	paramCount    int
-	paramSet      uint16
-	paramNull     uint16
+	paramText     string
+	paramStrings  []string
+	paramWords    [inlineParams]uint64
+	paramExtra    [inlineParams]uint32
+	paramKinds    [inlineParams]paramKind
+	paramOverflow []binarySlot
+	collections   *binaryCollections
+
+	// Manual setters and JSON preparation support heterogeneous values.
+	paramSlots   [inlineObjects]any
+	paramObjects *manualValues
 
 	// Canonical binary request bytes are prepared once at the transport edge.
 	// Gateways forward these slices directly without decoding and re-encoding.
@@ -181,14 +185,14 @@ const (
 )
 
 func (r *Request) applyBinaryListParams() {
-	if page, ok := r.findParam("page"); ok {
-		if value, valid := page.(int64); valid && value > 0 {
+	if i := r.paramIndex("page"); i >= 0 {
+		if value, ok := r.intAt(i); ok && value > 0 {
 			r.Page = int(value)
 		}
 	}
-	if pageSize, ok := r.findParam("pageSize"); ok {
+	if i := r.paramIndex("pageSize"); i >= 0 {
 		r.pageSizeSet = true
-		if value, valid := pageSize.(int64); valid && value >= 0 && value <= 100 {
+		if value, ok := r.intAt(i); ok && value >= 0 && value <= maxPageSize {
 			r.PageSize = int(value)
 		}
 	}
@@ -351,62 +355,23 @@ func parseJSONPageInteger(raw []byte) (int, error) {
 	return int(value), nil
 }
 
-// findParam looks up a binary param by name from inline or overflow storage.
-// Returns the value and true if found, nil and false otherwise.
-func (r *Request) findParam(name string) (any, bool) {
-	for i := 0; i < r.paramCount; i++ {
-		if r.paramNames[i] == name {
-			if r.paramPresent(i) {
-				return *r.paramSlot(i), true
-			}
-			if *r.paramSlot(i) == nil {
-				return nil, false
-			}
-			return *r.paramSlot(i), true
-		}
-	}
-	return nil, false
-}
-
-func (r *Request) markParamPresent(index int) {
-	if index < len(r.paramSlots) {
-		r.paramSet |= 1 << index
-		return
-	}
-	(*r.paramOverflow)[index-len(r.paramSlots)].state = 1
-}
-
-func (r *Request) markParamNull(index int) {
-	if index >= len(r.paramSlots) {
-		(*r.paramOverflow)[index-len(r.paramSlots)] = overflowParamSlot{state: 2}
-		return
-	}
-	r.paramSet |= 1 << index
-	r.paramNull |= 1 << index
-	r.paramSlots[index] = nil
-}
-
 // ParamIsNull reports an explicit null in the request's original transport.
 func (r *Request) ParamIsNull(name string) bool {
 	if r.Params != nil {
 		raw, ok := r.Params[name]
 		return ok && bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
 	}
-	for i := 0; i < r.paramCount; i++ {
-		if r.paramNames[i] == name {
-			return r.paramIsNull(i)
-		}
-	}
-	return false
+	i := r.nameIndex(name)
+	return i >= 0 && r.paramIsNull(i)
 }
 
 // ParamInt extracts an integer parameter. Returns 400 BadRequest on error.
 // Binary mode uses typed slots; JSON mode reads a strict integer token.
 func (r *Request) ParamInt(name string) (int64, error) {
 	if r.Params == nil {
-		if v, ok := r.findParam(name); ok {
-			if iv, ok := v.(int64); ok {
-				return iv, nil
+		if i := r.nameIndex(name); i >= 0 {
+			if v, ok := r.intAt(i); ok {
+				return v, nil
 			}
 		}
 		return 0, errors.BadRequest.WithData(errors.ParamError{Param: name, Error: "missing"})
@@ -425,8 +390,8 @@ func (r *Request) ParamInt(name string) (int64, error) {
 // ParamString extracts a string parameter. Returns 400 BadRequest on error.
 func (r *Request) ParamString(name string) (string, error) {
 	if r.Params == nil {
-		if v, ok := r.findParam(name); ok {
-			if sv, ok := v.(string); ok {
+		if i := r.nameIndex(name); i >= 0 {
+			if sv, ok := r.textAt(i); ok {
 				return sv, nil
 			}
 		}
@@ -446,9 +411,12 @@ func (r *Request) ParamString(name string) (string, error) {
 // ParamDateTime extracts a time.Time parameter.
 func (r *Request) ParamDateTime(name string) (time.Time, error) {
 	if r.Params == nil {
-		if v, ok := r.findParam(name); ok {
-			if tv, ok := v.(time.Time); ok {
-				return tv, nil
+		if i := r.nameIndex(name); i >= 0 {
+			if slot := r.native(i); slot.kind == paramDateTime {
+				return slot.timestamp(), nil
+			}
+			if v, ok := r.objectAt(i).(time.Time); ok {
+				return v, nil
 			}
 		}
 		return time.Time{}, errors.BadRequest.WithData(errors.ParamError{Param: name, Error: "missing"})
@@ -467,9 +435,12 @@ func (r *Request) ParamDateTime(name string) (time.Time, error) {
 // ParamFloat extracts a float64 parameter. Returns 400 BadRequest on error.
 func (r *Request) ParamFloat(name string) (float64, error) {
 	if r.Params == nil {
-		if v, ok := r.findParam(name); ok {
-			if fv, ok := v.(float64); ok {
-				return fv, nil
+		if i := r.nameIndex(name); i >= 0 {
+			if slot := r.native(i); slot.kind == paramFloat {
+				return math.Float64frombits(slot.word), nil
+			}
+			if v, ok := r.objectAt(i).(float64); ok {
+				return v, nil
 			}
 		}
 		return 0, errors.BadRequest.WithData(errors.ParamError{Param: name, Error: "missing"})
@@ -488,9 +459,12 @@ func (r *Request) ParamFloat(name string) (float64, error) {
 // ParamBool extracts a boolean parameter. Returns 400 BadRequest on error.
 func (r *Request) ParamBool(name string) (bool, error) {
 	if r.Params == nil {
-		if v, ok := r.findParam(name); ok {
-			if bv, ok := v.(bool); ok {
-				return bv, nil
+		if i := r.nameIndex(name); i >= 0 {
+			if slot := r.native(i); slot.kind == paramBool {
+				return slot.word != 0, nil
+			}
+			if v, ok := r.objectAt(i).(bool); ok {
+				return v, nil
 			}
 		}
 		return false, errors.BadRequest.WithData(errors.ParamError{Param: name, Error: "missing"})
@@ -509,12 +483,15 @@ func (r *Request) ParamBool(name string) (bool, error) {
 // ParamIntArray extracts an []int64 parameter. Returns 400 BadRequest on error.
 func (r *Request) ParamIntArray(name string) ([]int64, error) {
 	if r.Params == nil {
-		if v, ok := r.findParam(name); ok {
-			switch iv := v.(type) {
-			case []int64:
-				return iv, nil
-			case int64:
-				return []int64{iv}, nil
+		if i := r.nameIndex(name); i >= 0 {
+			if slot := r.native(i); slot.kind == paramInts {
+				return r.collections.ints.get(slot.word), nil
+			}
+			if list, ok := r.objectAt(i).([]int64); ok {
+				return list, nil
+			}
+			if v, ok := r.intAt(i); ok {
+				return []int64{v}, nil
 			}
 		}
 		return nil, errors.BadRequest.WithData(errors.ParamError{Param: name, Error: "missing"})
@@ -533,12 +510,15 @@ func (r *Request) ParamIntArray(name string) ([]int64, error) {
 // ParamStringArray extracts a []string parameter. Returns 400 BadRequest on error.
 func (r *Request) ParamStringArray(name string) ([]string, error) {
 	if r.Params == nil {
-		if v, ok := r.findParam(name); ok {
-			switch sv := v.(type) {
-			case []string:
-				return sv, nil
-			case string:
-				return []string{sv}, nil
+		if i := r.nameIndex(name); i >= 0 {
+			if slot := r.native(i); slot.kind == paramStrings {
+				return r.collections.texts.get(slot.word), nil
+			}
+			if list, ok := r.objectAt(i).([]string); ok {
+				return list, nil
+			}
+			if v, ok := r.textAt(i); ok {
+				return []string{v}, nil
 			}
 		}
 		return nil, errors.BadRequest.WithData(errors.ParamError{Param: name, Error: "missing"})
@@ -557,12 +537,15 @@ func (r *Request) ParamStringArray(name string) ([]string, error) {
 // ParamUUIDArray extracts a []uuid.UUID parameter. Returns 400 BadRequest on error.
 func (r *Request) ParamUUIDArray(name string) ([]uuid.UUID, error) {
 	if r.Params == nil {
-		if v, ok := r.findParam(name); ok {
-			switch uv := v.(type) {
-			case []uuid.UUID:
-				return uv, nil
-			case uuid.UUID:
-				return []uuid.UUID{uv}, nil
+		if i := r.nameIndex(name); i >= 0 {
+			if slot := r.native(i); slot.kind == paramUUIDs {
+				return r.collections.uuids.get(slot.word), nil
+			}
+			if list, ok := r.objectAt(i).([]uuid.UUID); ok {
+				return list, nil
+			}
+			if v, ok := r.uuidAt(i); ok {
+				return []uuid.UUID{v}, nil
 			}
 		}
 		return nil, errors.BadRequest.WithData(errors.ParamError{Param: name, Error: "missing"})
@@ -598,42 +581,49 @@ func (r *jsonUUIDArrayReader) parse(raw []byte) (uuid.UUID, error) {
 // boundary. Local JSON handlers use ParamInput and generated JSON readers.
 // present distinguishes an omitted optional parameter from an explicit null.
 func (r *Request) ParamMessage(name string, optional, nullable bool) ([]byte, bool, error) {
-	value, present, err := r.binaryStructuredParam(name, optional, nullable)
-	if err != nil || !present || value == nil {
+	index, present, err := r.structuredIndex(name, optional, nullable)
+	if index < 0 {
 		return nil, present, err
 	}
-	message, ok := value.(BinaryMessage)
-	if !ok {
-		return nil, true, invalidBinaryStructuredParam(name)
+	if slot := r.native(index); slot.kind == paramMessage {
+		return slot.byteRange(r), true, nil
 	}
-	return message, true, nil
+	if v, ok := r.objectAt(index).(BinaryMessage); ok {
+		return v, true, nil
+	}
+	return nil, true, invalidBinaryStructuredParam(name)
 }
 
 // ParamMessageArray returns structured Luxo list parameters without JSON conversion.
 func (r *Request) ParamMessageArray(name string, optional, nullable bool) (BinaryMessages, bool, error) {
-	value, present, err := r.binaryStructuredParam(name, optional, nullable)
-	if err != nil || !present || value == nil {
+	index, present, err := r.structuredIndex(name, optional, nullable)
+	if index < 0 {
 		return nil, present, err
 	}
-	messages, ok := value.(BinaryMessages)
-	if !ok {
-		return nil, true, invalidBinaryStructuredParam(name)
+	if slot := r.native(index); slot.kind == paramMessages {
+		return r.collections.messages.get(slot.word), true, nil
 	}
-	return messages, true, nil
+	if v, ok := r.objectAt(index).(BinaryMessages); ok {
+		return v, true, nil
+	}
+	return nil, true, invalidBinaryStructuredParam(name)
 }
 
-func (r *Request) binaryStructuredParam(name string, optional, nullable bool) (any, bool, error) {
-	value, present := r.findParam(name)
-	if !present {
+func (r *Request) structuredIndex(name string, optional, nullable bool) (int, bool, error) {
+	index := r.paramIndex(name)
+	if index < 0 {
 		if optional {
-			return nil, false, nil
+			return -1, false, nil
 		}
-		return nil, false, errors.BadRequest.WithData(errors.ParamError{Param: name, Error: "missing"})
+		return -1, false, errors.BadRequest.WithData(errors.ParamError{Param: name, Error: "missing"})
 	}
-	if value == nil && !nullable {
-		return nil, true, errors.BadRequest.WithData(errors.ParamError{Param: name, Error: "must not be null"})
+	if r.paramIsNull(index) {
+		if !nullable {
+			return -1, true, errors.BadRequest.WithData(errors.ParamError{Param: name, Error: "must not be null"})
+		}
+		return -1, true, nil
 	}
-	return value, true, nil
+	return index, true, nil
 }
 
 func invalidBinaryStructuredParam(name string) error {
@@ -656,64 +646,54 @@ func InvalidParam(name string, cause error) error {
 func (r *Request) SetBinaryParams(names []string, count int) {
 	r.clearPreparedJSON()
 	r.Params = nil
-	r.paramNames = names
-	r.paramCount = count
-	r.allocateParamOverflow(count)
+	r.paramNames = names[:min(max(count, 0), len(names))]
+	r.allocateParamOverflow(len(r.paramNames))
 }
 
 // SetParamSlot sets a param value by index (binary mode).
 // If a slot already has a value, repeated calls accumulate into a slice.
 // This supports array params encoded as repeated field IDs (e.g. batchLoad keys).
 func (r *Request) SetParamSlot(index int, value any) {
-	if index < 0 || (index >= len(r.paramSlots) && (r.paramOverflow == nil || index-len(r.paramSlots) >= len(*r.paramOverflow))) {
+	if uint(index) < inlineParams && value != nil && r.paramSlots[0] == nil && r.paramKinds[index] <= paramObject && r.paramWords[index] == 0 {
+		r.markParamPresent(index)
+		r.paramSlots[0] = value
 		return
 	}
-	if value == nil {
-		r.markParamNull(index)
+	if index < 0 || index >= inlineParams+len(r.paramOverflow) {
 		return
 	}
-	r.markParamPresent(index)
-	if index < len(r.paramSlots) {
-		r.paramNull &^= 1 << index
+	if value != nil && r.kindAt(index) > paramNull {
+		value = appendParamValue(r.paramValue(index), value)
 	}
-	slot := r.paramSlot(index)
-	existing := *slot
-	if existing == nil {
-		*slot = value
-		return
-	}
-	// Accumulate into slice
+	r.storeObject(index, value)
+}
+
+func appendParamValue(existing, value any) any {
 	switch ev := existing.(type) {
 	case int64:
 		if iv, ok := value.(int64); ok {
-			*slot = []int64{ev, iv}
-			return
+			return []int64{ev, iv}
 		}
 	case []int64:
 		if iv, ok := value.(int64); ok {
-			*slot = append(ev, iv)
-			return
+			return append(ev, iv)
 		}
 	case string:
 		if sv, ok := value.(string); ok {
-			*slot = []string{ev, sv}
-			return
+			return []string{ev, sv}
 		}
 	case []string:
 		if sv, ok := value.(string); ok {
-			*slot = append(ev, sv)
-			return
+			return append(ev, sv)
 		}
 	}
-	// Type mismatch or unsupported — overwrite
-	*slot = value
+	return value
 }
 
 // HasParam checks if a parameter exists (supports both JSON and binary mode).
 func (r *Request) HasParam(name string) bool {
 	if r.Params == nil {
-		_, ok := r.findParam(name)
-		return ok
+		return r.paramIndex(name) >= 0
 	}
 	_, ok := r.Params[name]
 	return ok
@@ -746,38 +726,4 @@ func (r *Request) WireFieldMask() []byte {
 	end := start + int(length)
 	// A borrowed mask must not expose parameter bytes as spare capacity.
 	return r.binaryRequest[start:end:end]
-}
-
-// Small requests retain inline storage. Only larger registered schemas allocate.
-type overflowParamSlot struct {
-	value any
-	state uint8 // 0 missing, 1 value, 2 explicit null
-}
-
-func (r *Request) allocateParamOverflow(count int) {
-	if count > len(r.paramSlots) {
-		slots := make([]overflowParamSlot, count-len(r.paramSlots))
-		r.paramOverflow = &slots
-	}
-}
-
-func (r *Request) paramSlot(index int) *any {
-	if index < len(r.paramSlots) {
-		return &r.paramSlots[index]
-	}
-	return &(*r.paramOverflow)[index-len(r.paramSlots)].value
-}
-
-func (r *Request) paramPresent(index int) bool {
-	if index < len(r.paramSlots) {
-		return r.paramSet&(uint16(1)<<index) != 0
-	}
-	return (*r.paramOverflow)[index-len(r.paramSlots)].state != 0
-}
-
-func (r *Request) paramIsNull(index int) bool {
-	if index < len(r.paramSlots) {
-		return r.paramNull&(uint16(1)<<index) != 0
-	}
-	return (*r.paramOverflow)[index-len(r.paramSlots)].state == 2
 }

@@ -915,8 +915,13 @@ func TestGenerateGatewayEntry(t *testing.T) {
 		"gw.ServeWithReadiness(Version,",
 		`gw.AddModule("user")`,
 		`gw.AddModule("post")`,
-		"params := req.BinaryParams()",
+		"gw.Router.HandleForward(apiName, handler)",
+		"params := req.Params",
+		"wireMask := req.Mask",
+		"req api.ForwardRequest",
 		"luvia.BearerToken(ctx)",
+		"client.AppendCall(ctx, dst, bearerToken",
+		"codec.UnwrapNullableRoot(out[len(dst):])",
 		"CallWithMaskTargetContext(ctx, bearerToken",
 		"rpc.TraceTarget{Operation: apiName, Dependency: api.TraceDependencySequential}",
 		"rpc.TraceTarget{Operation: svcName, Field: ext.FieldName, Dependency: dependency}",
@@ -957,7 +962,7 @@ func TestGenerateGatewayEntryAppliesRateLimitAtPublicEdge(t *testing.T) {
 
 	src := string(generateGatewayEntry(result, "myapp", EntryBackends{Events: "memory", Queue: "memory", Cache: "memory"}))
 	if !strings.Contains(src, `gw.Router.RequireRateLimit("searchUsers", 20, time.Minute)`) ||
-		strings.Index(src, "RequireRateLimit(") > strings.Index(src, "gw.Router.Handle(") {
+		strings.Index(src, "RequireRateLimit(") > strings.Index(src, "gw.Router.HandleForward(") {
 		t.Fatalf("gateway must enforce @rateLimit before RPC forwarding:\n%s", src)
 	}
 }

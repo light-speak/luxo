@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 )
@@ -32,49 +33,78 @@ type poolConn struct {
 }
 
 func readClientFrame(conn net.Conn, scratch []byte) ([]byte, error) {
+	frame, _, err := readClientFrameInto(conn, scratch, nil)
+	return frame, err
+}
+
+// Only a successful unary reply can be appended to dst. Traces, errors and
+// ordinary calls keep the complete owned frame for the existing decoders.
+func readClientFrameInto(conn net.Conn, scratch, dst []byte) ([]byte, bool, error) {
 	header := (*[4]byte)(scratch)
 	if pooled, ok := conn.(*poolConn); ok && len(scratch) > len(header) {
-		return pooled.readResponse(scratch[:min(len(scratch), len(frameInput{}.window))])
+		return pooled.readResponse(scratch[:min(len(scratch), len(frameInput{}.window))], dst)
 	}
-	return readFrame(conn, nil, header)
+	frame, err := readFrame(conn, nil, header)
+	return frame, false, err
 }
 
 var errTrailingResponseBytes = errors.New("rpc: unexpected bytes after unary response frame")
 
 // A unary borrow owns one request and one response. The reader may reuse the
 // request's storage for a small response. Extra bytes invalidate the exchange.
-func (c *poolConn) readResponse(window []byte) ([]byte, error) {
+func (c *poolConn) readResponse(window, dst []byte) ([]byte, bool, error) {
 	n, readErr := c.Conn.Read(window)
 	if n < 4 {
 		if readErr == nil {
 			_, readErr = io.ReadFull(c.Conn, window[n:4])
 		}
 		if readErr != nil {
-			return nil, partialResponseError(n, readErr)
+			return nil, false, partialResponseError(n, readErr)
 		}
 		n = 4
 	}
 	size := binary.BigEndian.Uint32(window[:4])
 	if size > maxFrameSize {
-		return nil, oversizedReadFrame(size)
+		return nil, false, oversizedReadFrame(size)
 	}
 	if n-4 > int(size) {
-		return nil, errTrailingResponseBytes
+		return nil, false, errTrailingResponseBytes
 	}
 	if size == 0 {
-		return nil, nil
+		return nil, false, nil
 	}
-	body := make([]byte, size)
-	if copied := copy(body, window[4:n]); copied < len(body) {
-		// A complete header consumes its accompanying error, as ReadFull does.
-		if readErr == nil || copied == 0 {
+	// A read ending exactly at the header may have reported EOF with it.
+	// Consume that error just as ReadFull does before reading the status.
+	if dst != nil && n == 4 {
+		if _, err := io.ReadFull(c.Conn, window[4:5]); err != nil {
+			return nil, false, err
+		}
+		n, readErr = 5, nil
+	}
+	if dst != nil && window[4] == statusOK {
+		length := int(size) - 1
+		out := slices.Grow(dst, length)[:len(dst)+length]
+		if err := c.readRemainingResponse(out[len(dst):], window[5:n], 1, readErr); err != nil {
+			return nil, false, err
+		}
+		return out, true, nil
+	}
+	frame := make([]byte, size)
+	if err := c.readRemainingResponse(frame, window[4:n], 0, readErr); err != nil {
+		return nil, false, err
+	}
+	return frame, false, nil
+}
+
+func (c *poolConn) readRemainingResponse(body, initial []byte, consumed int, readErr error) error {
+	if copied := copy(body, initial); copied < len(body) {
+		// Count a separately consumed status when diagnosing a truncated reply.
+		if readErr == nil || consumed+copied == 0 {
 			_, readErr = io.ReadFull(c.Conn, body[copied:])
 		}
-		if readErr != nil {
-			return nil, partialResponseError(copied, readErr)
-		}
+		return partialResponseError(consumed+copied, readErr)
 	}
-	return body, nil
+	return nil
 }
 
 func partialResponseError(received int, err error) error {

@@ -297,7 +297,7 @@ func quotaBridgeRouter(t *testing.T) (*api.Router, <-chan chan []byte, <-chan st
 	options.MaxIdle, options.MaxOpen, options.UnaryReserve = 2, 2, 1
 	client := startStreamBackend(t, backend, options)
 	gateway.HandleRPCStreamForwarded("watch", rpcStreamProxy(client, gateway, "watch"))
-	gateway.Handle("ping", proxyHandler(client, gateway.Schema, "ping", map[string]*rpc.Client{"quota": client}))
+	gateway.HandleForward("ping", proxyHandler(client, gateway.Schema, "ping", map[string]*rpc.Client{"quota": client}))
 	return gateway, deliveries, stopped
 }
 func bridgeQuotaWait(t *testing.T, ctx context.Context, done <-chan struct{}) {

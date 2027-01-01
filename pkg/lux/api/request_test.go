@@ -447,11 +447,7 @@ func TestLegacyParamJSONDecodesStructuredBinaryJSON(t *testing.T) {
 	type input struct {
 		Name string `json:"name"`
 	}
-	req := &Request{
-		paramNames: []string{"input"},
-		paramCount: 1,
-		paramSlots: [16]any{json.RawMessage(`{"name":"luxo"}`)},
-	}
+	req := manualParamRequest("input", json.RawMessage(`{"name":"luxo"}`))
 	var got input
 	if err := req.LegacyParamJSON("input", &got); err != nil {
 		t.Fatal(err)
@@ -464,11 +460,10 @@ func TestLegacyParamJSONDecodesStructuredBinaryJSON(t *testing.T) {
 func TestLegacyParamJSONAssignsNativeBinaryTypes(t *testing.T) {
 	wantTime := time.Unix(1_700_000_000, 0).UTC()
 	wantUUID := uuid.MustParse("550e8400-e29b-41d4-a716-446655440000")
-	req := &Request{
-		paramNames: []string{"at", "id"},
-		paramCount: 2,
-		paramSlots: [16]any{wantTime, wantUUID},
-	}
+	req := new(Request)
+	req.SetBinaryParams([]string{"at", "id"}, 2)
+	req.SetParamSlot(0, wantTime)
+	req.SetParamSlot(1, wantUUID)
 	var gotTime time.Time
 	var gotUUID uuid.UUID
 	if err := req.LegacyParamJSON("at", &gotTime); err != nil {
@@ -585,7 +580,7 @@ func TestInvalidParamPreservesStructuredDecodeCause(t *testing.T) {
 }
 
 func TestBinaryStructuredParamPresenceAndTypeValidation(t *testing.T) {
-	absent := &Request{paramNames: []string{"input"}, paramCount: 1}
+	absent := &Request{paramNames: []string{"input"}}
 	if _, present, err := absent.ParamMessage("input", true, false); err != nil || present {
 		t.Fatalf("optional absent message = present %v, err %v", present, err)
 	}
@@ -593,7 +588,7 @@ func TestBinaryStructuredParamPresenceAndTypeValidation(t *testing.T) {
 		t.Fatalf("required absent message = present %v, err %v", present, err)
 	}
 
-	nullValue := &Request{paramNames: []string{"input"}, paramCount: 1, paramSet: 1, paramNull: 1}
+	nullValue := manualParamRequest("input", nil)
 	if value, present, err := nullValue.ParamMessage("input", false, true); err != nil || !present || value != nil {
 		t.Fatalf("nullable message = %v, present %v, err %v", value, present, err)
 	}
@@ -601,7 +596,7 @@ func TestBinaryStructuredParamPresenceAndTypeValidation(t *testing.T) {
 		t.Fatalf("non-nullable message = present %v, err %v", present, err)
 	}
 
-	wrong := &Request{paramNames: []string{"input"}, paramCount: 1, paramSlots: [16]any{"wrong"}, paramSet: 1}
+	wrong := manualParamRequest("input", "wrong")
 	if _, present, err := wrong.ParamMessage("input", false, false); err == nil || !present {
 		t.Fatalf("wrong message type = present %v, err %v", present, err)
 	}
@@ -1039,11 +1034,7 @@ func TestParseRequestPageSizeNegative(t *testing.T) {
 // --- ParamString binary mode wrong type ---
 
 func TestParamStringBinaryWrongType(t *testing.T) {
-	req := &Request{
-		paramNames: []string{"name"},
-		paramCount: 1,
-		paramSlots: [16]any{int64(123)}, // wrong type
-	}
+	req := manualParamRequest("name", int64(123)) // wrong type
 	_, err := req.ParamString("name")
 	if err == nil {
 		t.Fatal("should error when binary param is wrong type")
@@ -1067,12 +1058,7 @@ func TestReadBodySizeLimit(t *testing.T) {
 // --- ParamJSON binary nil value ---
 
 func TestLegacyParamJSONBinaryNilValue(t *testing.T) {
-	req := &Request{
-		paramNames: []string{"data"},
-		paramCount: 1,
-		paramSet:   1,
-		paramNull:  1,
-	}
+	req := manualParamRequest("data", nil)
 	var v any
 	err := req.LegacyParamJSONOptionalNullable("data", &v)
 	if err != nil {
@@ -1083,11 +1069,10 @@ func TestLegacyParamJSONBinaryNilValue(t *testing.T) {
 type requestTestEnum string
 
 func TestLegacyParamJSONBinaryConvertsNamedAndByteTypes(t *testing.T) {
-	req := &Request{
-		paramNames: []string{"roles", "payload"},
-		paramCount: 2,
-		paramSlots: [16]any{[]string{"ADMIN", "MEMBER"}, []byte{1, 2, 3}},
-	}
+	req := new(Request)
+	req.SetBinaryParams([]string{"roles", "payload"}, 2)
+	req.SetParamSlot(0, []string{"ADMIN", "MEMBER"})
+	req.SetParamSlot(1, []byte{1, 2, 3})
 	var roles []requestTestEnum
 	if err := req.LegacyParamJSON("roles", &roles); err != nil {
 		t.Fatal(err)
@@ -1105,11 +1090,9 @@ func TestLegacyParamJSONBinaryConvertsNamedAndByteTypes(t *testing.T) {
 }
 
 func TestHasParamBinaryDistinguishesOmittedValues(t *testing.T) {
-	req := &Request{
-		paramNames: []string{"present", "omitted"},
-		paramCount: 2,
-		paramSlots: [16]any{int64(1), nil},
-	}
+	req := new(Request)
+	req.SetBinaryParams([]string{"present", "omitted"}, 2)
+	req.SetParamSlot(0, int64(1))
 	if !req.HasParam("present") {
 		t.Fatal("present parameter was not found")
 	}

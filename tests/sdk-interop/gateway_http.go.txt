@@ -289,7 +289,7 @@ func newProxyHTTPTransportFixture(t testing.TB, rows, branches, columns int, bin
 	router := api.NewRouter()
 	router.Schema = s
 	proxyTestRequire(t, router.Registry.RegisterSchemaAPIs(s))
-	router.Handle("parent", proxyHandler(primary, s, "parent", clients))
+	router.HandleForward("parent", proxyHandler(primary, s, "parent", clients))
 	endpoint, client, httpConnections := proxyHTTPServer(t, router, useHTTP2)
 	connections = append(connections, httpConnections)
 	body := []byte(`{"$api":"parent","$select":`)

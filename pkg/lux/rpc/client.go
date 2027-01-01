@@ -171,15 +171,21 @@ func (c *Client) CallWithMaskContext(ctx context.Context, bearerToken string, ap
 // CallWithMaskTargetContext adds service and field attribution when detailed
 // tracing is explicitly enabled on ctx. Normal requests carry no trace metadata.
 func (c *Client) CallWithMaskTargetContext(ctx context.Context, bearerToken string, apiID int, fieldMask []byte, params []byte, target TraceTarget) ([]byte, error) {
-	trace := api.DebugTrace(ctx)
-	if trace == nil {
-		return c.callRequest(ctx, callRequest{apiID: apiID, token: bearerToken, mask: fieldMask, params: params})
+	return c.AppendCall(ctx, nil, bearerToken, apiID, fieldMask, params, target)
+}
+
+// AppendCall appends the unary response body to dst and returns the extended
+// slice. The caller owns the bytes, including after the connection is reused.
+// On error the original prefix and length are preserved. Bytes beyond len(dst)
+// may have been modified. A nil dst requests a new, independent response.
+func (c *Client) AppendCall(ctx context.Context, dst []byte, bearerToken string, apiID int, fieldMask, params []byte, target TraceTarget) ([]byte, error) {
+	if trace := api.DebugTrace(ctx); trace != nil {
+		if traceID := api.TraceID(ctx); traceID != "" {
+			body, err := c.callWithTrace(ctx, bearerToken, apiID, fieldMask, params, target, trace, traceID)
+			return appendReply(dst, body, err)
+		}
 	}
-	traceID := api.TraceID(ctx)
-	if traceID == "" {
-		return c.callRequest(ctx, callRequest{apiID: apiID, token: bearerToken, mask: fieldMask, params: params})
-	}
-	return c.callWithTrace(ctx, bearerToken, apiID, fieldMask, params, target, trace, traceID)
+	return c.callRequestInto(ctx, callRequest{apiID: apiID, token: bearerToken, mask: fieldMask, params: params}, dst)
 }
 
 // Keep optional trace assembly out of the ordinary call stack frame.
@@ -375,13 +381,31 @@ func (s *Subscription) finish(err error) {
 }
 
 func (c *Client) callRequest(ctx context.Context, request callRequest) ([]byte, error) {
+	return c.callRequestInto(ctx, request, nil)
+}
+
+func (c *Client) callRequestInto(ctx context.Context, request callRequest, dst []byte) ([]byte, error) {
 	if !c.pool.contract.allows(request.apiID) {
-		return nil, ErrContractMismatch
+		return dst, ErrContractMismatch
 	}
-	reply, err := c.exchangeRequest(ctx, nil, &request)
+	reply, err := c.exchangeInto(ctx, nil, &request, dst)
+	if reply.appended {
+		c.releaseReply(reply.conn, nil)
+		return reply.frame, nil
+	}
 	body, err := decodeCallResponse(reply.frame, err)
 	c.releaseReply(reply.conn, err)
-	return body, err
+	return appendReply(dst, body, err)
+}
+
+func appendReply(dst, body []byte, err error) ([]byte, error) {
+	if err != nil {
+		return dst, err
+	}
+	if dst == nil {
+		return body, nil
+	}
+	return append(dst, body...), nil
 }
 
 func decodeCallResponse(resp []byte, err error) ([]byte, error) {
@@ -408,11 +432,16 @@ func decodeCallResponse(resp []byte, err error) ([]byte, error) {
 // A complete frame is still leased until its caller validates the response.
 // conn is nil if I/O, deadline cleanup, or cancellation closed the lease.
 type exchangeReply struct {
-	frame []byte
-	conn  net.Conn
+	frame    []byte
+	conn     net.Conn
+	appended bool // frame already contains dst followed by a successful unary body
 }
 
 func (c *Client) exchangeRequest(ctx context.Context, payload []byte, request *callRequest) (exchangeReply, error) {
+	return c.exchangeInto(ctx, payload, request, nil)
+}
+
+func (c *Client) exchangeInto(ctx context.Context, payload []byte, request *callRequest, dst []byte) (exchangeReply, error) {
 	// Get pooled connection
 	conn, err := c.pool.GetContext(ctx)
 	if err != nil {
@@ -462,7 +491,7 @@ func (c *Client) exchangeRequest(ctx context.Context, payload []byte, request *c
 		// Use the full scratch capacity owned by this exchange, including a scatter prefix.
 		scratch = payload[:cap(payload)]
 	}
-	resp, err := readClientFrame(conn, scratch)
+	resp, appended, err := readClientFrameInto(conn, scratch, dst)
 	if err != nil {
 		closeConnection()
 		if contextErr := contextErrorAfterIO(ctx, err); contextErr != nil {
@@ -480,9 +509,9 @@ func (c *Client) exchangeRequest(ctx context.Context, payload []byte, request *c
 	}
 	if !reusable {
 		conn.Close()
-		return exchangeReply{frame: resp}, nil
+		return exchangeReply{frame: resp, appended: appended}, nil
 	}
-	return exchangeReply{frame: resp, conn: conn}, nil
+	return exchangeReply{frame: resp, conn: conn, appended: appended}, nil
 }
 
 func (c *Client) releaseReply(conn net.Conn, err error) {

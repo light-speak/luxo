@@ -18,7 +18,7 @@ func (r *APIRegistry) prepareLocalJSONRequest(req *Request) error {
 		return err
 	}
 	if len(req.Params) != 0 {
-		if err := validateKnownJSONParams(req, r.paramOrder[req.API]); err != nil {
+		if err := validateKnownJSONParams(req, r.ParamOrder(req.API)); err != nil {
 			return err
 		}
 	}

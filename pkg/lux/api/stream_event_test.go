@@ -298,7 +298,7 @@ func openTypedTestStream(t *testing.T, router *Router) *InternalStream {
 	t.Helper()
 	req := GetRequest()
 	req.API = "watch"
-	req.paramNames, req.paramCount = []string{"state", "limit"}, 2
+	req.paramNames = []string{"state", "limit"}
 	req.SetParamSlot(0, "OPEN")
 	stream, err := router.OpenInternalStream(t.Context(), req)
 	PutRequest(req)
@@ -366,7 +366,7 @@ func TestTypedEventStreamConcurrentRemoval(t *testing.T) {
 
 func TestTypedEventStreamPreparationFailures(t *testing.T) {
 	router, topic := typedEventTestRouter(t)
-	request := &Request{API: "watch", paramNames: []string{"state"}, paramCount: 1}
+	request := &Request{API: "watch", paramNames: []string{"state"}}
 	if stream, err := router.PrepareInternalStream(t.Context(), request); err == nil || stream != nil {
 		t.Fatal("missing parameter accepted")
 	}

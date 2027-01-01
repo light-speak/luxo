@@ -42,6 +42,7 @@ type HandlerFunc func(ctx context.Context, req *Request) error
 type handlerRoute struct {
 	call      HandlerFunc
 	localJSON bool
+	forward   bool
 }
 
 // StreamHandlerFunc is called when a client subscribes to a @stream @native API without event source.
@@ -108,6 +109,7 @@ type Router struct {
 	Version                string         // application version exposed with schema introspection
 	WSOrigins              []string       // exact HTTP(S) origins or explicit null; empty defaults to *
 	prepared               bool
+	hasForward             bool
 	devMode                bool
 	binaryOnly             bool
 	WSAllowAllOrigins      bool // allow any valid HTTP(S) origin, never implicit null
@@ -507,7 +509,6 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rt.handleIntrospection(w, r)
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	metrics := rt.RequestMetricsRecorder()
 	r, debugTrace := rt.enableTrace(r, metrics)
 	if debugTrace != nil && debugTrace.responseEnvelope {
@@ -517,6 +518,11 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	binaryMode := r.Header.Get("X-Luxo-Mode") == "binary"
+	// An opt-in transport can commit the complete immutable Binary header
+	// set at once. Keep the ordinary cache policy for all other writers.
+	if _, direct := w.(defaultBinaryResponseOwner); !direct || !binaryMode {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 
 	if r.Method != http.MethodPost {
 		rt.writeAppError(w, r, binaryMode, errors.New("MethodNotAllowed", http.StatusMethodNotAllowed, "POST only"))
@@ -593,7 +599,7 @@ func (rt *Router) parseTransportRequestBudget(r *http.Request, binaryMode bool, 
 	req := GetRequest()
 	body, bp, err := readTransportBodyBudget(r.Body, rt.bodyLimits.RequestBytes, lease)
 	if err == nil {
-		err = rt.Registry.ParseBinaryRequestInto(body, req)
+		err = rt.parseUnaryBinary(body, req)
 	}
 	if err != nil {
 		PutRequest(req)
@@ -643,7 +649,9 @@ func (rt *Router) executeHTTPHandler(w http.ResponseWriter, r *http.Request, req
 		return
 	}
 	call.record(r, http.StatusOK)
-	writeDebugTraceHeaders(w.Header(), trace)
+	if trace != nil {
+		writeDebugTraceHeaders(w.Header(), trace)
+	}
 	if rt.writeOwnedResponse(w, buf, jsonBody, binaryMode) {
 		call.buf = nil
 	}
@@ -690,10 +698,23 @@ func (rt *Router) writeHTTPResponse(w http.ResponseWriter, binaryBody, jsonBody 
 	}
 }
 
+// Owners that fall back to ordinary writes (including errors) must still
+// commit the same no-store policy as the direct response.
+func binaryHeaders(w http.ResponseWriter) http.Header {
+	h := w.Header()
+	if _, direct := w.(defaultBinaryResponseOwner); direct {
+		h.Set("Cache-Control", "no-store")
+	}
+	return h
+}
+
 func writeBinaryResponseHead(w http.ResponseWriter, size int) {
-	w.Header().Set("Content-Length", strconv.Itoa(size))
-	w.Header().Set("Content-Type", "application/x-luxo")
-	w.Header().Set("X-Luxo-Mode", "binary")
+	// Keep the mutable slices separate and append-safe within one allocation.
+	h := binaryHeaders(w)
+	values := [3]string{"application/x-luxo", "binary", strconv.Itoa(size)}
+	h["Content-Type"] = values[0:1:1]
+	h["X-Luxo-Mode"] = values[1:2:2]
+	h["Content-Length"] = values[2:3:3]
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -975,8 +996,10 @@ func appendAppErrorResponse(buf *ResponseBuf, werr wireError, binaryMode bool) w
 
 func writeAppErrorResponse(w http.ResponseWriter, buf *ResponseBuf, statusCode int, binaryMode bool) {
 	if binaryMode {
-		w.Header().Set("Content-Type", "application/x-luxo")
-		w.Header().Set("X-Luxo-Mode", "binary")
+		h := binaryHeaders(w)
+		values := [2]string{"application/x-luxo", "binary"}
+		h["Content-Type"] = values[0:1:1]
+		h["X-Luxo-Mode"] = values[1:2:2]
 	}
 	w.WriteHeader(statusCode)
 	_, _ = w.Write(buf.B)
@@ -1231,7 +1254,7 @@ func (rt *Router) logParamStructure(req *Request) {
 		}
 		return
 	}
-	for i := 0; i < req.paramCount && i < len(req.paramNames); i++ {
+	for i := range req.paramNames {
 		typeName := "Unknown"
 		if i < len(params) {
 			typeName = params[i].Type

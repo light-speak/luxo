@@ -144,7 +144,7 @@ func TestBinaryRequestRejectsWideParameterIDsBeforeNarrowing(t *testing.T) {
 		registry := NewAPIRegistry()
 		registry.Register("read", 1)
 		registry.RegisterParams("read", []ParamMeta{{Name: "value", Type: "Int", FieldID: 1}})
-		registry.paramOrder["read"][0].FieldID = int(id)
+		registry.ParamOrder("read")[0].FieldID = int(id)
 		body := codec.AppendVarint([]byte{1, 0}, id)
 		body = append(codec.AppendSvarint(body, 7), 0)
 		if req, err := registry.ParseBinaryRequest(body); err == nil || req != nil || !strings.Contains(err.Error(), "exceeds protocol limit") {

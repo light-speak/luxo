@@ -14,6 +14,10 @@ func TestParseShort(t *testing.T) {
 		{"1e-4", 1, -4}, {"1e+40", 1, 40}, {"1e-400", 1, -400},
 		{"1E1638", 1, 1638}, {"1e-16383", 1, -16383}, {"1e0000000000000001", 1, 1},
 	} {
+		coefficient, exponent, ok := ShortParts([]byte(sample.text))
+		if !ok || coefficient != sample.coefficient || exponent != sample.exponent {
+			t.Errorf("invalid parts for %q", sample.text)
+		}
 		word, wordOK := ParseShort(sample.text)
 		raw, rawOK := ParseShort([]byte(sample.text))
 		if !wordOK || !rawOK || word.CoefficientInt64() != sample.coefficient || word.Exponent() != sample.exponent ||
@@ -26,7 +30,8 @@ func TestParseShort(t *testing.T) {
 		"1e-1x", "1e-x1", "1e-12x", "1e-x12", "1e-1 2", "\xff"} {
 		_, wordOK := ParseShort(invalid)
 		_, rawOK := ParseShort([]byte(invalid))
-		if wordOK || rawOK {
+		_, _, ok := ShortParts([]byte(invalid))
+		if wordOK || rawOK || ok {
 			t.Errorf("accepted invalid short decimal %q", invalid)
 		}
 	}

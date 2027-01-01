@@ -112,3 +112,55 @@ func TestResponseGrowthBudgetRejectionPreservesAcceptedBody(t *testing.T) {
 		t.Fatal("failed growth leaked or double-released budget")
 	}
 }
+
+func TestDefaultBinaryHeadersArePrivate(t *testing.T) {
+	budget := &byteBudget{limit: 128}
+	r := &response{limit: 100, budget: budget}
+	buf := &api.ResponseBuf{B: make([]byte, 9, 16)}
+	if !r.TakeDefaultBinaryResponse(buf) || r.status != 200 || r.header != nil || r.owner != buf || budget.used.Load() != 16 {
+		t.Fatal("default transfer failed")
+	}
+	if r.TakeDefaultBinaryResponse(buf) {
+		t.Fatal("double transfer")
+	}
+	h := r.Header()
+	if h.Get("Content-Length") != "9" || h.Get("Cache-Control") != "no-store" || h.Get("X-Luxo-Mode") != "binary" || h.Get("Content-Type") != "application/x-luxo" {
+		t.Fatal(h)
+	}
+	h["Cache-Control"][0] = "changed"
+	h.Del("Content-Type")
+	if r.committed.Get("Cache-Control") != "no-store" || r.committed.Get("Content-Type") != "application/x-luxo" {
+		t.Fatal("committed header mutable")
+	}
+	r.release()
+	if budget.used.Load() != 0 {
+		t.Fatal("response budget retained")
+	}
+}
+
+func TestDefaultBinaryHeaderFallback(t *testing.T) {
+	for _, r := range []*response{
+		{header: http.Header{"X-Test": {"1"}}, limit: 128},
+		{status: http.StatusAccepted, limit: 128},
+		{headBytes: -1, limit: 128},
+		{limit: 4},
+		{limit: 128, budget: &byteBudget{limit: 4}},
+	} {
+		b := &api.ResponseBuf{B: make([]byte, 8, 16)}
+		if r.TakeDefaultBinaryResponse(b) || r.owner != nil || r.committed != nil || len(b.B) != 8 {
+			t.Fatal("unexpected ownership transfer")
+		}
+	}
+}
+
+func BenchmarkDefaultBinaryResponse(b *testing.B) {
+	var r response
+	buf := &api.ResponseBuf{B: make([]byte, 9, 16)}
+	b.ReportAllocs()
+	for b.Loop() {
+		r = response{limit: 128}
+		if !r.TakeDefaultBinaryResponse(buf) {
+			b.Fatal("transfer rejected")
+		}
+	}
+}

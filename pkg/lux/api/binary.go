@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/bits"
 	"strings"
 	"time"
@@ -27,8 +28,7 @@ type APIRegistry struct {
 	binaryPlans map[int]*binaryAPIPlan
 	idToName    map[int]string
 	nameToID    map[string]int
-	paramOrder  map[string][]ParamMeta
-	paramNames  map[string][]string // static name lists for zero-alloc param lookup
+	parameters  map[string]registeredParams
 	schema      *schema.Schema
 }
 
@@ -77,8 +77,7 @@ func NewAPIRegistry() *APIRegistry {
 	return &APIRegistry{
 		idToName:   make(map[int]string),
 		nameToID:   make(map[string]int),
-		paramOrder: make(map[string][]ParamMeta),
-		paramNames: make(map[string][]string),
+		parameters: make(map[string]registeredParams),
 	}
 }
 
@@ -97,13 +96,13 @@ func (r *APIRegistry) IDByName(name string) (int, bool) {
 // ParamOrder returns param metadata for an API (used by RPC server).
 // The returned slice is read-only and remains owned by the registry.
 func (r *APIRegistry) ParamOrder(name string) []ParamMeta {
-	return r.paramOrder[name]
+	return r.parameters[name].params
 }
 
 // ParamNames returns the static param name list for an API (used by RPC server).
 // The returned slice is read-only and remains owned by the registry.
 func (r *APIRegistry) ParamNames(name string) []string {
-	return r.paramNames[name]
+	return r.parameters[name].names
 }
 
 // ParseBinaryRequest decodes a Luxo binary request into a Request struct.
@@ -122,22 +121,23 @@ func (r *APIRegistry) ParseBinaryRequest(body []byte) (*Request, error) {
 }
 
 // ParseBinaryRequestInto decodes a binary request into reusable storage.
-// The destination is reset before decoding so pooled requests cannot leak state.
+// The destination is reset before decoding. Its scratch storage is exclusive
+// to the destination. Finish reading the previous request before reusing it.
 func (r *APIRegistry) ParseBinaryRequestInto(body []byte, req *Request) error {
-	return r.parseBinaryRequestInto(body, req, false)
+	return r.parseBinaryRequestInto(body, req, false, nil)
 }
 
 // ParseRPCRequestInto also accepts the compact mask of a generated internal
 // batch request. Only the unary LRPC transport uses this entry point.
 func (r *APIRegistry) ParseRPCRequestInto(body []byte, req *Request) error {
-	return r.parseBinaryRequestInto(body, req, true)
+	return r.parseBinaryRequestInto(body, req, true, nil)
 }
 
-func (r *APIRegistry) parseBinaryRequestInto(body []byte, req *Request, rpc bool) error {
+func (r *APIRegistry) parseBinaryRequestInto(body []byte, req *Request, rpc bool, routes map[*binaryAPIPlan]handlerRoute) error {
 	if req == nil {
 		return fmt.Errorf("nil binary request destination")
 	}
-	*req = Request{}
+	req.resetBinary()
 	if len(body) == 0 {
 		return fmt.Errorf("empty binary request")
 	}
@@ -147,7 +147,7 @@ func (r *APIRegistry) parseBinaryRequestInto(body []byte, req *Request, rpc bool
 		return err
 	}
 
-	// Inline decode params into Request.paramSlots — zero map allocation
+	// Store native values in the destination without constructing a parameter map.
 	paramMeta := plan.params
 	req.API = plan.name
 	req.binaryPlan = plan
@@ -157,14 +157,14 @@ func (r *APIRegistry) parseBinaryRequestInto(body []byte, req *Request, rpc bool
 	req.BinaryMode = true
 	req.FieldMask = fieldMask
 	req.paramNames = plan.names
-	req.paramCount = len(paramMeta)
 	req.allocateParamOverflow(len(paramMeta))
 	definition := plan.definition
 	params := body[off:]
 	// A lone terminator has no values to decode or apply. Required parameters still need validation.
 	if len(params) != 1 || params[0] != 0 {
-		decoder := binaryParamDecoder{req: req, buf: params, meta: paramMeta, lookup: &plan.lookup}
-		if err := decoder.decode(); err != nil {
+		decoder := binaryParamDecoder{forward: routes != nil && routes[plan].forward, buf: params, meta: paramMeta, lookup: &plan.lookup}
+		if err := decoder.decode(req); err != nil {
+			*req = Request{}
 			return err
 		}
 		if definition != nil && definition.Paginated {
@@ -172,8 +172,11 @@ func (r *APIRegistry) parseBinaryRequestInto(body []byte, req *Request, rpc bool
 		}
 	}
 	applyPaginationDefaults(req, definition)
-	if err := validateRequiredParams(req, definition); err != nil {
-		return err
+	if plan.checkRequired {
+		if err := validateRequiredParams(req, definition); err != nil {
+			*req = Request{}
+			return err
+		}
 	}
 	req.binaryRequest = body
 	req.binaryParams = params
@@ -202,6 +205,16 @@ func applyPaginationDefaults(req *Request, definition *schema.API) {
 
 func validateRequiredParams(req *Request, definition *schema.API) error {
 	if definition == nil {
+		return nil
+	}
+	// The schema registration path has already proved declaration order.
+	// Independently registered metadata and JSON still bind by name.
+	if req.binaryPlan != nil && req.binaryPlan.aligned && len(req.paramNames) == len(definition.Params) {
+		for i := range definition.Params {
+			if !req.paramPresent(i) && !definition.Params[i].HasDefault {
+				return fmt.Errorf("param %s: missing", definition.Params[i].Name)
+			}
+		}
 		return nil
 	}
 	for i := range definition.Params {
@@ -283,17 +296,20 @@ func (r *APIRegistry) decodeBatchFieldMask(model string, mask []byte) ([]byte, e
 	return rpcmask.Decode(mask)
 }
 
+// Keep the output separate. The decoder borrows data from buf, but the
+// destination Request itself need not escape the caller.
 type binaryParamDecoder struct {
 	lookup     *binaryParamLookup
-	req        *Request
 	buf        []byte
 	meta       []ParamMeta
 	off        int
+	textSet    bool
 	filtersSet bool
 	sortersSet bool
+	forward    bool
 }
 
-func (d *binaryParamDecoder) decode() error {
+func (d *binaryParamDecoder) decode(req *Request) error {
 	for d.off < len(d.buf) {
 		fieldID, err := d.readFieldID()
 		if err != nil {
@@ -305,7 +321,7 @@ func (d *binaryParamDecoder) decode() error {
 			}
 			return nil
 		}
-		if err := d.decodeField(fieldID); err != nil {
+		if err := d.decodeField(req, fieldID); err != nil {
 			return err
 		}
 	}
@@ -327,18 +343,18 @@ func (d *binaryParamDecoder) readFieldID() (uint64, error) {
 	return fieldID, nil
 }
 
-func (d *binaryParamDecoder) decodeField(fieldID uint64) error {
+func (d *binaryParamDecoder) decodeField(req *Request, fieldID uint64) error {
 	switch fieldID {
 	case BinaryFiltersFieldID:
-		return d.decodeFilters()
+		return d.decodeFilters(req)
 	case BinarySortersFieldID:
-		return d.decodeSorters()
+		return d.decodeSorters(req)
 	default:
-		return d.decodeParam(fieldID)
+		return d.decodeParam(req, fieldID)
 	}
 }
 
-func (d *binaryParamDecoder) decodeFilters() error {
+func (d *binaryParamDecoder) decodeFilters(req *Request) error {
 	if d.filtersSet {
 		return fmt.Errorf("duplicate binary filters field")
 	}
@@ -346,16 +362,16 @@ func (d *binaryParamDecoder) decodeFilters() error {
 	if err != nil {
 		return err
 	}
-	if field := rejectedQueryControl(d.req.binaryPlan.definition, len(filters), 0); field != "" {
-		return queryControlError(d.req.binaryPlan.definition, field)
+	if field := rejectedQueryControl(req.binaryPlan.definition, len(filters), 0); field != "" {
+		return queryControlError(req.binaryPlan.definition, field)
 	}
-	d.req.Filters = filters
+	req.Filters = filters
 	d.off += consumed
 	d.filtersSet = true
 	return nil
 }
 
-func (d *binaryParamDecoder) decodeSorters() error {
+func (d *binaryParamDecoder) decodeSorters(req *Request) error {
 	if d.sortersSet {
 		return fmt.Errorf("duplicate binary sorters field")
 	}
@@ -363,25 +379,24 @@ func (d *binaryParamDecoder) decodeSorters() error {
 	if err != nil {
 		return err
 	}
-	if field := rejectedQueryControl(d.req.binaryPlan.definition, 0, len(sorters)); field != "" {
-		return queryControlError(d.req.binaryPlan.definition, field)
+	if field := rejectedQueryControl(req.binaryPlan.definition, 0, len(sorters)); field != "" {
+		return queryControlError(req.binaryPlan.definition, field)
 	}
-	d.req.Sorters = sorters
+	req.Sorters = sorters
 	d.off += consumed
 	d.sortersSet = true
 	return nil
 }
 
-func (d *binaryParamDecoder) decodeParam(fieldID uint64) error {
+func (d *binaryParamDecoder) decodeParam(req *Request, fieldID uint64) error {
 	paramIndex := d.lookup.find(int(fieldID))
 	if paramIndex < 0 {
-		return fmt.Errorf("unknown param field ID %d for API %s", fieldID, d.req.API)
+		return fmt.Errorf("unknown param field ID %d for API %s", fieldID, req.API)
 	}
 	meta := &d.meta[paramIndex]
-	if d.req.paramPresent(paramIndex) {
-		return fmt.Errorf("duplicate param field ID %d for API %s", fieldID, d.req.API)
+	if req.paramPresent(paramIndex) {
+		return fmt.Errorf("duplicate param field ID %d for API %s", fieldID, req.API)
 	}
-	d.req.markParamPresent(paramIndex)
 	if meta.Nullable {
 		present, consumed := codec.ReadNullable(d.buf, d.off)
 		if consumed == 0 {
@@ -389,21 +404,13 @@ func (d *binaryParamDecoder) decodeParam(fieldID uint64) error {
 		}
 		d.off += consumed
 		if !present {
-			d.req.markParamNull(paramIndex)
+			req.markParamNull(paramIndex)
 			return nil
 		}
 	}
-	value, consumed, err := readBinaryParam(d.buf, d.off, *meta)
-	if err != nil {
-		return err
-	}
+	consumed, err := d.readParam(req, paramIndex, meta)
 	d.off += consumed
-	if value == nil {
-		d.req.markParamNull(paramIndex)
-		return nil
-	}
-	*d.req.paramSlot(paramIndex) = value
-	return nil
+	return err
 }
 
 func (r *APIRegistry) decodeFieldMask(apiName string, mask []byte) ([]*selection.Field, error) {
@@ -1232,202 +1239,249 @@ func binaryUUID(v any) ([16]byte, bool) {
 	return [16]byte{}, false
 }
 
-// readBinaryParam reads a single typed parameter value from binary data.
-func readBinaryParam(buf []byte, off int, meta ParamMeta) (any, int, error) {
+// Decode once into the request. The wire buffer remains intact for forwarding.
+func (d *binaryParamDecoder) readParam(req *Request, index int, meta *ParamMeta) (int, error) {
 	if meta.IsList {
-		return readBinaryListParam(buf, off, meta)
+		if d.forward {
+			n, err := validateForwardList(d.buf, d.off, *meta)
+			if err == nil {
+				req.setNative(index, paramForwarded, 0, 0)
+			}
+			return n, err
+		}
+		slot, n, err := readBinaryList(d.buf, d.off, *meta, req.collectionStorage())
+		if err == nil {
+			req.setNative(index, slot.kind, slot.word, 0)
+		}
+		return n, err
 	}
+	buf, off := d.buf, d.off
 	switch meta.Type {
-	case "Int":
+	case "Int", "Duration":
 		v, n := codec.ReadSvarint(buf, off)
 		if n <= 0 {
-			return nil, 0, fmt.Errorf("param %s: truncated int", meta.Name)
+			if meta.Type == "Int" {
+				return 0, fmt.Errorf("param %s: truncated int", meta.Name)
+			}
+			return 0, fmt.Errorf("param %s: truncated duration", meta.Name)
 		}
-		return v, n, nil
-	case "Duration":
-		v, n := codec.ReadSvarint(buf, off)
-		if n <= 0 {
-			return nil, 0, fmt.Errorf("param %s: truncated duration", meta.Name)
+		kind := paramInt
+		if meta.Type == "Duration" {
+			kind = paramDuration
 		}
-		return time.Duration(v), n, nil
+		req.setNative(index, kind, uint64(v), 0)
+		return n, nil
 	case "Float":
 		v, n := codec.ReadFixed64(buf, off)
 		if n == 0 {
-			return nil, 0, fmt.Errorf("param %s: truncated float", meta.Name)
+			return 0, fmt.Errorf("param %s: truncated float", meta.Name)
 		}
-		return v, n, nil
-	case "DateTime":
-		v, n := codec.ReadDateTime(buf, off)
-		if n <= 0 {
-			return nil, 0, fmt.Errorf("param %s: invalid datetime", meta.Name)
-		}
-		return v, n, nil
-	case "UUID":
-		u, n := codec.ReadUUID(buf, off)
-		if n == 0 {
-			return nil, 0, fmt.Errorf("param %s: truncated uuid", meta.Name)
-		}
-		return uuid.UUID(u), n, nil
-	case "String", "Enum":
-		v, n := codec.ReadString(buf, off)
-		if n == 0 {
-			return nil, 0, fmt.Errorf("param %s: truncated string", meta.Name)
-		}
-		return v, n, nil
-	case "Decimal":
-		return readBinaryDecimalParam(buf, off, meta)
+		req.setNative(index, paramFloat, math.Float64bits(v), 0)
+		return n, nil
 	case "Boolean":
 		v, n := codec.ReadBool(buf, off)
 		if n == 0 {
-			return nil, 0, fmt.Errorf("param %s: truncated bool", meta.Name)
+			return 0, fmt.Errorf("param %s: truncated bool", meta.Name)
 		}
-		return v, n, nil
-	case "Bytes":
-		v, n := codec.ReadBytes(buf, off)
+		var word uint64
+		if v {
+			word = 1
+		}
+		req.setNative(index, paramBool, word, 0)
+		return n, nil
+	case "DateTime":
+		v, n := codec.ReadDateTime(buf, off)
+		if n <= 0 {
+			return 0, fmt.Errorf("param %s: invalid datetime", meta.Name)
+		}
+		req.setNative(index, paramDateTime, uint64(v.Unix()), uint32(v.Nanosecond()))
+		return n, nil
+	case "UUID":
+		_, n := codec.ReadUUID(buf, off)
 		if n == 0 {
-			return nil, 0, fmt.Errorf("param %s: truncated bytes", meta.Name)
+			return 0, fmt.Errorf("param %s: truncated uuid", meta.Name)
 		}
-		return v, n, nil
-	case "JSON":
-		return readBinaryJSONParam(buf, off, meta)
-	case "Model", "Sealed":
-		return readBinaryMessageParam(buf, off, meta)
+		req.setNative(index, paramUUID, uint64(off), uint32(n))
+		return n, nil
+	case "String", "Enum", "Decimal":
+		return d.readText(req, index, meta)
+	case "Bytes", "JSON", "Model", "Sealed":
+		return d.readData(req, index, meta)
 	default:
-		return nil, 0, fmt.Errorf("param %s: unknown type %s", meta.Name, meta.Type)
+		return 0, fmt.Errorf("param %s: unknown type %s", meta.Name, meta.Type)
 	}
 }
 
-func readBinaryDecimalParam(buf []byte, off int, meta ParamMeta) (any, int, error) {
-	value, consumed := codec.ReadString(buf, off)
-	if consumed == 0 {
-		return nil, 0, fmt.Errorf("param %s: truncated decimal", meta.Name)
-	}
-	parsed, err := lux.ParseDecimal(value)
-	if err != nil {
-		return nil, 0, fmt.Errorf("param %s: invalid decimal", meta.Name)
-	}
-	return parsed, consumed, nil
-}
-
-func readBinaryJSONParam(buf []byte, off int, meta ParamMeta) (any, int, error) {
-	value, consumed := codec.ReadBytes(buf, off)
-	if consumed == 0 {
-		return nil, 0, fmt.Errorf("param %s: truncated JSON", meta.Name)
-	}
-	if !jsonutil.ValidUTF8JSON(value) {
-		return nil, 0, fmt.Errorf("param %s: invalid JSON", meta.Name)
-	}
-	if isJSONNull(value) {
-		if !meta.Nullable {
-			return nil, 0, fmt.Errorf("param %s: expected a non-null JSON value", meta.Name)
+func (d *binaryParamDecoder) readText(req *Request, index int, meta *ParamMeta) (int, error) {
+	if d.forward {
+		n, err := validateForwardText(d.buf[d.off:], meta)
+		if err == nil {
+			req.setNative(index, paramForwarded, 0, 0)
 		}
-		return nil, consumed, nil
+		return n, err
 	}
-	return json.RawMessage(value), consumed, nil
+	v, n := codec.ReadString(d.buf, d.off)
+	if meta.Type != "Decimal" {
+		if n == 0 {
+			return 0, fmt.Errorf("param %s: truncated string", meta.Name)
+		}
+		d.storeText(req, index, v)
+		return n, nil
+	}
+	if n == 0 {
+		return 0, fmt.Errorf("param %s: truncated decimal", meta.Name)
+	}
+	parsed, err := lux.ParseDecimal(v)
+	if err != nil {
+		return 0, fmt.Errorf("param %s: invalid decimal", meta.Name)
+	}
+	req.setNative(index, paramDecimal, ensureColumn(&req.collectionStorage().decimal).add(parsed), 0)
+	return n, nil
 }
 
-func readBinaryMessageParam(buf []byte, off int, meta ParamMeta) (any, int, error) {
-	value, consumed := codec.ReadBytes(buf, off)
-	if consumed == 0 {
-		return nil, 0, fmt.Errorf("param %s: truncated %s message", meta.Name, meta.TypeName)
+func (d *binaryParamDecoder) readData(req *Request, index int, meta *ParamMeta) (int, error) {
+	value, n := codec.ReadBytes(d.buf, d.off)
+	var kind paramKind
+	switch meta.Type {
+	case "JSON":
+		if n == 0 {
+			return 0, fmt.Errorf("param %s: truncated JSON", meta.Name)
+		}
+		if !jsonutil.ValidUTF8JSON(value) {
+			return 0, fmt.Errorf("param %s: invalid JSON", meta.Name)
+		}
+		if isJSONNull(value) {
+			if !meta.Nullable {
+				return 0, fmt.Errorf("param %s: expected a non-null JSON value", meta.Name)
+			}
+			req.markParamNull(index)
+			return n, nil
+		}
+		kind = paramJSON
+	case "Bytes":
+		if n == 0 {
+			return 0, fmt.Errorf("param %s: truncated bytes", meta.Name)
+		}
+		kind = paramBytes
+	default:
+		if n == 0 {
+			return 0, fmt.Errorf("param %s: truncated %s message", meta.Name, meta.TypeName)
+		}
+		kind = paramMessage
 	}
-	return BinaryMessage(value), consumed, nil
+	req.setRange(index, kind, uint64(d.off+n-len(value)), value)
+	return n, nil
 }
 
-func readBinaryListParam(buf []byte, off int, meta ParamMeta) (any, int, error) {
+func binaryListHeader(buf []byte, off int, meta *ParamMeta) (int, int, error) {
 	count, n := codec.ReadArrayHeader(buf, off)
 	if n == 0 {
-		return nil, 0, fmt.Errorf("param %s: invalid array header (limit %d)", meta.Name, codec.MaxArrayElements)
+		return 0, 0, fmt.Errorf("param %s: invalid array header (limit %d)", meta.Name, codec.MaxArrayElements)
 	}
-	start := off
 	off += n
-	if !binaryListPayloadFits(buf, off, count, meta.Type) {
-		return nil, 0, fmt.Errorf("param %s: insufficient element bytes for %d %s values", meta.Name, count, meta.Type)
+	if count != 0 && count*binaryMinBytes(meta.Type) > len(buf)-off {
+		return 0, 0, fmt.Errorf("param %s: insufficient element bytes for %d %s values", meta.Name, count, meta.Type)
 	}
-	var value any
+	return count, off, nil
+}
+
+func readBinaryList(buf []byte, off int, meta ParamMeta, cols *binaryCollections) (binarySlot, int, error) {
+	start := off
+	count, off, err := binaryListHeader(buf, off, &meta)
+	if err != nil {
+		return binarySlot{}, 0, err
+	}
+	var slot binarySlot
 	var end int
-	var err error
 	switch meta.Type {
 	case "Int":
-		value, end, err = readBinaryIntArray(buf, off, count, meta, false)
+		slot.kind = paramInts
+		slot.word, end, err = ensureColumn(&cols.ints).store(readBinarySignedArray[int64](buf, off, count, meta.Name, "int"))
 	case "Duration":
-		value, end, err = readBinaryIntArray(buf, off, count, meta, true)
+		slot.kind = paramDurations
+		slot.word, end, err = ensureColumn(&cols.durations).store(readBinarySignedArray[time.Duration](buf, off, count, meta.Name, "duration"))
 	case "Float":
-		value, end, err = readBinaryFloatArray(buf, off, count, meta)
+		slot.kind = paramFloats
+		slot.word, end, err = ensureColumn(&cols.floats).store(readBinaryFloatArray(buf, off, count, meta))
 	case "DateTime":
-		value, end, err = readBinaryDateTimeArray(buf, off, count, meta)
+		slot.kind = paramTimes
+		slot.word, end, err = ensureColumn(&cols.times).store(readBinaryDateTimeArray(buf, off, count, meta))
 	case "String", "Enum":
-		value, end, err = readBinaryStringArray(buf, off, count, meta, false)
+		slot.kind = paramStrings
+		slot.word, end, err = ensureColumn(&cols.texts).store(readBinaryTextArray(buf, off, count, meta))
 	case "Decimal":
-		value, end, err = readBinaryStringArray(buf, off, count, meta, true)
+		slot.kind = paramDecimals
+		slot.word, end, err = ensureColumn(&cols.decimals).store(readBinaryDecimalArray(buf, off, count, meta))
 	case "Boolean":
-		value, end, err = readBinaryBoolArray(buf, off, count, meta)
+		slot.kind = paramBools
+		slot.word, end, err = ensureColumn(&cols.flags).store(readBinaryBoolArray(buf, off, count, meta))
 	case "UUID":
-		value, end, err = readBinaryUUIDArray(buf, off, count)
+		slot.kind = paramUUIDs
+		slot.word, end, err = ensureColumn(&cols.uuids).store(readBinaryUUIDArray(buf, off, count))
 	case "Bytes":
-		value, end, err = readBinaryBytesArray(buf, off, count, meta, false)
+		slot.kind = paramBlobs
+		slot.word, end, err = ensureColumn(&cols.blobs).store(readBinaryBlobArray(buf, off, count, meta))
 	case "JSON":
-		value, end, err = readBinaryBytesArray(buf, off, count, meta, true)
+		slot.kind = paramDocuments
+		slot.word, end, err = ensureColumn(&cols.documents).store(readBinaryJSONArray(buf, off, count, meta))
 	case "Model", "Sealed":
-		value, end, err = readBinaryMessageArray(buf, off, count, meta)
+		slot.kind = paramMessages
+		slot.word, end, err = ensureColumn(&cols.messages).store(readBinaryMessageArray(buf, off, count, meta))
 	default:
-		return nil, 0, fmt.Errorf("param %s: unknown list type %s", meta.Name, meta.Type)
+		return binarySlot{}, 0, fmt.Errorf("param %s: unknown list type %s", meta.Name, meta.Type)
 	}
 	if err != nil {
-		return nil, 0, err
+		return binarySlot{}, 0, err
 	}
-	return value, end - start, nil
+	return slot, end - start, nil
 }
 
-func binaryListPayloadFits(buf []byte, off, count int, kind string) bool {
+// ReadArrayHeader caps count at 1,000,000, so count*16 fits even on
+// 32-bit hosts. Element readers still check the full variable-length value.
+func binaryMinBytes(kind string) int {
 	switch kind {
 	case "DateTime":
-		return codec.HasElementBytes(buf, off, count, 2)
+		return 2
 	case "Float":
-		return codec.HasElementBytes(buf, off, count, 8)
+		return 8
 	case "UUID":
-		return codec.HasElementBytes(buf, off, count, 16)
+		return 16
 	default:
-		return codec.HasElementBytes(buf, off, count, 1)
+		return 1
 	}
 }
 
-func readBinaryMessageArray(buf []byte, off, count int, meta ParamMeta) (any, int, error) {
+func readBinaryMessageArray(buf []byte, off, count int, meta ParamMeta) (BinaryMessages, int, error) {
 	values := make(BinaryMessages, count)
 	for i := range values {
 		value, consumed := codec.ReadBytes(buf, off)
 		if consumed == 0 {
 			return nil, 0, fmt.Errorf("param %s: truncated %s message array", meta.Name, meta.TypeName)
 		}
-		values[i], off = value, off+consumed
+		values[i], off = value[:len(value):len(value)], off+consumed
 	}
 	return values, off, nil
 }
 
-func readBinaryIntArray(buf []byte, off, count int, meta ParamMeta, duration bool) (any, int, error) {
-	if duration {
-		values := make([]time.Duration, count)
-		for i := range values {
-			value, consumed := codec.ReadSvarint(buf, off)
-			if consumed <= 0 {
-				return nil, 0, fmt.Errorf("param %s: truncated duration array", meta.Name)
-			}
-			values[i], off = time.Duration(value), off+consumed
+func readBinarySignedArray[T ~int64](buf []byte, off, count int, name, label string) ([]T, int, error) {
+	switch count {
+	case 0:
+		return []T{}, off, nil
+	case 1:
+		if v, n := codec.ReadSvarint(buf, off); n > 0 {
+			return []T{T(v)}, off + n, nil
 		}
-		return values, off, nil
-	}
-	values := make([]int64, count)
-	for i := range values {
-		value, consumed := codec.ReadSvarint(buf, off)
-		if consumed <= 0 {
-			return nil, 0, fmt.Errorf("param %s: truncated int array", meta.Name)
+	default:
+		values := make([]T, count)
+		end, n := codec.ReadSignedValues(buf, off, values)
+		if n == count {
+			return values, end, nil
 		}
-		values[i], off = value, off+consumed
 	}
-	return values, off, nil
+	return nil, 0, fmt.Errorf("param %s: truncated %s array", name, label)
 }
 
-func readBinaryFloatArray(buf []byte, off, count int, meta ParamMeta) (any, int, error) {
+func readBinaryFloatArray(buf []byte, off, count int, meta ParamMeta) ([]float64, int, error) {
 	values := make([]float64, count)
 	for i := range values {
 		value, consumed := codec.ReadFixed64(buf, off)
@@ -1439,7 +1493,7 @@ func readBinaryFloatArray(buf []byte, off, count int, meta ParamMeta) (any, int,
 	return values, off, nil
 }
 
-func readBinaryDateTimeArray(buf []byte, off, count int, meta ParamMeta) (any, int, error) {
+func readBinaryDateTimeArray(buf []byte, off, count int, meta ParamMeta) ([]time.Time, int, error) {
 	values := make([]time.Time, count)
 	for i := range values {
 		value, consumed := codec.ReadDateTime(buf, off)
@@ -1451,10 +1505,7 @@ func readBinaryDateTimeArray(buf []byte, off, count int, meta ParamMeta) (any, i
 	return values, off, nil
 }
 
-func readBinaryStringArray(buf []byte, off, count int, meta ParamMeta, decimalType bool) (any, int, error) {
-	if decimalType {
-		return readBinaryDecimalArray(buf, off, count, meta)
-	}
+func readBinaryTextArray(buf []byte, off, count int, meta ParamMeta) ([]string, int, error) {
 	values := make([]string, count)
 	for i := range values {
 		value, consumed := codec.ReadString(buf, off)
@@ -1466,27 +1517,29 @@ func readBinaryStringArray(buf []byte, off, count int, meta ParamMeta, decimalTy
 	return values, off, nil
 }
 
-func readBinaryDecimalArray(buf []byte, off, count int, meta ParamMeta) (any, int, error) {
+func readBinaryDecimalArray(buf []byte, off, count int, meta ParamMeta) ([]decimal.Decimal, int, error) {
 	values := make([]decimal.Decimal, count)
 	for i := range values {
 		text, consumed := codec.ReadBytes(buf, off)
-		parsed, ok := decimaltext.ParseShort(text)
-		if !ok {
-			if consumed == 0 || !utf8.Valid(text) {
-				return nil, 0, fmt.Errorf("param %s: truncated decimal array", meta.Name)
-			}
-			var err error
-			parsed, err = lux.ParseDecimal(string(text))
-			if err != nil {
-				return nil, 0, fmt.Errorf("param %s[%d]: invalid decimal", meta.Name, i)
-			}
+		coefficient, exponent, ok := decimaltext.ShortParts(text)
+		if ok {
+			values[i] = decimal.New(coefficient, exponent)
+			off += consumed
+			continue
+		}
+		if consumed == 0 || !utf8.Valid(text) {
+			return nil, 0, fmt.Errorf("param %s: truncated decimal array", meta.Name)
+		}
+		parsed, err := lux.ParseDecimal(string(text))
+		if err != nil {
+			return nil, 0, fmt.Errorf("param %s[%d]: invalid decimal", meta.Name, i)
 		}
 		values[i], off = parsed, off+consumed
 	}
 	return values, off, nil
 }
 
-func readBinaryBoolArray(buf []byte, off, count int, meta ParamMeta) (any, int, error) {
+func readBinaryBoolArray(buf []byte, off, count int, meta ParamMeta) ([]bool, int, error) {
 	// Validate both bounds before slicing the fixed-width payload.
 	end := off + count
 	if uint(off) <= uint(end) && uint(end) <= uint(len(buf)) {
@@ -1505,7 +1558,7 @@ malformed:
 	return nil, 0, fmt.Errorf("param %s: truncated bool array", meta.Name)
 }
 
-func readBinaryUUIDArray(buf []byte, off, count int) (any, int, error) {
+func readBinaryUUIDArray(buf []byte, off, count int) ([]uuid.UUID, int, error) {
 	values := make([]uuid.UUID, count)
 	for i := range values {
 		copy(values[i][:], buf[off:off+16])
@@ -1514,22 +1567,19 @@ func readBinaryUUIDArray(buf []byte, off, count int) (any, int, error) {
 	return values, off, nil
 }
 
-func readBinaryBytesArray(buf []byte, off, count int, meta ParamMeta, jsonType bool) (any, int, error) {
-	if jsonType {
-		return readBinaryJSONArray(buf, off, count, meta)
-	}
+func readBinaryBlobArray(buf []byte, off, count int, meta ParamMeta) ([][]byte, int, error) {
 	values := make([][]byte, count)
 	for i := range values {
 		value, consumed := codec.ReadBytes(buf, off)
 		if consumed == 0 {
 			return nil, 0, fmt.Errorf("param %s: truncated bytes array", meta.Name)
 		}
-		values[i], off = value, off+consumed
+		values[i], off = value[:len(value):len(value)], off+consumed
 	}
 	return values, off, nil
 }
 
-func readBinaryJSONArray(buf []byte, off, count int, meta ParamMeta) (any, int, error) {
+func readBinaryJSONArray(buf []byte, off, count int, meta ParamMeta) ([]json.RawMessage, int, error) {
 	values := make([]json.RawMessage, count)
 	for i := range values {
 		value, consumed := codec.ReadBytes(buf, off)
@@ -1539,7 +1589,7 @@ func readBinaryJSONArray(buf []byte, off, count int, meta ParamMeta) (any, int, 
 		if !jsonutil.ValidUTF8JSON(value) {
 			return nil, 0, fmt.Errorf("param %s[%d]: invalid JSON", meta.Name, i)
 		}
-		values[i], off = json.RawMessage(value), off+consumed
+		values[i], off = json.RawMessage(value[:len(value):len(value)]), off+consumed
 	}
 	return values, off, nil
 }

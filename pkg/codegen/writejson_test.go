@@ -1290,7 +1290,7 @@ func TestGenerateWriteLuxoUUIDDecimalBytesJSON(t *testing.T) {
 func TestGenerateScalarArrayFields(t *testing.T) {
 
 	generator := generatorWithModelFieldIDs(map[string]map[string]int{
-		"Tagged": {"id": 1, "tags": 2, "scores": 3, "ids": 4, "roles": 5, "prices": 6},
+		"Tagged": {"id": 1, "tags": 2, "scores": 3, "ids": 4, "roles": 5, "prices": 6, "durations": 7},
 	})
 
 	result := &semantic.Result{
@@ -1302,6 +1302,7 @@ func TestGenerateScalarArrayFields(t *testing.T) {
 					{Name: "id", Type: &ast.TypeRef{Name: "Int"}},
 					{Name: "tags", Type: &ast.TypeRef{Name: "String", IsList: true}},
 					{Name: "scores", Type: &ast.TypeRef{Name: "Int", IsList: true}},
+					{Name: "durations", Type: &ast.TypeRef{Name: "Duration", IsList: true}},
 					{Name: "ids", Type: &ast.TypeRef{Name: "UUID", IsList: true}},
 					{Name: "roles", Type: &ast.TypeRef{Name: "Role", IsList: true}},
 					{Name: "prices", Type: &ast.TypeRef{Name: "Decimal", IsList: true}},
@@ -1320,8 +1321,8 @@ func TestGenerateScalarArrayFields(t *testing.T) {
 		// ReadLuxo: array readers + conversions
 		"dec.ReadStringArray()",
 		"dec.ReadIntArray()",
-		"dec.ReadUUIDArray()",
-		"uuid.UUID(_item)",
+		"dec.ReadDurationArray()",
+		"codec.ReadUUIDArrayAs[uuid.UUID](dec)",
 		"make([]Role, len(_a))",
 		"make([]decimal.Decimal, len(_a))",
 		// Columnar: array field encoded as a Bytes column of inline-array cells

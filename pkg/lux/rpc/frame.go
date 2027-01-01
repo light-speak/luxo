@@ -209,14 +209,26 @@ func ReadFrame(r io.Reader, buf []byte) ([]byte, error) {
 }
 
 func readFrame(r io.Reader, buf []byte, hdr *[4]byte) ([]byte, error) {
-	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+	size, err := readFrameSize(r, hdr)
+	if err != nil {
 		return nil, err
+	}
+	return readFrameBody(r, buf, size)
+}
+
+func readFrameSize(r io.Reader, hdr *[4]byte) (int, error) {
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return 0, err
 	}
 	size := binary.BigEndian.Uint32(hdr[:])
 	if size > maxFrameSize {
-		return nil, oversizedReadFrame(size)
+		return 0, oversizedReadFrame(size)
 	}
-	if int(size) > cap(buf) {
+	return int(size), nil
+}
+
+func readFrameBody(r io.Reader, buf []byte, size int) ([]byte, error) {
+	if size > cap(buf) {
 		buf = make([]byte, size)
 	} else {
 		buf = buf[:size]

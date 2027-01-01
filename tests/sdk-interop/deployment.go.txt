@@ -102,7 +102,7 @@ func serveGateway(address string) error {
 		if definition.Stream {
 			router.HandleRPCStreamForwarded(name, rpcStreamProxy(client, router, name))
 		} else {
-			router.Handle(name, proxyHandler(client, router.Schema, name, clients))
+			router.HandleForward(name, proxyHandler(client, router.Schema, name, clients))
 		}
 	}
 	return serveHTTP(router)
