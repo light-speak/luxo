@@ -117,7 +117,25 @@ func (g *GeneratorContext) writeDirectColumn(b *strings.Builder, column directCo
 	(&writeJSONContext{GeneratorContext: *g, enums: enums}).writeDirectColumn(b, column, enums, modelProjection)
 }
 
+// Plain signed columns can keep the append cursor local. Policy checks,
+// transforms, nullable markers and nested frames use the general writer.
+func (g *writeJSONContext) plainSignedColumn(column directColumn) bool {
+	f := column.field
+	return (f.Type.Name == "Int" || f.Type.Name == "Duration") && !f.Type.Nullable && !f.Type.IsList &&
+		!column.visible && !g.embeddedOutput[f].visibility && !g.embeddedOutput[f].value &&
+		g.fieldTransforms[f] == "" && !hasDirective(f.Directives, "mask") && !hasDirective(f.Directives, "transform")
+}
+
 func (g *writeJSONContext) writeDirectColumn(b *strings.Builder, column directColumn, enums map[string]bool, modelProjection bool) {
+	if g.plainSignedColumn(column) {
+		f := column.field
+		value := "items[_row]." + str.Capitalize(f.Name)
+		if f.Type.Name == "Duration" {
+			value = "int64(" + value + ")"
+		}
+		fmt.Fprintf(b, "\tfor _row, _write := range buf.SignedColumn(mask, %d, len(items)) { _write(%s) }\n", column.id, value)
+		return
+	}
 	if column.relation && modelProjection {
 		fmt.Fprintf(b, "\tif len(selectionMask) > 0 && codec.FieldMaskHas(mask, %d) {\n", column.id)
 	} else {

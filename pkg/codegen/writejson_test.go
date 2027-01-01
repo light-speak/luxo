@@ -996,7 +996,7 @@ func TestGenerateTypeWriteColumnar(t *testing.T) {
 	if !strings.Contains(out, "v := items[_row].ServiceName") || !strings.Contains(out, "buf.WriteLuxoString(v)") {
 		t.Errorf("should write serviceName column: %s", out)
 	}
-	if !strings.Contains(out, "buf.WriteLuxoInt(items[_row].ApiCount)") {
+	if !strings.Contains(out, "for _row, _write := range buf.SignedColumn(mask, 2, len(items)) { _write(items[_row].ApiCount) }") {
 		t.Errorf("should write apiCount column: %s", out)
 	}
 	if !strings.Contains(out, "if items[_row].Version == nil { buf.WriteLuxoNull(); continue }") {

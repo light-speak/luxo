@@ -195,8 +195,10 @@ func TestVisibilityTransportErrorRetainsCodecCause(t *testing.T) {
 
 func TestGeneratedMultiByteFieldHeaders(t *testing.T) {
 	runGeneratedFixture(t, `type Packet { first: Int middle: Int last: Int }`, `package generated
+
 import (
 	"bytes"
+	"strconv"
 	"testing"
 
 	"github.com/light-speak/luxo/internal/testutil"
@@ -233,6 +235,46 @@ func TestFieldHeaders(t *testing.T) {
 		if err := WriteColumnarPacket(&buf, items, mask); err != nil || !bytes.Equal(buf.B, columnar) {
 			t.Fatalf("columnar subset=%t: got %x, want %x, error %v", subset, buf.B, columnar, err)
 		}
+	}
+}
+
+func TestColumnGrowthAndReuse(t *testing.T) {
+	prefix := []byte{0xee, 0xd0, 0x02}
+	items := make([]Packet, 4096)
+	mask := testutil.Bytes(t)(codec.AppendSelectionMask(nil, testutil.Bytes(t)(codec.FieldMaskSet(nil, 128)), nil))
+	want := codec.AppendVarint(bytes.Clone(prefix), uint64(len(items)))
+	want = codec.AppendVarint(append(want, 0), 128)
+	for i := range items {
+		items[i].Middle = int64(uint64(i) * 0x9e3779b97f4a7c15)
+		want = codec.AppendSvarint(want, items[i].Middle)
+	}
+	want = append(want, 0)
+	buf := api.ResponseBuf{B: bytes.Clone(prefix)}
+	for range 2 {
+		buf.B = buf.B[:len(prefix)]
+		if err := WriteColumnarPacket(&buf, items, mask); err != nil || !bytes.Equal(buf.B, want) {
+			t.Fatalf("column changed after growth: len=%d, want %d, err=%v", len(buf.B), len(want), err)
+		}
+	}
+}
+
+func BenchmarkPayloadSignedColumn(b *testing.B) {
+	for _, count := range []int{1, 128, 4096} {
+		b.Run(strconv.Itoa(count), func(b *testing.B) {
+			items := make([]Packet, count)
+			for i := range items {
+				items[i].Middle = 1_000_000 - int64(i)
+			}
+			mask := testutil.Bytes(b)(codec.AppendSelectionMask(nil, testutil.Bytes(b)(codec.FieldMaskSet(nil, 128)), nil))
+			buf := api.ResponseBuf{B: make([]byte, 0, count*3+16)}
+			b.ReportAllocs()
+			for b.Loop() {
+				buf.Reset()
+				if err := WriteColumnarPacket(&buf, items, mask); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
 `, StableIDs{ModelFields: map[string]map[string]int{"Packet": {"first": 127, "middle": 128, "last": 65535}}})

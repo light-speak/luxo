@@ -232,3 +232,55 @@ func TestAppendTime(t *testing.T) {
 		t.Errorf("AppendTime = %q, want %q", string(buf.B), want)
 	}
 }
+
+func TestSignedColumn(t *testing.T) {
+	prefix := []byte{42, 3}
+	mask, err := codec.FieldMaskSet(nil, 128)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := []int64{math.MinInt64, -1, 0, 255, 256, math.MaxInt64}
+	want := codec.AppendVarint(bytes.Clone(prefix), 128)
+	for _, v := range values {
+		want = codec.AppendSvarint(want, v)
+	}
+	buf := ResponseBuf{B: bytes.Clone(prefix)}
+	for range 2 {
+		buf.B = buf.B[:len(prefix)]
+		for row, write := range buf.SignedColumn(mask, 128, len(values)) {
+			write(values[row])
+		}
+		if !bytes.Equal(buf.B, want) {
+			t.Fatalf("column %x, want %x", buf.B, want)
+		}
+	}
+	for range buf.SignedColumn(mask, 127, len(values)) {
+		t.Fatal("excluded field ran")
+	}
+	for range buf.SignedColumn(nil, 128, 0) {
+		t.Fatal("no rows")
+	}
+	for i, write := range buf.SignedColumn(nil, 1, len(values)) {
+		write(values[i])
+		if i == 1 {
+			break
+		}
+	}
+	if !bytes.Equal(buf.B, want) {
+		t.Fatalf("empty, excluded or interrupted column changed the frame: %x", buf.B)
+	}
+}
+
+func TestSignedColumnReusesBuffer(t *testing.T) {
+	var buf ResponseBuf
+	values := [...]int64{-1, 256, 1000000, math.MinInt64, math.MaxInt64}
+	allocs := testing.AllocsPerRun(100, func() {
+		buf.Reset()
+		for row, write := range buf.SignedColumn(nil, 1, len(values)) {
+			write(values[row])
+		}
+	})
+	if allocs != 0 || len(buf.B) == 0 {
+		t.Fatalf("signed column wrote %d bytes with %g allocations", len(buf.B), allocs)
+	}
+}
