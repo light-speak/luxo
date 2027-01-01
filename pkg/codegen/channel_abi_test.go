@@ -17,8 +17,54 @@ fn ranged(queue: Channel<Item>, original: Item): Item {
 fn selectReceive(queue: Channel<Item>, original: Item): Item {
  return when { <-queue -> { item -> item } else -> original }
 }
+fn readySource(left: Channel<Int>, right: Channel<Int>): Int {
+  return when {
+    <-left -> 1
+    <-right -> 2
+    else -> 0
+  }
+}
+fn matchMessage(value: Int, queue: Channel<Int>): Int {
+  return when(value) {
+    0 -> 0
+    <-queue -> 1
+    else -> 2
+  }
+}
+fn checkMessage(skip: Boolean, queue: Channel<Int>): Int {
+  return when {
+    skip -> 0
+    <-queue == 42 -> 1
+    else -> 2
+  }
+}
 fn absent(): Channel<Item>? { return null }`, `package generated
 import("context";"testing")
+func TestConditionalReceive(t *testing.T) {
+ app:=&App{}
+ for _,v:=range []int64{0,42,7}{
+  queue:=make(chan int64,1)
+  queue<-42
+  want,pending:=int64(1),0
+  if v==0{want,pending=0,1}else if v!=42{want=2}
+  got,err:=app.matchMessage(t.Context(),v,queue)
+  if err!=nil||got!=want||len(queue)!=pending{t.Fatal(v,got,err,len(queue))}
+  queue=make(chan int64,1)
+  queue<-v
+  got,err=app.checkMessage(t.Context(),v==0,queue)
+  if err!=nil||got!=want||len(queue)!=pending{t.Fatal(v,got,err,len(queue))}
+ }
+}
+func TestBareReceiveArms(t *testing.T) {
+ app:=&App{}
+ left,right:=make(chan int64,1),make(chan int64,1)
+ for _,want:=range []int64{0,2,1,0}{
+  if want==1{left<-42}
+  if want==2{right<-42}
+  got,err:=app.readySource(t.Context(),left,right)
+  if err!=nil||got!=want||len(left)+len(right)!=0{t.Fatal(want,got,err)}
+ }
+}
 func TestOrdinaryChannelPointers(t *testing.T) {
  app:=&App{}
  ctx:=t.Context()
