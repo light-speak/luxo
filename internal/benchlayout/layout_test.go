@@ -29,6 +29,32 @@ func TestSplitPackagesPreserveLogicalIdentity(t *testing.T) {
 	}
 }
 
+func TestExpandBenchmarkSelectionFollowsDirectionalDependencies(t *testing.T) {
+	const pkg = H2TransportPackage
+	short := BenchmarkLeaf{pkg, "BenchmarkURI/after-2"}
+	long := BenchmarkLeaf{pkg, "BenchmarkURI/after/query-2"}
+	companion := BenchmarkLeaf{pkg, "BenchmarkURI/before-2"}
+	contextChild := BenchmarkLeaf{pkg, "BenchmarkURI/before/query-2"}
+	unrelated := BenchmarkLeaf{pkg, "BenchmarkURI/afterward-2"}
+	otherPackage := BenchmarkLeaf{APIPackage, long.Name}
+	leaves := map[BenchmarkLeaf]bool{
+		short: true, long: false, companion: false, contextChild: false, unrelated: false, otherPackage: false,
+	}
+	ExpandBenchmarkSelection(leaves)
+	want := map[BenchmarkLeaf]bool{
+		short: true, long: true, companion: true, contextChild: true, unrelated: false, otherPackage: false,
+	}
+	if !reflect.DeepEqual(leaves, want) {
+		t.Fatalf("selection = %v, want %v", leaves, want)
+	}
+
+	leaves = map[BenchmarkLeaf]bool{short: false, long: true}
+	ExpandBenchmarkSelection(leaves)
+	if leaves[short] || !leaves[long] || len(leaves) != 2 {
+		t.Fatalf("descendant-only selection = %v", leaves)
+	}
+}
+
 func TestPackagesFilesystemFailures(t *testing.T) {
 	root := layoutFixture(t)
 	if _, err := Packages(filepath.Join(root, "missing"), "pkg/parser"); !os.IsNotExist(err) {
@@ -525,6 +551,21 @@ func TestPRFixtureCompanions(t *testing.T) {
 	} {
 		if got := Companion(c.pkg, c.name); got != c.want {
 			t.Errorf("%s/%s -> %q, want %q", c.pkg, c.name, got, c.want)
+		}
+	}
+}
+
+func TestSelectedAncestorRequiresCompleteFilterComponents(t *testing.T) {
+	const pkg = H2TransportPackage
+	short := BenchmarkLeaf{pkg, "BenchmarkBridge//-2"}
+	long := BenchmarkLeaf{pkg, "BenchmarkBridge///one/two-2"}
+	leaves := map[BenchmarkLeaf]bool{short: true, long: false, {pkg, "BenchmarkBridge///one-2"}: false}
+	if name := long.SelectedAncestor(leaves); name != short.Name {
+		t.Fatalf("selected ancestor = %q, want %q", name, short.Name)
+	}
+	for _, leaf := range []BenchmarkLeaf{short, {pkg, "BenchmarkBridge//other-2"}, {APIPackage, long.Name}} {
+		if name := leaf.SelectedAncestor(leaves); name != "" {
+			t.Fatalf("unexpected ancestor %q for %v", name, leaf)
 		}
 	}
 }

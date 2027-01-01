@@ -35,34 +35,56 @@ func reportConfirmationTargets(path string, output io.Writer, advisoryTiming boo
 }
 
 func confirmationCases(primary evaluation) (map[costKey]struct{}, error) {
-	cases := make(map[costKey]struct{})
+	leaves := make(map[benchlayout.BenchmarkLeaf]bool)
 	for _, item := range primary.Regressions {
-		key := costKey{Package: item.Key.Package, Benchmark: item.Key.Benchmark}
-		if _, exists := cases[key]; exists {
+		key := item.Key
+		if !validTargetPackage(key.Package) || !validTargetBenchmark(key.Benchmark) {
+			return nil, fmt.Errorf("invalid confirmation target package %q or benchmark %q", key.Package, key.Benchmark)
+		}
+		leaves[confirmationLeaf(key)] = true
+	}
+	if len(leaves) == 0 {
+		return nil, nil
+	}
+	for key := range primary.Comparisons {
+		if key.Unit != comparisonUnits[0] || !strings.HasPrefix(key.Package, benchmarkPackagePrefix) || !hasPairedMetrics(key, primary.Comparisons) {
 			continue
 		}
+		leaf := confirmationLeaf(key)
+		if _, exists := leaves[leaf]; !exists {
+			leaves[leaf] = false
+		}
+	}
+	benchlayout.ExpandBenchmarkSelection(leaves)
+	cases := make(map[costKey]struct{})
+	for leaf, keep := range leaves {
+		if !keep {
+			continue
+		}
+		key := costKey{benchmarkPackagePrefix + leaf.Package, strings.TrimPrefix(leaf.Name, "Benchmark")}
 		if !validTargetPackage(key.Package) || !validTargetBenchmark(key.Benchmark) {
 			return nil, fmt.Errorf("invalid confirmation target package %q or benchmark %q", key.Package, key.Benchmark)
 		}
 		cases[key] = struct{}{}
-		if context, ok := pairedFixtureContext(key, primary.Comparisons); ok {
-			cases[context] = struct{}{}
-		}
 	}
 	return cases, nil
 }
 
-func pairedFixtureContext(target costKey, comparisons map[comparisonKey]struct{}) (costKey, bool) {
-	companion := benchlayout.Companion(strings.TrimPrefix(target.Package, benchmarkPackagePrefix), target.Benchmark)
-	if companion == "" {
-		return costKey{}, false
+func confirmationLeaf(key comparisonKey) benchlayout.BenchmarkLeaf {
+	return benchlayout.BenchmarkLeaf{
+		Package: strings.TrimPrefix(key.Package, benchmarkPackagePrefix),
+		Name:    "Benchmark" + key.Benchmark,
 	}
+}
+
+func hasPairedMetrics(key comparisonKey, comparisons map[comparisonKey]struct{}) bool {
 	for _, unit := range comparisonUnits {
-		if _, measured := comparisons[comparisonKey{Package: target.Package, Benchmark: companion, Unit: unit}]; !measured {
-			return costKey{}, false
+		key.Unit = unit
+		if _, measured := comparisons[key]; !measured {
+			return false
 		}
 	}
-	return costKey{Package: target.Package, Benchmark: companion}, true
+	return true
 }
 
 func validTargetPackage(packageName string) bool {

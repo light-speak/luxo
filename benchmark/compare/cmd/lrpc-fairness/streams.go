@@ -161,14 +161,15 @@ func (g *streamGroup) close() (latency, error) {
 	var histogram load.Histogram
 	var count int
 	var err error
-	for _, entry := range g.leases {
+	for i, entry := range g.leases {
 		if entry != nil {
 			samples := <-entry.done
 			count += samples.count
 			histogram.Merge(&samples.histogram)
 			err = errors.Join(err, samples.err)
-			if g.expectMessages && g.window.end.Load() != 0 && samples.count == 0 {
-				err = errors.Join(err, errors.New("active stream delivered no timed messages"))
+			if end := g.window.end.Load(); g.expectMessages && end != 0 && samples.count == 0 {
+				width := time.Duration(end - g.window.start.Load())
+				err = errors.Join(err, fmt.Errorf("active stream %d delivered no timed messages in %s", i+1, width))
 			}
 		}
 	}

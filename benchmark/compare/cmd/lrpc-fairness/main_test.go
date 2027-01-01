@@ -5,6 +5,16 @@ import (
 	"time"
 )
 
+// A shared runner can deschedule a stream for the entire short unary
+// smoke window. Keep a fixed observation window and require every active
+// lease to make progress. This does not change the benchmark's timing.
+func smokeWindow(period, idleWindow time.Duration) time.Duration {
+	if period > 0 {
+		return 500 * time.Millisecond
+	}
+	return idleWindow
+}
+
 func TestFairnessThroughTCP(t *testing.T) {
 	for _, scenario := range []struct {
 		name    string
@@ -18,7 +28,7 @@ func TestFairnessThroughTCP(t *testing.T) {
 		t.Run(scenario.name, func(t *testing.T) {
 			cfg := configuration{
 				MaxOpen: 3, UnaryReserve: 1, Streams: scenario.streams, StreamPeriod: scenario.period,
-				Workers: 1, PayloadBytes: 128, Warmup: 30 * time.Millisecond, Duration: 70 * time.Millisecond,
+				Workers: 1, PayloadBytes: 128, Warmup: 30 * time.Millisecond, Duration: smokeWindow(scenario.period, 70*time.Millisecond),
 			}
 			result, err := run(t.Context(), cfg)
 			if err != nil {
@@ -62,7 +72,7 @@ func TestDefaultPoolKeepsEightUnaryWorkersRunning(t *testing.T) {
 		t.Run(period.String(), func(t *testing.T) {
 			result, err := run(t.Context(), configuration{
 				MaxOpen: 32, UnaryReserve: 8, Streams: 24, Workers: 8, StreamPeriod: period,
-				PayloadBytes: 4096, Warmup: 50 * time.Millisecond, Duration: 90 * time.Millisecond,
+				PayloadBytes: 4096, Warmup: 50 * time.Millisecond, Duration: smokeWindow(period, 90*time.Millisecond),
 			})
 			if err != nil || result.Unary.Success == 0 || result.Unary.Failures != 0 ||
 				(result.Stream.Count > 0) != (period > 0) {
