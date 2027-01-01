@@ -1461,15 +1461,15 @@ func (g *GeneratorContext) generateBatchLoadHandlers(b *strings.Builder, models 
 		name := m.Name
 		idType := modelIDTypeName(m)
 		idGoType := idGoType(m)
-		idColumn := g.sqlColumn(primaryKeyFieldName(m))
+		key := batchReadKey{idGoType, g.sqlColumn(primaryKeyFieldName(m)), "keys"}
 		paramMethod := idArrayParamMethod(idType)
 		enums := firstBoolSet(enumSets)
 		if g.events != nil && g.events.embeddedModels[name].owner != nil {
 			load := "ReadEmbeddedBatch" + name
 			fmt.Fprintf(b, "// %s reads and hydrates a batch within the App's database context.\n", load)
 			fmt.Fprintf(b, "func (app *App) %s(ctx context.Context, keys []%s, selected []*selection.Field) ([]*%s, error) {\n", load, idGoType, name)
-			writePrimaryBatchSelection(b, name, idGoType, idColumn, "selected", "\t")
-			g.writeOwnedBatchRows(b, m, enums, "selected", "\t")
+			writeBatchSelection(b, name, "selected", "\t")
+			g.writeOwnedBatchRows(b, m, enums, key, "selected", "\t")
 			b.WriteString("\treturn rows, nil\n}\n\n")
 		}
 
@@ -1478,8 +1478,8 @@ func (g *GeneratorContext) generateBatchLoadHandlers(b *strings.Builder, models 
 		fmt.Fprintf(b, "\treturn func(ctx context.Context, req *api.Request) error {\n")
 		fmt.Fprintf(b, "\t\tkeys, err := req.Param%s(\"keys\")\n", paramMethod)
 		fmt.Fprintf(b, "\t\tif err != nil {\n\t\t\treturn err\n\t\t}\n")
-		writePrimaryBatchSelection(b, name, idGoType, idColumn, "req.Select", "\t\t")
-		g.writeOwnedBatchRows(b, m, enums, "req.Select", "\t\t")
+		writeBatchSelection(b, name, "req.Select", "\t\t")
+		g.writeOwnedBatchRows(b, m, enums, key, "req.Select", "\t\t")
 		// Write response: binary array of models
 		writeBinaryAppend(b, "\t\t", "req.Buf.B", "codec.AppendArrayHeader(req.Buf.B, len(rows))", "return err")
 		fmt.Fprintf(b, "\t\tfor _, row := range rows {\n")
@@ -1505,23 +1505,16 @@ func (g *GeneratorContext) generateBatchLoadHandlers(b *strings.Builder, models 
 	b.WriteString("\treturn nil\n}\n\n")
 }
 
-func writePrimaryBatchSelection(b *strings.Builder, model, idType, idColumn, selected, indent string) {
+func writeBatchSelection(b *strings.Builder, model, selected, indent string) {
 	writeStringParts(b, indent, "fields := select", model, "SQLColumns(", selected, ")\n")
-	writeStringParts(b, indent, "conds := []lux.Condition{lux.New", goTypeToCondField(idType), "(")
-	writeGoString(b, idColumn)
-	writeStringParts(b, ").In(keys...)}\n")
 }
 
-func (g *GeneratorContext) writeOwnedBatchRows(b *strings.Builder, model *ast.ModelDecl, enums map[string]bool, selected, indent string) {
+func (g *GeneratorContext) writeOwnedBatchRows(b *strings.Builder, model *ast.ModelDecl, enums map[string]bool, key batchReadKey, selected, indent string) {
 	result := "err"
 	if selected != "req.Select" {
 		result = "nil, err"
 	}
-	g.generateSoftDeleteCondition(b, isSoftDelete(model), indent)
-	writeStringParts(b, indent, "query, args := lux.BuildSelectSQL(")
-	writeGoString(b, g.sqlTable(model.Name))
-	writeStringParts(b, ", fields, conds, nil, 0, 0)\n")
-	writeStringParts(b, indent, "rows, err := app.DB.QueryRows(ctx, scan", model.Name, ", query, args...)\n")
+	g.writeBatchQuery(b, indent, model.Name, key, isSoftDelete(model))
 	writeStringParts(b, indent, "if err != nil { return ", result, " }\n")
 	if selected == "req.Select" {
 		writeComputedResolve(b, model, "rows", indent)
@@ -1654,8 +1647,8 @@ func (g *GeneratorContext) generateRemoteNamedLoadHandler(b *strings.Builder, mo
 			b.WriteString("\t\t}\n")
 		}
 	}
-	g.writeNamedBatchSelection(b, model.Name, call, "req.Select", "\t\t")
-	g.writeOwnedBatchRows(b, model, enums, "req.Select", "\t\t")
+	key := g.writeNamedBatchSelection(b, model.Name, call, "req.Select", "\t\t")
+	g.writeOwnedBatchRows(b, model, enums, key, "req.Select", "\t\t")
 	fmt.Fprintf(b, "\t\tgrouped := make(map[%s][]*%s, len(%sKeys))\n", keyType, model.Name, call.argNames[0])
 	b.WriteString("\t\tfor _, row := range rows {\n")
 	fmt.Fprintf(b, "\t\t\tkey := %s\n", loadKeyExpr(call, "row."))
@@ -1692,8 +1685,8 @@ func (g *GeneratorContext) writeEmbeddedNamedLoad(b *strings.Builder, model *ast
 		fmt.Fprintf(b, ", visit func(*%s, int) error", model.Name)
 	}
 	fmt.Fprintf(b, ") ([]*%s, error) {\n", model.Name)
-	g.writeNamedBatchSelection(b, model.Name, call, "selected", "\t")
-	g.writeOwnedBatchRows(b, model, enums, "selected", "\t")
+	key := g.writeNamedBatchSelection(b, model.Name, call, "selected", "\t")
+	g.writeOwnedBatchRows(b, model, enums, key, "selected", "\t")
 	if private {
 		writeEmbeddedNamedVisit(b, call, loaderName)
 	}
@@ -1714,16 +1707,17 @@ func writeEmbeddedNamedVisit(b *strings.Builder, call loadCallInfo, loaderName s
 	b.WriteString("\t\t\tif err := visit(row, index); err != nil { return nil, err }\n\t\t}\n\t}\n")
 }
 
-func (g *GeneratorContext) writeNamedBatchSelection(b *strings.Builder, model string, call loadCallInfo, selected, indent string) {
-	fmt.Fprintf(b, "%sfields := select%sSQLColumns(%s)\n", indent, model, selected)
+func (g *GeneratorContext) writeNamedBatchSelection(b *strings.Builder, model string, call loadCallInfo, selected, indent string) batchReadKey {
+	writeBatchSelection(b, model, selected, indent)
 	for _, argName := range call.argNames {
 		g.generateRequiredSQLField(b, g.sqlColumn(argName))
 	}
 	if len(call.argNames) == 1 {
-		fmt.Fprintf(b, "%sconds := []lux.Condition{lux.New%s(%q).In(%sKeys...)}\n", indent, goTypeToCondField(call.argTypes[0]), g.sqlColumn(call.argNames[0]), call.argNames[0])
-	} else {
-		g.generateCompositeLoadConditions(b, indent, call, true)
+		argName := call.argNames[0]
+		return batchReadKey{call.argTypes[0], g.sqlColumn(argName), argName + "Keys"}
 	}
+	g.generateCompositeLoadConditions(b, indent, call, true)
+	return batchReadKey{}
 }
 
 func loadKeyExpr(call loadCallInfo, prefix string) string {
@@ -2876,7 +2870,11 @@ func (g *GeneratorContext) generateComputedQuery(b *strings.Builder, group compu
 	if len(group.fields) > 1 {
 		generatePartialComputedQuery(b, group, columns)
 	}
-	b.WriteString("\trows, err := pg.QueryRaw(ctx, app.DB, query, keys)\n")
+	if group.relation.KeyGoType == "uuid.UUID" {
+		b.WriteString("\trows, err := app.DB.QueryRawUUIDBatch(ctx, query, keys)\n")
+	} else {
+		b.WriteString("\trows, err := pg.QueryRaw(ctx, app.DB, query, keys)\n")
+	}
 	b.WriteString("\tif err != nil { return err }\n")
 	b.WriteString("\tdefer rows.Close()\n")
 }
@@ -3048,10 +3046,4 @@ func (g *GeneratorContext) generateRequiredSQLField(b *strings.Builder, column s
 	fmt.Fprintf(b, "\t\t\tfor _, field := range fields { if field == %q { hasRequiredField = true; break } }\n", column)
 	fmt.Fprintf(b, "\t\t\tif !hasRequiredField { fields = append(fields, %q) }\n", column)
 	b.WriteString("\t\t}\n")
-}
-
-func (g *GeneratorContext) generateSoftDeleteCondition(b *strings.Builder, soft bool, indent string) {
-	if soft {
-		fmt.Fprintf(b, "%sconds = append(conds, lux.NewTimeField(%q).IsNull())\n", indent, g.sqlColumn("deletedAt"))
-	}
 }

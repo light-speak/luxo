@@ -17,7 +17,7 @@ type App struct{DB fixtureDB}
 type fixtureDB struct{rows []*Post}
 type Post struct{Id int64;Expected any;Writes int}
 var scanPost int
-func(f fixtureDB)QueryRows(context.Context,int,string,...any)([]*Post,error){return f.rows,nil}
+func(f fixtureDB)QueryIntBatch(context.Context,int,string,[]string,string,[]int64,...lux.Condition)([]*Post,error){return f.rows,nil}
 func selectPostSQLColumns([]*selection.Field)[]string{return []string{"id"}}
 func(p *Post)WriteLuxo(buf *api.ResponseBuf,_ []byte)error{
  if buf.Identity!=p.Expected{return fmt.Errorf("identity lost for row %d",p.Id)}

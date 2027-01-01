@@ -314,13 +314,14 @@ func TestGeneratedNullableBatchGrouping(t *testing.T) {
 
 const nullableBatchDeclarations = `package generated
 import("context"; "github.com/google/uuid"; "github.com/light-speak/luxo/pkg/lux"; "github.com/light-speak/luxo/pkg/lux/selection"; "github.com/light-speak/luxo/pkg/lux/dataloader")
-var _ = uuid.Nil
 var _ = dataloader.DefaultConfig
 var scanTarget int
 type Target struct{Id int; SourceId *KEY_TYPE}
 type fixtureDB struct{rows []*Target}
 type App struct{DB fixtureDB}
-func(f fixtureDB) QueryRows(context.Context,int,string,...any)([]*Target,error){return f.rows,nil}
+func(f fixtureDB) QueryIntBatch(context.Context,int,string,[]string,string,[]int64,...lux.Condition)([]*Target,error){return f.rows,nil}
+func(f fixtureDB) QueryStringBatch(context.Context,int,string,[]string,string,[]string,...lux.Condition)([]*Target,error){return f.rows,nil}
+func(f fixtureDB) QueryUUIDBatch(context.Context,int,string,[]string,string,[]uuid.UUID,...lux.Condition)([]*Target,error){return f.rows,nil}
 func selectTargetSQLColumns([]*selection.Field)[]string{return []string{"id"}}
 func ensureField(fields []string,field string)[]string{return append(fields,field)}
 `

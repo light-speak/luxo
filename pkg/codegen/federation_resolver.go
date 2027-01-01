@@ -10,10 +10,10 @@ import (
 )
 
 type resolveEndpoint struct {
-	model                                                    *ast.ModelDecl
-	modelName, tableName, fkField, fkColumn, svcName, prefix string
-	keyType, keyGoType                                       string
-	fkNullable                                               bool
+	model                                         *ast.ModelDecl
+	modelName, fkField, fkColumn, svcName, prefix string
+	keyType, keyGoType                            string
+	fkNullable                                    bool
 }
 
 func generateFederationResolvers(b *strings.Builder, result *semantic.Result, models []*ast.ModelDecl, enums map[string]bool) {
@@ -73,7 +73,7 @@ func (g *GeneratorContext) resolveEndpoint(parent string, field *ast.FieldDecl, 
 	keyType := g.externalModelIDTypeName(parent)
 	fkField := modelFieldByName(model, fk)
 	return resolveEndpoint{
-		model: model, modelName: model.Name, tableName: g.sqlTable(model.Name),
+		model: model, modelName: model.Name,
 		fkField: fk, fkColumn: g.sqlColumn(fk), svcName: "svc:resolve:" + model.Name + ":" + fk,
 		prefix: g.resolveHelperPrefix(model.Name, fk), keyType: keyType, keyGoType: mapBaseType(keyType),
 		fkNullable: fkField != nil && fkField.Type != nil && fkField.Type.Nullable,
@@ -110,12 +110,9 @@ func (g *GeneratorContext) generateResolveHandler(b *strings.Builder, ep resolve
 	fmt.Fprintf(b, "\t\treturn %swriteResolve%sGroups(req, keys, rows, shape)\n\t}\n}\n\n", ep.prefix, name)
 	// Local extensions and the RPC endpoint must read exactly the same rows.
 	fmt.Fprintf(b, "func %sreadResolve%s(ctx context.Context, app *App, keys []%s, selected []*selection.Field, depth int) ([]*%s, error) {\n", ep.prefix, name, ep.keyGoType, ep.modelName)
-	fmt.Fprintf(b, "\t\tfields := select%sSQLColumns(selected)\n", ep.modelName)
+	writeBatchSelection(b, ep.modelName, "selected", "\t\t")
 	g.generateRequiredSQLField(b, ep.fkColumn)
-	fmt.Fprintf(b, "\t\tconds := []lux.Condition{lux.New%sField(%q).In(keys...)}\n", ep.keyType, ep.fkColumn)
-	g.generateSoftDeleteCondition(b, isSoftDelete(ep.model), "\t\t")
-	fmt.Fprintf(b, "\t\tquery, args := lux.BuildSelectSQL(%q, fields, conds, nil, 0, 0)\n", ep.tableName)
-	fmt.Fprintf(b, "\t\trows, err := app.DB.QueryRows(ctx, scan%s, query, args...)\n", ep.modelName)
+	g.writeBatchQuery(b, "\t\t", ep.modelName, batchReadKey{ep.keyGoType, ep.fkColumn, "keys"}, isSoftDelete(ep.model))
 	b.WriteString("\t\tif err != nil { return nil, err }\n")
 	if modelHasComputedAggregates(ep.model) {
 		fmt.Fprintf(b, "\t\tif err := resolve%sComputedFields(ctx, app, rows, selected); err != nil { return nil, err }\n", ep.modelName)

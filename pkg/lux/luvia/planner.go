@@ -67,26 +67,37 @@ func Plan(model *schema.Model, mask []byte, apiModule string) (*QueryPlan, error
 	if model == nil {
 		return nil, nil
 	}
-	// Quick check: if no extend fields exist in model, skip planning entirely
-	if !model.HasExtendFields() {
+	fields := model.Fields
+	firstExtend := 0
+	for firstExtend < len(fields) && fields[firstExtend].Module == "" {
+		firstExtend++
+	}
+	// Ignore the mask when this model has no extension at all.
+	if firstExtend == len(fields) {
 		return nil, nil
 	}
-	selectedFields, _, valid := codec.SplitSelectionMask(mask)
+	selectedFields, children, valid := codec.SplitSelectionMask(mask)
 	if !valid {
 		return nil, codec.ErrInvalidSelectionMask
 	}
-
-	primaryKey := model.PrimaryKeyField()
+	if !hasSelectedExtend(fields[firstExtend:], selectedFields) {
+		return nil, nil
+	}
 
 	var extends []ExtendStep
 	primaryMask := []byte{}
 	var primaryChildren []codec.SelectionMaskChild
-	for i := range model.Fields {
-		f := &model.Fields[i]
+	nested := planChildMasks{children: children, remaining: children}
+	for i := range fields {
+		f := &fields[i]
 
 		// Skip fields not in the requested mask
 		if !codec.FieldMaskHas(selectedFields, f.ID) {
 			continue
+		}
+		var child []byte
+		if len(children) != 0 {
+			child = nested.maskFor(f.ID)
 		}
 
 		if f.Module == "" {
@@ -97,7 +108,7 @@ func Plan(model *schema.Model, mask []byte, apiModule string) (*QueryPlan, error
 				// Defensive: FieldMaskHas checked the ID and only this constructor owns primaryMask.
 				return nil, err
 			}
-			if child, ok := codec.SelectionMaskNested(mask, f.ID); ok {
+			if child != nil {
 				primaryChildren = append(primaryChildren, codec.SelectionMaskChild{FieldID: f.ID, Mask: child})
 			}
 		} else if f.Relation && f.ForeignKey != "" {
@@ -111,17 +122,14 @@ func Plan(model *schema.Model, mask []byte, apiModule string) (*QueryPlan, error
 				ForeignKey: f.ForeignKey,
 				IsList:     f.IsList,
 				Nullable:   f.Nullable,
-				Mask:       selectionChild(mask, f.ID),
+				Mask:       child,
 			})
 		} else {
 			return nil, fmt.Errorf("luvia: extend field %s.%s has no executable resolver", model.Name, f.Name)
 		}
 	}
 
-	// No extend fields in request → direct forward
-	if len(extends) == 0 {
-		return nil, nil
-	}
+	primaryKey := model.PrimaryKeyField()
 	if primaryKey == nil {
 		return nil, fmt.Errorf("luvia: model %s requires a primary key for federation", model.Name)
 	}
@@ -150,13 +158,44 @@ func Plan(model *schema.Model, mask []byte, apiModule string) (*QueryPlan, error
 	}, nil
 }
 
-func isFederationKeyType(fieldType schema.FieldType) bool {
-	return fieldType == schema.FieldInt || fieldType == schema.FieldString || fieldType == schema.FieldUUID
+func hasSelectedExtend(fields []schema.Field, selected []byte) bool {
+	for i := range fields {
+		f := &fields[i]
+		if f.Module != "" && codec.FieldMaskHas(selected, f.ID) {
+			return true
+		}
+	}
+	return false
 }
 
-func selectionChild(mask []byte, fieldID int) []byte {
-	child, _ := codec.SelectionMaskNested(mask, fieldID)
-	return child
+// The mask has already been validated. Visit its top-level children in one
+// pass for ordered fields, rewinding when declaration order goes backwards.
+type planChildMasks struct {
+	children, remaining []byte
+	lastField, childID  int
+	child               []byte
+}
+
+func (m *planChildMasks) maskFor(fieldID int) []byte {
+	if fieldID < m.lastField {
+		m.remaining, m.childID, m.child = m.children, 0, nil
+	}
+	m.lastField = fieldID
+	for m.childID < fieldID && len(m.remaining) != 0 {
+		id, idSize := codec.ReadVarint(m.remaining, 0)
+		length, lengthSize := codec.ReadVarint(m.remaining, idSize)
+		start := idSize + lengthSize
+		end := start + int(length)
+		m.childID, m.child, m.remaining = int(id), m.remaining[start:end], m.remaining[end:]
+	}
+	if m.childID == fieldID {
+		return m.child
+	}
+	return nil
+}
+
+func isFederationKeyType(fieldType schema.FieldType) bool {
+	return fieldType == schema.FieldInt || fieldType == schema.FieldString || fieldType == schema.FieldUUID
 }
 
 // schemaFieldToSkipType maps a schema field type to a codec skip type.

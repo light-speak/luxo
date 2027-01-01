@@ -475,13 +475,44 @@ func (g *GeneratorContext) emitDataLoaders(result *semantic.Result, packageName 
 	needsUUID := g.dataLoaderNeedsUUID(inputs.relations, inputs.pkModels, inputs.loadCalls)
 
 	var b strings.Builder
-	writeHeader(&b, packageName, "dataloader.gen.go")
-	b.WriteString("import (\n")
-	b.WriteString("\t\"context\"\n")
-	if inputs.hasRemote {
+	luxImportOffset := writeDataLoaderHeader(&b, packageName, inputs.hasRemote, needsUUID, extensions)
+	seenTypes := make(map[string]bool)
+	generateRelationLoaderTypes(&b, inputs.relations, seenTypes)
+	g.generateExtendLoaderTypes(&b, inputs.pkModels, seenTypes)
+	generateNamedLoaderTypes(&b, inputs.loadCalls, seenTypes)
+	computed := g.generateLoadersStruct(&b, inputs, extensions)
+	if plan != nil {
+		for _, loader := range computed {
+			name := loader.model.Name
+			g.addComputedBindingSymbol(name)
+			plan.computed[name] = append(plan.computed[name], loader.name)
+		}
+	}
+	imports := g.generateDefaultLoaders(&b, inputs.relations, inputs.softModels, inputs.pkModels, inputs.loadCalls, computed, embedded, extensions)
+	imports |= g.generateRemoteLoaders(&b, result, inputs, computed, extensions)
+	if plan != nil && plan.storedBatch != nil {
+		g.writeStoredBatchProjections(&b, plan.storedBatch, enums)
+	}
+
+	var source []byte
+	if imports.has("lux") {
+		const luxImport = "\t\"github.com/light-speak/luxo/pkg/lux\"\n"
+		text := b.String()
+		source = joinGeneratedSource(text[:luxImportOffset], luxImport, text[luxImportOffset:])
+	} else {
+		source = []byte(b.String())
+	}
+	return generatedLoaders{source: source, computed: len(computed) > 0, embeddedOwner: g.ownsEmbeddedLoaders(result.Files)}
+}
+
+func writeDataLoaderHeader(b *strings.Builder, packageName string, remote, needsUUID bool, extensions loaderProjectionPlan) int {
+	writeHeader(b, packageName, "dataloader.gen.go")
+	b.WriteString("import (\n\t\"context\"\n")
+	if remote {
 		b.WriteString("\t\"fmt\"\n")
 	}
-	b.WriteString("\n\t\"github.com/light-speak/luxo/pkg/lux\"\n")
+	b.WriteByte('\n')
+	luxImportOffset := b.Len()
 	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/dataloader\"\n")
 	if len(extensions.local) > 0 {
 		b.WriteByte('\t')
@@ -495,7 +526,7 @@ func (g *GeneratorContext) emitDataLoaders(result *semantic.Result, packageName 
 	if needsUUID {
 		b.WriteString("\t\"github.com/google/uuid\"\n")
 	}
-	if inputs.hasRemote {
+	if remote {
 		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/api\"\n")
 		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/codec\"\n")
 		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/luvia\"\n")
@@ -503,26 +534,7 @@ func (g *GeneratorContext) emitDataLoaders(result *semantic.Result, packageName 
 		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/schema\"\n")
 	}
 	b.WriteString(")\n\n")
-
-	seenTypes := make(map[string]bool)
-	generateRelationLoaderTypes(&b, inputs.relations, seenTypes)
-	g.generateExtendLoaderTypes(&b, inputs.pkModels, seenTypes)
-	generateNamedLoaderTypes(&b, inputs.loadCalls, seenTypes)
-	computed := g.generateLoadersStruct(&b, inputs, extensions)
-	if plan != nil {
-		for _, loader := range computed {
-			name := loader.model.Name
-			g.addComputedBindingSymbol(name)
-			plan.computed[name] = append(plan.computed[name], loader.name)
-		}
-	}
-	g.generateDefaultLoaders(&b, inputs.relations, inputs.softModels, inputs.pkModels, inputs.loadCalls, computed, embedded, extensions)
-	g.generateRemoteLoaders(&b, result, inputs, computed, extensions)
-	if plan != nil && plan.storedBatch != nil {
-		g.writeStoredBatchProjections(&b, plan.storedBatch, enums)
-	}
-
-	return generatedLoaders{source: []byte(b.String()), computed: len(computed) > 0, embeddedOwner: g.ownsEmbeddedLoaders(result.Files)}
+	return luxImportOffset
 }
 
 func (g *GeneratorContext) usesStoredBatchProjection(model *ast.ModelDecl) bool {
@@ -931,7 +943,7 @@ func writeCustomLoaderTransactionFactory(b *strings.Builder) {
 }
 
 // generateDefaultLoaders generates NewDefaultLoaders that uses the module's own Clients.
-func (g *GeneratorContext) generateDefaultLoaders(b *strings.Builder, allRelations []modelRelations, softModels map[string]bool, extendModels []string, fkLoadCalls []loadCallInfo, computed []computedLoader, embedded bool, extensions loaderProjectionPlan) {
+func (g *GeneratorContext) generateDefaultLoaders(b *strings.Builder, allRelations []modelRelations, softModels map[string]bool, extendModels []string, fkLoadCalls []loadCallInfo, computed []computedLoader, embedded bool, extensions loaderProjectionPlan) generatedImports {
 	b.WriteString("// NewDefaultLoaders creates Loaders with default batch functions using the module's Clients.\n")
 	b.WriteString("// Used in embedded mode — all models share the same database.\n")
 	b.WriteString("func NewDefaultLoaders(app *App, cfg dataloader.Config) Loaders {\n")
@@ -946,6 +958,7 @@ func (g *GeneratorContext) generateDefaultLoaders(b *strings.Builder, allRelatio
 	}
 	extensions.startConstructor(b, false)
 
+	var imports generatedImports
 	seen := make(map[string]bool)
 	for _, mr := range allRelations {
 		for _, rel := range mr.relations {
@@ -954,8 +967,8 @@ func (g *GeneratorContext) generateDefaultLoaders(b *strings.Builder, allRelatio
 				continue
 			}
 			seen[name] = true
-			extensions.writeDefaultBatch(b, embedded, name, func(out *strings.Builder) {
-				g.generateBatchFunc(out, mr.modelName, rel, softModels[rel.TargetName])
+			imports |= extensions.writeDefaultBatch(b, embedded, name, func(out *strings.Builder) generatedImports {
+				return g.generateBatchFunc(out, mr.modelName, rel, softModels[rel.TargetName])
 			})
 		}
 	}
@@ -966,8 +979,8 @@ func (g *GeneratorContext) generateDefaultLoaders(b *strings.Builder, allRelatio
 		if embedded {
 			binding = "Extend" + name
 		}
-		extensions.writeDefaultBatch(b, embedded, binding, func(out *strings.Builder) {
-			g.generateExtendByPKBatchFunc(out, name, softModels[name])
+		imports |= extensions.writeDefaultBatch(b, embedded, binding, func(out *strings.Builder) generatedImports {
+			return g.generateExtendByPKBatchFunc(out, name, softModels[name])
 		})
 	}
 
@@ -977,8 +990,8 @@ func (g *GeneratorContext) generateDefaultLoaders(b *strings.Builder, allRelatio
 		if embedded {
 			binding = loaderNameFromLoadCall(lc)
 		}
-		extensions.writeDefaultBatch(b, embedded, binding, func(out *strings.Builder) {
-			g.generateFKLoadBatchFunc(out, lc, softModels[lc.modelName])
+		imports |= extensions.writeDefaultBatch(b, embedded, binding, func(out *strings.Builder) generatedImports {
+			return g.generateFKLoadBatchFunc(out, lc, softModels[lc.modelName])
 		})
 	}
 
@@ -988,6 +1001,7 @@ func (g *GeneratorContext) generateDefaultLoaders(b *strings.Builder, allRelatio
 	if embedded {
 		fmt.Fprintf(b, embeddedBatchBinder, extensions.prefix)
 	}
+	return imports
 }
 
 func (g *GeneratorContext) writeEmbeddedLoaderBindings(b *strings.Builder, relations []modelRelations, models []string, calls []loadCallInfo, suffix string) {
@@ -1002,14 +1016,14 @@ func NewEmbeddedLoaders%s(app *App, cfg dataloader.Config, bindings EmbeddedLoad
 `, suffix, suffix, suffix)
 }
 
-func (plan loaderProjectionPlan) writeDefaultBatch(b *strings.Builder, embedded bool, name string, emit func(*strings.Builder)) {
+func (plan loaderProjectionPlan) writeDefaultBatch(b *strings.Builder, embedded bool, name string, emit func(*strings.Builder) generatedImports) generatedImports {
 	if !embedded {
-		emit(b)
-		return
+		return emit(b)
 	}
 	var batch strings.Builder
-	emit(&batch)
+	imports := emit(&batch)
 	fmt.Fprintf(b, "\t\t%sbindEmbeddedBatch(app, bindings.%s,\n%s),\n", plan.prefix, embeddedBindingFieldName(name), strings.TrimSuffix(batch.String(), ",\n"))
+	return imports
 }
 
 const embeddedBatchBinder = `
@@ -1032,25 +1046,22 @@ func writeLoaderTransactionFactory(b *strings.Builder, constructor string, compu
 }
 
 // generateFKLoadBatchFunc generates a batch function for FK/multi-condition load().
-func (g *GeneratorContext) generateFKLoadBatchFunc(b *strings.Builder, lc loadCallInfo, softTarget bool) {
+func (g *GeneratorContext) generateFKLoadBatchFunc(b *strings.Builder, lc loadCallInfo, softTarget bool) generatedImports {
 	loaderName := loaderNameFromLoadCall(lc)
 
 	fmt.Fprintf(b, "\t\t// %s: %s.load(%s)\n", loaderName, lc.modelName, strings.Join(lc.argNames, ", "))
 
+	var imports generatedImports
 	if len(lc.argNames) == 1 {
-		// Single FK: WHERE col IN (keys)
+		// Single FK: match the requested keys on one column.
 		col := g.sqlColumn(lc.argNames[0])
 		goField := str.Capitalize(lc.argNames[0])
 		keyType := lc.argTypes[0]
-		condField := goTypeToCondField(keyType)
 		fmt.Fprintf(b, "\t\tfunc(ctx context.Context, keys []%s, selected []*selection.Field) (map[%s][]*%s, error) {\n", keyType, keyType, lc.modelName)
 		fmt.Fprintf(b, "\t\t\tfields := %s(selected)\n", g.loadSQLColumnSelector(lc.modelName))
 		fmt.Fprintf(b, "\t\t\tfields = ensureField(fields, %q)\n", col)
-		fmt.Fprintf(b, "\t\t\tconds := []lux.Condition{lux.New%s(%q).In(keys...)}\n", condField, col)
-		if softTarget {
-			fmt.Fprintf(b, "\t\t\tconds = append(conds, lux.NewTimeField(%q).IsNull())\n", g.sqlColumn("deletedAt"))
-		}
-		g.generateModelLoadBatchQuery(b, lc.modelName)
+		imports = g.writeBatchQuery(b, "\t\t\t", lc.modelName, batchReadKey{keyType, col, "keys"}, softTarget)
+		g.generateModelLoadBatchRows(b, lc.modelName)
 		fmt.Fprintf(b, "\t\t\tresult := make(map[%s][]*%s, len(keys))\n", keyType, lc.modelName)
 		fmt.Fprintf(b, "\t\t\tfor _, row := range rows {\n")
 		fmt.Fprintf(b, "\t\t\t\tresult[row.%s] = append(result[row.%s], row)\n", goField, goField)
@@ -1068,11 +1079,8 @@ func (g *GeneratorContext) generateFKLoadBatchFunc(b *strings.Builder, lc loadCa
 			fmt.Fprintf(b, "\t\t\tfields = ensureField(fields, %q)\n", col)
 		}
 		g.generateCompositeLoadConditions(b, "\t\t\t", lc, false)
-		if softTarget {
-			fmt.Fprintf(b, "\t\t\tconds = append(conds, lux.NewTimeField(%q).IsNull())\n", g.sqlColumn("deletedAt"))
-		}
-
-		g.generateModelLoadBatchQuery(b, lc.modelName)
+		imports = g.writeBatchQuery(b, "\t\t\t", lc.modelName, batchReadKey{}, softTarget)
+		g.generateModelLoadBatchRows(b, lc.modelName)
 
 		// Group by composite key
 		fmt.Fprintf(b, "\t\t\tresult := make(map[%s][]*%s, len(keys))\n", keyType, lc.modelName)
@@ -1090,11 +1098,10 @@ func (g *GeneratorContext) generateFKLoadBatchFunc(b *strings.Builder, lc loadCa
 		fmt.Fprintf(b, "\t\t\treturn result, nil\n")
 		fmt.Fprintf(b, "\t\t},\n")
 	}
+	return imports
 }
 
-func (g *GeneratorContext) generateModelLoadBatchQuery(b *strings.Builder, modelName string) {
-	fmt.Fprintf(b, "\t\t\tquery, args := lux.BuildSelectSQL(%q, fields, conds, nil, 0, 0)\n", g.sqlTable(modelName))
-	fmt.Fprintf(b, "\t\t\trows, err := app.DB.QueryRows(ctx, scan%s, query, args...)\n", modelName)
+func (g *GeneratorContext) generateModelLoadBatchRows(b *strings.Builder, modelName string) {
 	b.WriteString("\t\t\tif err != nil {\n\t\t\t\treturn nil, err\n\t\t\t}\n")
 	if modelHasComputedAggregates(g.modelDeclarations[modelName]) {
 		// A nil selection means all fields. An explicit empty selection only needs the grouping keys.
@@ -1102,6 +1109,72 @@ func (g *GeneratorContext) generateModelLoadBatchQuery(b *strings.Builder, model
 		fmt.Fprintf(b, "\t\t\t\tif err := resolve%sComputedFields(ctx, app, rows, selected); err != nil {\n", modelName)
 		b.WriteString("\t\t\t\t\treturn nil, err\n\t\t\t\t}\n\t\t\t}\n")
 	}
+}
+
+// The zero value selects a composite read using the emitted tuple conditions.
+type batchReadKey struct{ goType, column, keys string }
+
+// Preserve the driver's literal binding for String columns whose
+// PostgreSQL representation is not text. Match the actual lookup column,
+// including foreign keys and renamed or embedded relation fields.
+func (g *GeneratorContext) literalBatchKey(model, column string) bool {
+	m, declared := g.modelDeclarations[model]
+	if m == nil {
+		// An extension without its owner only knows the projected fields.
+		// Keep its local fallback independent of the owner's storage type.
+		return declared
+	}
+	for _, f := range m.Fields {
+		for _, d := range f.Directives {
+			switch d.Name {
+			case "inet", "point", "vector":
+				if g.sqlColumn(f.Name) == column {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (g *GeneratorContext) writeBatchQuery(b *strings.Builder, indent, model string, key batchReadKey, soft bool) generatedImports {
+	table := g.sqlTable(model)
+	if key.keys == "" {
+		if soft {
+			writeStringParts(b, indent, "conds = append(conds, ")
+			g.writeSoftDeletePredicate(b)
+			b.WriteString(")\n")
+		}
+		writeStringParts(b, indent, "query, args := lux.BuildSelectSQL(")
+		writeGoString(b, table)
+		writeStringParts(b, ", fields, conds, nil, 0, 0)\n")
+		writeStringParts(b, indent, "rows, err := app.DB.QueryRows(ctx, scan", model, ", query, args...)\n")
+		return generatedPackageBit("lux")
+	}
+
+	kind := strings.TrimSuffix(goTypeToCondField(key.goType), "Field")
+	if kind == "String" && g.literalBatchKey(model, key.column) {
+		kind = "Literal"
+	}
+	writeStringParts(b, indent, "rows, err := app.DB.Query", kind, "Batch(ctx, scan", model, ", ")
+	writeGoString(b, table)
+	b.WriteString(", fields, ")
+	writeGoString(b, key.column)
+	writeStringParts(b, ", ", key.keys)
+	var imports generatedImports
+	if soft {
+		b.WriteString(", ")
+		g.writeSoftDeletePredicate(b)
+		imports = generatedPackageBit("lux")
+	}
+	b.WriteString(")\n")
+	return imports
+}
+
+func (g *GeneratorContext) writeSoftDeletePredicate(b *strings.Builder) {
+	b.WriteString("lux.NewTimeField(")
+	writeGoString(b, g.sqlColumn("deletedAt"))
+	b.WriteString(").IsNull()")
 }
 
 func (g *GeneratorContext) generateCompositeLoadConditions(b *strings.Builder, indent string, call loadCallInfo, parallelKeys bool) {
@@ -1129,9 +1202,9 @@ func (g *GeneratorContext) generateCompositeLoadConditions(b *strings.Builder, i
 
 // generateRemoteLoaders generates NewRemoteLoaders for cluster mode.
 // Same-module relations use local DB. Cross-module (extend) loaders use RPC.
-func (g *GeneratorContext) generateRemoteLoaders(b *strings.Builder, result *semantic.Result, inputs dataLoaderInputs, computed []computedLoader, extensions loaderProjectionPlan) {
+func (g *GeneratorContext) generateRemoteLoaders(b *strings.Builder, result *semantic.Result, inputs dataLoaderInputs, computed []computedLoader, extensions loaderProjectionPlan) generatedImports {
 	if !inputs.hasRemote {
-		return
+		return 0
 	}
 
 	encoder := g.writeRemoteDefaults(b, result)
@@ -1143,6 +1216,7 @@ func (g *GeneratorContext) generateRemoteLoaders(b *strings.Builder, result *sem
 
 	// Same-module relations use the local DB. A belongs-to relation whose target
 	// model is owned by another module must use that module's batch-load RPC.
+	var imports generatedImports
 	seen := make(map[string]bool)
 	for _, mr := range inputs.relations {
 		for _, rel := range mr.relations {
@@ -1154,7 +1228,7 @@ func (g *GeneratorContext) generateRemoteLoaders(b *strings.Builder, result *sem
 			if g.isRemoteBelongsToRelation(mr.modelName, rel) {
 				g.generateRemoteByPKBatchFunc(b, rel.TargetName, encoder, rel.FieldName)
 			} else {
-				g.generateBatchFunc(b, mr.modelName, rel, inputs.softModels[rel.TargetName])
+				imports |= g.generateBatchFunc(b, mr.modelName, rel, inputs.softModels[rel.TargetName])
 			}
 		}
 	}
@@ -1164,7 +1238,7 @@ func (g *GeneratorContext) generateRemoteLoaders(b *strings.Builder, result *sem
 		if slices.Contains(inputs.remotePKModels, name) {
 			g.generateRemoteByPKBatchFunc(b, name, encoder, "")
 		} else {
-			g.generateExtendByPKBatchFunc(b, name, inputs.softModels[name])
+			imports |= g.generateExtendByPKBatchFunc(b, name, inputs.softModels[name])
 		}
 	}
 
@@ -1173,13 +1247,14 @@ func (g *GeneratorContext) generateRemoteLoaders(b *strings.Builder, result *sem
 		if g.isRemoteLoadCall(lc) {
 			g.generateRemoteNamedLoadBatchFunc(b, lc, encoder)
 		} else {
-			g.generateFKLoadBatchFunc(b, lc, inputs.softModels[lc.modelName])
+			imports |= g.generateFKLoadBatchFunc(b, lc, inputs.softModels[lc.modelName])
 		}
 	}
 
 	b.WriteString("\t)\n")
 	writeLoaderTransactionFactory(b, "NewRemoteLoaders(tx, rpcClients, registry, cfg)", computed)
 	b.WriteString("}\n\n")
+	return imports
 }
 
 // generateRemoteByPKBatchFunc generates an RPC-backed batch function for cross-module PK loads.
@@ -1293,8 +1368,8 @@ func (g *GeneratorContext) generateRemoteNamedLoadBatchFunc(b *strings.Builder, 
 }
 
 // generateExtendByPKBatchFunc generates a load-by-primary-key batch function for a cross-module model.
-// User.load(id) → this batch function queries users WHERE id IN (keys).
-func (g *GeneratorContext) generateExtendByPKBatchFunc(b *strings.Builder, modelName string, soft bool) {
+// User.load(id) batches lookups on the users table's primary key.
+func (g *GeneratorContext) generateExtendByPKBatchFunc(b *strings.Builder, modelName string, soft bool) generatedImports {
 	keyType := g.externalModelIDGoType(modelName)
 	idField := g.externalModelIDFieldName(modelName)
 	idColumn := g.sqlColumn(idField)
@@ -1304,15 +1379,15 @@ func (g *GeneratorContext) generateExtendByPKBatchFunc(b *strings.Builder, model
 	fmt.Fprintf(b, "\t\tfunc(ctx context.Context, keys []%s, selected []*selection.Field) (map[%s]*%s, error) {\n", keyType, keyType, modelName)
 	fmt.Fprintf(b, "\t\t\tfields := %s(selected)\n", g.loadSQLColumnSelector(modelName))
 	fmt.Fprintf(b, "\t\t\tfields = ensureField(fields, %q)\n", idColumn)
-	fmt.Fprintf(b, "\t\t\tconds := []lux.Condition{lux.New%s(%q).In(keys...)}\n", goTypeToCondField(keyType), idColumn)
-	g.generateSoftDeleteCondition(b, soft, "\t\t\t")
-	g.generateModelLoadBatchQuery(b, modelName)
+	imports := g.writeBatchQuery(b, "\t\t\t", modelName, batchReadKey{keyType, idColumn, "keys"}, soft)
+	g.generateModelLoadBatchRows(b, modelName)
 	fmt.Fprintf(b, "\t\t\tresult := make(map[%s]*%s, len(keys))\n", keyType, modelName)
 	fmt.Fprintf(b, "\t\t\tfor _, row := range rows {\n")
 	fmt.Fprintf(b, "\t\t\t\tresult[row.%s] = row\n", idGoName)
 	fmt.Fprintf(b, "\t\t\t}\n")
 	fmt.Fprintf(b, "\t\t\treturn result, nil\n")
 	fmt.Fprintf(b, "\t\t},\n")
+	return imports
 }
 
 func generateRemoteKeyEncoding(b *strings.Builder, typeName string, fieldID int) {
@@ -1494,7 +1569,7 @@ func (g *GeneratorContext) remoteModelModule(modelName string) string {
 
 // generateBatchFunc generates an inline batch function for a relation.
 // Uses DB.QueryRows with the module's scan function — no cross-module Client dependency.
-func (g *GeneratorContext) generateBatchFunc(b *strings.Builder, modelName string, rel Relation, softTarget bool) {
+func (g *GeneratorContext) generateBatchFunc(b *strings.Builder, modelName string, rel Relation, softTarget bool) generatedImports {
 	remoteCol := g.sqlColumn(rel.RemoteKey)
 	keyType := rel.KeyGoType
 	if rel.IsList {
@@ -1504,14 +1579,10 @@ func (g *GeneratorContext) generateBatchFunc(b *strings.Builder, modelName strin
 	}
 	fmt.Fprintf(b, "\t\t\tfields := %s(selected)\n", g.loadSQLColumnSelector(rel.TargetName))
 	fmt.Fprintf(b, "\t\t\tfields = ensureField(fields, %q)\n", remoteCol)
-	fmt.Fprintf(b, "\t\t\tconds := []lux.Condition{lux.New%s(%q).In(keys...)}\n", goTypeToCondField(keyType), remoteCol)
-	if softTarget {
-		fmt.Fprintf(b, "\t\t\tconds = append(conds, lux.NewTimeField(%q).IsNull())\n", g.sqlColumn("deletedAt"))
-	}
-	fmt.Fprintf(b, "\t\t\tquery, args := lux.BuildSelectSQL(%q, fields, conds, nil, 0, 0)\n", g.sqlTable(rel.TargetName))
-	fmt.Fprintf(b, "\t\t\trows, err := app.DB.QueryRows(ctx, scan%s, query, args...)\n", rel.TargetName)
+	imports := g.writeBatchQuery(b, "\t\t\t", rel.TargetName, batchReadKey{keyType, remoteCol, "keys"}, softTarget)
 	b.WriteString("\t\t\tif err != nil {\n\t\t\t\treturn nil, err\n\t\t\t}\n")
 	writeRelationBatchResult(b, rel)
+	return imports
 }
 
 // A private result map cannot escape before the check. A single-object batch

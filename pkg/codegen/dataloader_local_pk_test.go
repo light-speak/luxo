@@ -185,7 +185,7 @@ api remote(key: Int): User { return (User.load(key) ?: throw error.NotFound) }`)
 	}
 	runGeneratedCompilation(t, output, "package generated\n")
 	_, remote, ok := strings.Cut(string(output.Files["dataloader.gen.go"]), "func NewRemoteLoaders")
-	if !ok || !strings.Contains(remote, `lux.BuildSelectSQL("\"products\""`) || strings.Contains(remote, `rpcClients["permission"]`) || !strings.Contains(remote, `rpcClients["user"]`) || strings.Contains(remote, `lux.BuildSelectSQL("\"users\""`) {
+	if !ok || !strings.Contains(remote, `app.DB.QueryStringBatch(ctx, scanProduct, "\"products\""`) || strings.Contains(remote, `rpcClients["permission"]`) || !strings.Contains(remote, `rpcClients["user"]`) || strings.Contains(remote, `app.DB.QueryIntBatch(ctx, scanUser,`) {
 		t.Fatal("mixed loaders changed local/remote routing", remote)
 	}
 }

@@ -1407,7 +1407,7 @@ func TestFederationReadsPreserveSoftDeleteCondition(t *testing.T) {
 		for _, resolver := range []bool{false, true} {
 			var source strings.Builder
 			if resolver {
-				g.generateResolveHandler(&source, resolveEndpoint{model: model, modelName: "Post", tableName: "posts", fkField: "userId", fkColumn: "user_id", keyType: "Int", keyGoType: "int64"}, nil)
+				g.generateResolveHandler(&source, resolveEndpoint{model: model, modelName: "Post", fkField: "userId", fkColumn: g.sqlColumn("userId"), keyType: "Int", keyGoType: "int64"}, nil)
 			} else {
 				g.generateBatchLoadHandlers(&source, []*ast.ModelDecl{model})
 			}
@@ -1420,8 +1420,8 @@ func TestFederationReadsPreserveSoftDeleteCondition(t *testing.T) {
 			if got := strings.Count(text, predicate); got != count {
 				t.Errorf("soft=%v resolver=%v: predicate count=%d want=%d", soft, resolver, got, count)
 			}
-			if soft && strings.Index(text, predicate) > strings.Index(text, "lux.BuildSelectSQL") {
-				t.Error("deletion condition added after SQL construction")
+			if soft && !strings.Contains(text, "keys, "+predicate+")") {
+				t.Error("batch read must pass the deletion filter to the database method")
 			}
 		}
 	}
@@ -1431,11 +1431,13 @@ func TestGeneratedFederationSoftDeletePG(t *testing.T) {
 	model := &ast.ModelDecl{Name: "Probe", Directives: []*ast.Directive{{Name: "soft"}}, Fields: []*ast.FieldDecl{
 		{Name: "id", Type: &ast.TypeRef{Name: "Int"}},
 		{Name: "ownerId", Type: &ast.TypeRef{Name: "Int"}},
+		{Name: "payload", Type: &ast.TypeRef{Name: "String"}},
 	}}
-	g := generatorWithModelFieldIDs(map[string]map[string]int{"Probe": {"id": 1, "ownerId": 2, "deletedAt": 3}})
+	ids := map[string]map[string]int{"Probe": {"id": 1, "ownerId": 2, "deletedAt": 3, "payload": 4}}
+	g := generatorWithModelFieldIDs(ids)
 	var source strings.Builder
 	source.WriteString("package generated\nimport(\"context\";\"fmt\";\"github.com/light-speak/luxo/pkg/lux\";\"github.com/light-speak/luxo/pkg/lux/api\";\"github.com/light-speak/luxo/pkg/lux/codec\";\"github.com/light-speak/luxo/pkg/lux/selection\")\n")
-	ep := resolveEndpoint{model: model, modelName: "Probe", tableName: "probes", fkField: "ownerId", fkColumn: "owner_id", keyType: "Int", keyGoType: "int64"}
+	ep := resolveEndpoint{model: model, modelName: "Probe", fkField: "ownerId", fkColumn: g.sqlColumn("ownerId"), keyType: "Int", keyGoType: "int64"}
 	g.generateResolveHandler(&source, ep, nil)
 	generateResolveGroupWriter(&source, ep)
 	source.WriteString(`type localProbeLoader struct { load func(context.Context,[]int64,[]*selection.Field)(map[int64]*Probe,error) }
@@ -1445,18 +1447,18 @@ func localProbe(app *App) localProbeLoader { return localProbeLoader{
 	source.WriteString("}}\n")
 	generateEnsureFieldHelper(&source)
 
-	runGeneratedFixture(t, `model Probe @crud @soft @noTime { id: Int @id ownerId: Int }`, federationSoftDeletePGAssertions,
-		StableIDs{ModelFields: map[string]map[string]int{"Probe": {"id": 1, "ownerId": 2, "deletedAt": 3}}}, source.String())
+	runGeneratedFixture(t, `model Probe @crud @soft @noTime { id: Int @id ownerId: Int payload: String }`, federationSoftDeletePGAssertions,
+		StableIDs{ModelFields: ids}, source.String())
 }
 
 const federationSoftDeletePGAssertions = `package generated
-import("bytes";"fmt";"net/http/httptest";"strings";"testing"
-"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/codec";"github.com/light-speak/luxo/pkg/lux/pg"
+import("bytes";"encoding/json";"fmt";"net/http/httptest";"strings";"testing"
+"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/codec";"github.com/light-speak/luxo/pkg/lux/pg";"github.com/light-speak/luxo/pkg/lux/selection"
 )
 func TestFederationSoftDeletePG(t *testing.T){
  connection := fixturePostgresConnection(t)
  db,err:=pg.NewDB(t.Context(),connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
- if _,err:=pg.Exec(t.Context(),db,"CREATE TABLE probes(id bigint PRIMARY KEY,owner_id bigint NOT NULL,deleted_at timestamptz); INSERT INTO probes VALUES(1,7,NULL),(2,7,now()),(3,8,now())");err!=nil{t.Fatal(err)}
+ if _,err:=pg.Exec(t.Context(),db,"CREATE TABLE probes(id bigint PRIMARY KEY,owner_id bigint NOT NULL,deleted_at timestamptz,payload text NOT NULL); INSERT INTO probes VALUES(1,7,NULL,'live'),(2,7,now(),'deleted'),(3,8,now(),'deleted')");err!=nil{t.Fatal(err)}
  app:=NewFromDB(db)
  for _,keys:=range [][]int64{{1,2,3},{2,3},{99},nil}{
   items,err:=localProbe(app).load(t.Context(),keys,nil);if err!=nil{t.Fatal(err)}
@@ -1479,6 +1481,25 @@ func TestFederationSoftDeletePG(t *testing.T){
    if !bytes.Equal(request.Buf.B,expected.Buf.B){t.Fatalf("resolver owner=%d shape=%d included deleted row or partial response",owner,shape)}
   }
  }
+ checkFederationKeyBatch(t,app)
+}
+func checkFederationKeyBatch(t *testing.T,app *App){
+ t.Helper()
+ keys:=make([]int64,65536)
+ for i:=range keys{keys[i]=-1-int64(i)}
+ copy(keys,[]int64{7,8,99,7})
+ rows,err:=readResolveProbeByOwnerId(t.Context(),app,keys,[]*selection.Field{{Name:"id"}},MaxRelationDepth)
+ if err!=nil{t.Fatal(err)}
+ if len(rows)!=1{t.Fatalf("large resolver batch returned %d rows, want 1",len(rows))}
+ if rows[0].Id!=1||rows[0].OwnerId!=7||rows[0].Payload!=""{t.Fatalf("large resolver batch changed projection: %+v",rows[0])}
+
+ encodedKeys,err:=json.Marshal(keys)
+ if err!=nil{t.Fatal(err)}
+ request:=softDeleteRequest(t,fmt.Sprintf("{\"keys\":%s,\"shape\":1,\"$select\":\"id\"}",encodedKeys))
+ if err:=handleResolveProbeByOwnerId(app)(t.Context(),request);err!=nil{t.Fatal(err)}
+ expected:=&api.Request{Buf:&api.ResponseBuf{},FieldMask:request.FieldMask}
+ if err:=writeResolveProbeByOwnerIdGroups(expected,keys,rows,1);err!=nil{t.Fatal(err)}
+ if !bytes.Equal(request.Buf.B,expected.Buf.B){t.Fatal("resolver batch changed key groups")}
 }
 func softDeleteRequest(t *testing.T,body string)*api.Request{
  t.Helper();req,err:=api.ParseRequest(httptest.NewRequest("POST","/luvia",strings.NewReader("{\"$api\":\"internal\","+body[1:])));if err!=nil{t.Fatal(err)}
