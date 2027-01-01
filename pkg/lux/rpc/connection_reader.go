@@ -42,7 +42,6 @@ type connectionReader struct {
 	busy        bool
 	queued      bool
 	bufferCount uint8
-	header      [4]byte // The read token protects the header and input.
 	pending     incomingRequest
 	observation socketObservation
 	input       frameInput
@@ -141,7 +140,7 @@ func returnRequestFrame(buf *[]byte) {
 }
 
 func (r *connectionReader) readRequest(buffer []byte) (incomingRequest, error) {
-	size, err := readFrameSize(&r.input, &r.header)
+	size, err := readFrameSize(&r.input, &r.input.header)
 	if err != nil {
 		return incomingRequest{}, err
 	}
@@ -221,7 +220,7 @@ func (r *connectionReader) waitForRead() (connectionReadMode, []byte) {
 }
 
 func (r *connectionReader) probe() {
-	r.input.Read(r.header[:1])
+	r.input.Read(r.input.header[:1])
 }
 
 func (r *connectionReader) readRequests(buffer []byte) bool {
@@ -261,17 +260,17 @@ func (r *connectionReader) readRequests(buffer []byte) bool {
 // with frameInput.Read, bytes from the last read precede its deferred error.
 func (r *connectionReader) waitForQueuedHeader() bool {
 	input := &r.input
-	if int(input.end-input.start) >= len(r.header) {
+	if int(input.end-input.start) >= len(input.header) {
 		return true
 	}
 	n := copy(input.window[:], input.window[input.start:input.end])
-	for n < len(r.header) && input.pending == nil {
+	for n < len(input.header) && input.pending == nil {
 		got, err := input.source.Read(input.window[n:])
 		n += got
 		input.pending = err
 	}
 	input.start, input.end = 0, uint8(n)
-	return n >= len(r.header)
+	return n >= len(input.header)
 }
 
 func (r *connectionReader) claim(request incomingRequest, stream bool) (bool, bool) {

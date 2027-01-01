@@ -7,7 +7,17 @@ import (
 	"fmt"
 	"io"
 	"testing"
+	"unsafe"
 )
+
+func TestConnectionReaderMemory(t *testing.T) {
+	// On 64-bit Linux the observer and one pending request shared the
+	// 416-byte allocator class before the large-frame lease was added.
+	const previous = 416
+	if size := unsafe.Sizeof(connectionReader{}); size > previous {
+		t.Fatalf("connectionReader is %d bytes, exceeds the existing %d-byte allocation class", size, previous)
+	}
+}
 
 func TestRequestFrameClassesAndLease(t *testing.T) {
 	var r connectionReader

@@ -249,6 +249,7 @@ type frameInput struct {
 	source     io.Reader
 	window     [32]byte
 	start, end uint8
+	header     [4]byte // The same read token guards the window and header. Fits before pending.
 	pending    error
 }
 

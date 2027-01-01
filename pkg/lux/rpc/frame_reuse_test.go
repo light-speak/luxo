@@ -143,7 +143,7 @@ func TestQueuedHeaderPreservesReadAheadAndDeferredErrors(t *testing.T) {
 			if !r.waitForQueuedHeader() {
 				t.Fatal("lost a complete frame")
 			}
-			got, err := readFrame(&r.input, nil, &r.header)
+			got, err := readFrame(&r.input, nil, &r.input.header)
 			if err != nil || !bytes.Equal(got, []byte{want}) {
 				t.Fatalf("payload = %x, %v", got, err)
 			}
@@ -151,7 +151,7 @@ func TestQueuedHeaderPreservesReadAheadAndDeferredErrors(t *testing.T) {
 		if r.waitForQueuedHeader() {
 			t.Fatal("accepted a truncated header")
 		}
-		if _, err := readFrame(&r.input, nil, &r.header); !errors.Is(err, io.ErrUnexpectedEOF) {
+		if _, err := readFrame(&r.input, nil, &r.input.header); !errors.Is(err, io.ErrUnexpectedEOF) {
 			t.Fatalf("lost partial header or pending error: %v", err)
 		}
 	}
