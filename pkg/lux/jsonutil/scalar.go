@@ -87,7 +87,13 @@ func ParseInt64(raw []byte) (int64, error) {
 
 // ParseBool reads one non-null JSON boolean without reflection or coercion.
 func ParseBool(raw []byte) (bool, error) {
-	switch string(bytes.Trim(raw, " \t\r\n")) {
+	for len(raw) > 0 && jsonSpace[raw[0]] {
+		raw = raw[1:]
+	}
+	for len(raw) > 0 && jsonSpace[raw[len(raw)-1]] {
+		raw = raw[:len(raw)-1]
+	}
+	switch string(raw) {
 	case "true":
 		return true, nil
 	case "false":
@@ -96,6 +102,9 @@ func ParseBool(raw []byte) (bool, error) {
 		return false, errExpectedBoolean
 	}
 }
+
+// Keep the JSON whitespace set strict without rebuilding it for every short token.
+var jsonSpace = [256]bool{' ': true, '\t': true, '\r': true, '\n': true}
 
 // ParseString reads a complete strict JSON string into independently owned text.
 // It never replaces invalid UTF-8 or unpaired Unicode escapes with U+FFFD.

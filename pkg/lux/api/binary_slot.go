@@ -3,7 +3,6 @@ package api
 import (
 	"encoding/json"
 	"math"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -103,9 +102,14 @@ func (r *Request) storeNative(index int, slot binarySlot) {
 	r.paramOverflow[index-inlineParams] = slot
 }
 
+// Name lookup returns -1 for a missing name. Its value is an empty slot,
+// just like a declared but omitted argument.
 func (r *Request) native(index int) binarySlot {
-	if index < inlineParams {
+	if uint(index) < inlineParams {
 		return binarySlot{word: r.paramWords[index], kind: r.paramKinds[index], ref: r.paramRefs[index]}
+	}
+	if index < 0 {
+		return binarySlot{}
 	}
 	return r.paramOverflow[index-inlineParams]
 }
@@ -158,7 +162,17 @@ func (r *Request) nameIndex(name string) int {
 		// One-based indices leave the zero value for absent keys.
 		return r.binaryPlan.byName[name] - 1
 	}
-	return slices.Index(r.paramNames, name)
+	// A direct scan keeps the small-name lookup inline with typed reads.
+	for i, key := range r.paramNames {
+		if key == name {
+			return i
+		}
+	}
+	return -1
+}
+
+func (r *Request) namedSlot(name string) binarySlot {
+	return r.native(r.nameIndex(name))
 }
 
 func (r *Request) paramIndex(name string) int {
@@ -168,15 +182,7 @@ func (r *Request) paramIndex(name string) int {
 	return -1
 }
 
-func (r *Request) intAt(index int) (int64, bool) {
-	if index < inlineParams && r.paramKinds[index] == paramInt {
-		return int64(r.paramWords[index]), true
-	}
-	return r.intFallback(index)
-}
-
-func (r *Request) intFallback(index int) (int64, bool) {
-	slot := r.native(index)
+func (slot binarySlot) integer(r *Request) (int64, bool) {
 	if slot.kind == paramInt {
 		return int64(slot.word), true
 	}
@@ -199,6 +205,14 @@ func (slot binarySlot) timestamp() time.Time {
 // Only callers requesting a heterogeneous result (e.g. a handwritten
 // stream handler) materialize native slots as interface values.
 func (r *Request) paramValue(index int) any {
+	// An inline manual value already has the representation the caller needs.
+	if uint(index) < inlineParams && r.paramKinds[index] == paramObject {
+		return r.paramSlots[0]
+	}
+	return r.nativeValue(index)
+}
+
+func (r *Request) nativeValue(index int) any {
 	slot := r.native(index)
 	switch slot.kind {
 	case paramText:
@@ -219,7 +233,7 @@ func (r *Request) paramValue(index int) any {
 		return BinaryMessage(messageView.get(slot))
 	case paramUUID:
 		return uuid.UUID(r.BinaryParams()[slot.word:])
-	case paramObject, paramExtraObject:
+	case paramExtraObject:
 		return slot.object(r)
 	default:
 		if slot.kind&paramTimeFlag != 0 {

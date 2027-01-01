@@ -312,9 +312,20 @@ type binaryParamDecoder struct {
 
 func (d *binaryParamDecoder) decode(req *Request) error {
 	for d.off < len(d.buf) {
-		fieldID, err := d.readFieldID()
-		if err != nil {
-			return err
+		// Decode common IDs in place. Longer or truncated IDs take the
+		// checked varint path. All widths share terminator and duplicate checks.
+		fieldID := uint64(d.buf[d.off])
+		if fieldID < 0x80 {
+			d.off++
+		} else if d.off+1 < len(d.buf) && d.buf[d.off+1] < 0x80 {
+			fieldID = fieldID&0x7f | uint64(d.buf[d.off+1])<<7
+			d.off += 2
+		} else {
+			var err error
+			fieldID, err = d.readFieldID()
+			if err != nil {
+				return err
+			}
 		}
 		if fieldID == 0 {
 			if d.off != len(d.buf) {

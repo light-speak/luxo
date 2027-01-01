@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"testing"
@@ -42,6 +43,97 @@ func TestReadFrameCapacityStillRejectsBadFrames(t *testing.T) {
 		binary.BigEndian.PutUint32(header[:], size)
 		if got, err := ReadFrame(bytes.NewReader(header[:]), storage); err == nil || got != nil {
 			t.Fatalf("accepted incomplete/oversized frame: %x, %v", got, err)
+		}
+	}
+}
+
+func TestReadFrameReuseReaderErrors(t *testing.T) {
+	interrupted := errors.New("read interrupted")
+	for _, tc := range []struct {
+		name        string
+		input       []frameReadStep
+		wantErr     error
+		wantPayload string
+		wantStorage string
+	}{
+		{name: "no header", input: []frameReadStep{{"", io.EOF}}, wantErr: io.EOF, wantStorage: "retain"},
+		{name: "short header", input: []frameReadStep{{"\x00\x00\x00", io.EOF}}, wantErr: io.ErrUnexpectedEOF, wantStorage: "retain"},
+		{name: "interrupt header", input: []frameReadStep{{"\x00", nil}, {"\x00", interrupted}}, wantErr: interrupted, wantStorage: "retain"},
+		{name: "empty body", input: []frameReadStep{{"\x00\x00\x00\x00", io.EOF}}, wantStorage: "retain"},
+		{name: "no body", input: []frameReadStep{{"\x00\x00\x00\x02", nil}, {"", io.EOF}}, wantErr: io.EOF, wantStorage: "retain"},
+		{name: "short body", input: []frameReadStep{{"\x00\x00\x00\x02", nil}, {"x", nil}, {"", io.EOF}}, wantErr: io.ErrUnexpectedEOF, wantStorage: "xetain"},
+		{name: "interrupt body", input: []frameReadStep{{"\x00\x00\x00\x02", nil}, {"x", interrupted}}, wantErr: interrupted, wantStorage: "xetain"},
+		{name: "complete body with EOF", input: []frameReadStep{{"\x00\x00\x00\x02", nil}, {"xy", io.EOF}}, wantPayload: "xy", wantStorage: "xytain"},
+		{name: "fragmented", input: []frameReadStep{{"", nil}, {"\x00\x00", nil}, {"\x00\x02", interrupted}, {"x", nil}, {"y", interrupted}}, wantPayload: "xy", wantStorage: "xytain"},
+		{name: "grow capacity", input: []frameReadStep{{"\x00\x00\x00\x07", nil}, {"payload", nil}}, wantPayload: "payload", wantStorage: "retain"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storage := []byte("retain")
+			reader := &steppedFrameReader{t: t, steps: tc.input}
+			got, err := ReadFrame(reader, storage[:0])
+			if err != tc.wantErr || string(got) != tc.wantPayload || (err != nil && got != nil) {
+				t.Fatalf("frame = %q, %v; want %q, %v", got, err, tc.wantPayload, tc.wantErr)
+			}
+			if err == nil && len(got) <= len(storage) && (cap(got) != cap(storage) || &got[:cap(got)][0] != &storage[0]) {
+				t.Fatal("available capacity was not reused")
+			}
+			if len(reader.steps) != 0 || string(storage) != tc.wantStorage {
+				t.Fatalf("%d unread steps, storage = %q; want 0, %q", len(reader.steps), storage, tc.wantStorage)
+			}
+		})
+	}
+}
+
+type frameReadStep struct {
+	data string
+	err  error
+}
+
+type steppedFrameReader struct {
+	t     *testing.T
+	steps []frameReadStep
+}
+
+func (r *steppedFrameReader) Read(p []byte) (int, error) {
+	r.t.Helper()
+	if len(r.steps) == 0 || len(p) < len(r.steps[0].data) || len(p) == 0 {
+		r.t.Fatalf("unexpected read of %d bytes with %d steps left", len(p), len(r.steps))
+	}
+	step := r.steps[0]
+	r.steps = r.steps[1:]
+	return copy(p, step.data), step.err
+}
+
+func TestReadFrameReaderAliasingPayload(t *testing.T) {
+	wire := []byte{0, 0, 0, 5, 'f', 'i', 'r', 's', 't', 0, 0, 0, 1, 'z'}
+	reader := bytes.NewReader(wire)
+	first, err := ReadFrame(reader, wire[4:4:9])
+	if err != nil || string(first) != "first" || &first[0] != &wire[4] {
+		t.Fatalf("first frame = %q, %v", first, err)
+	}
+	second, err := ReadFrame(reader, wire[13:14])
+	if err != nil || string(second) != "z" || reader.Len() != 0 {
+		t.Fatalf("second frame = %q, %v, %d remaining", second, err, reader.Len())
+	}
+}
+
+func TestReadFrameLimitsLeaveTrailingInput(t *testing.T) {
+	wire := make([]byte, maxFrameSize+4)
+	binary.BigEndian.PutUint32(wire, maxFrameSize)
+	wire[len(wire)-1] = 42
+	reader := bytes.NewReader(wire)
+	got, err := ReadFrame(reader, nil)
+	if err != nil || len(got) != maxFrameSize || got[len(got)-1] != 42 || reader.Len() != 0 {
+		t.Fatalf("max frame = %d bytes, %v, %d remaining", len(got), err, reader.Len())
+	}
+	for _, limit := range []uint32{maxFrameSize + 1, ^uint32(0)} {
+		data := append(binary.BigEndian.AppendUint32(nil, limit), 'x')
+		reader.Reset(data)
+		storage := []byte("keep")
+		got, err := ReadFrame(reader, storage[:0])
+		wantErr := fmt.Sprintf("rpc: frame too large: %d bytes (max %d)", limit, maxFrameSize)
+		if got != nil || err == nil || err.Error() != wantErr || string(storage) != "keep" || reader.Len() != 1 {
+			t.Fatalf("limit %d: frame = %q, %v, %d remaining, storage %q", limit, got, err, reader.Len(), storage)
 		}
 	}
 }

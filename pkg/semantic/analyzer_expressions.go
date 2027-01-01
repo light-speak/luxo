@@ -1054,6 +1054,11 @@ func (a *Analyzer) checkResolvedCall(e *ast.CallExpr, scope *Scope, callType *Re
 		}
 		return callType
 	}
+	if member, ok := e.Func.(*ast.MemberExpr); ok && isFindMethod(member.Field) && isQueryWindowReceiver(member) {
+		a.checkMemberFindArguments(e, member.Field, scope)
+		a.checkDatabaseCall(e, scope, false)
+		return a.inferCheckedCallReturnType(e, callType)
+	}
 	isCRUD := isCRUDIdent(e) && !declaredFunction
 	callScope := scope
 	var queryModel *ResolvedType
@@ -1068,13 +1073,7 @@ func (a *Analyzer) checkResolvedCall(e *ast.CallExpr, scope *Scope, callType *Re
 		a.checkMutationSetters(e, scope)
 		a.checkQueryInvocation(e, scope)
 	}
-	if a.hasEncryptedFields && !declaredFunction {
-		a.checkEncryptedDatabaseCall(e, scope)
-	}
-	a.checkQueryWhereArguments(e, scope)
-	if a.scopeState.tracking() {
-		a.recordScopedQuery(e, scope, declaredFunction)
-	}
+	a.checkDatabaseCall(e, scope, declaredFunction)
 	if native := a.checkDeclaredFunctionCall(e, argTypes); native != nil {
 		a.warnNativeModelRead(e, native, argTypes, scope)
 	}
@@ -1094,6 +1093,17 @@ func (a *Analyzer) checkResolvedCall(e *ast.CallExpr, scope *Scope, callType *Re
 	return a.inferCheckedCallReturnType(e, callType)
 }
 
+// Keep storage checks and scoped-query recording in the same order for both call paths.
+func (a *Analyzer) checkDatabaseCall(call *ast.CallExpr, scope *Scope, declaredFunction bool) {
+	if a.hasEncryptedFields && !declaredFunction {
+		a.checkEncryptedDatabaseCall(call, scope)
+	}
+	a.checkQueryWhereArguments(call, scope)
+	if a.scopeState.tracking() {
+		a.recordScopedQuery(call, scope, declaredFunction)
+	}
+}
+
 // Named CRUD values use caller bindings. Only predicates, modifiers, and
 // positional arguments can read injected model fields.
 func callNeedsModelFields(args []*ast.NamedArg, crud bool) bool {
@@ -1111,8 +1121,8 @@ func callNeedsModelFields(args []*ast.NamedArg, crud bool) bool {
 func (a *Analyzer) checkCallArguments(e *ast.CallExpr, scope, callScope *Scope, callType, queryModel *ResolvedType, isCRUD bool, argTypes []*ResolvedType) {
 	var setterMethod string
 	if isCRUD {
-		if method := findQueryMethod(e); method != "" {
-			a.checkFindArguments(e, method, scope, callScope, argTypes)
+		if ident, ok := e.Func.(*ast.Ident); ok && isFindMethod(ident.Name) {
+			a.checkFindArguments(e, ident.Name, scope, callScope, argTypes)
 			return
 		}
 		setterMethod = mutationSetterMethod(e)

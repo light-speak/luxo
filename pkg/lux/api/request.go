@@ -187,14 +187,12 @@ const (
 )
 
 func (r *Request) applyBinaryListParams() {
-	if i := r.paramIndex("page"); i >= 0 {
-		if value, ok := r.intAt(i); ok && value > 0 {
-			r.Page = int(value)
-		}
+	if value, ok := r.namedSlot("page").integer(r); ok && value > 0 {
+		r.Page = int(value)
 	}
-	if i := r.paramIndex("pageSize"); i >= 0 {
+	if slot := r.namedSlot("pageSize"); slot.kind != paramEmpty {
 		r.pageSizeSet = true
-		if value, ok := r.intAt(i); ok && value >= 0 && value <= maxPageSize {
+		if value, ok := slot.integer(r); ok && value >= 0 && value <= maxPageSize {
 			r.PageSize = int(value)
 		}
 	}
@@ -371,10 +369,8 @@ func (r *Request) ParamIsNull(name string) bool {
 // Binary mode uses typed slots; JSON mode reads a strict integer token.
 func (r *Request) ParamInt(name string) (int64, error) {
 	if r.Params == nil {
-		if i := r.nameIndex(name); i >= 0 {
-			if v, ok := r.intAt(i); ok {
-				return v, nil
-			}
+		if v, ok := r.namedSlot(name).integer(r); ok {
+			return v, nil
 		}
 		return 0, errors.BadRequest.WithData(errors.ParamError{Param: name, Error: "missing"})
 	}
@@ -485,16 +481,15 @@ func (r *Request) ParamBool(name string) (bool, error) {
 // ParamIntArray extracts an []int64 parameter. Returns 400 BadRequest on error.
 func (r *Request) ParamIntArray(name string) ([]int64, error) {
 	if r.Params == nil {
-		if i := r.nameIndex(name); i >= 0 {
-			if slot := r.native(i); slot.kind == paramInts {
-				return intsColumn.get(slot), nil
-			}
-			if list, ok := r.objectAt(i).([]int64); ok {
-				return list, nil
-			}
-			if v, ok := r.intAt(i); ok {
-				return []int64{v}, nil
-			}
+		slot := r.namedSlot(name)
+		if slot.kind == paramInts {
+			return intsColumn.get(slot), nil
+		}
+		if list, ok := slot.object(r).([]int64); ok {
+			return list, nil
+		}
+		if v, ok := slot.integer(r); ok {
+			return []int64{v}, nil
 		}
 		return nil, errors.BadRequest.WithData(errors.ParamError{Param: name, Error: "missing"})
 	}

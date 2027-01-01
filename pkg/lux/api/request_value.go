@@ -36,13 +36,11 @@ func (r *Request) clearPreparedJSON() {
 // ParamDuration reads signed nanoseconds without a float64 intermediate.
 func (r *Request) ParamDuration(name string) (time.Duration, error) {
 	if r.Params == nil {
-		i := r.paramIndex(name)
-		if i >= 0 {
-			if slot := r.native(i); slot.kind == paramDuration {
-				return time.Duration(slot.word), nil
-			}
+		slot := r.namedSlot(name)
+		if slot.kind == paramDuration {
+			return time.Duration(slot.word), nil
 		}
-		return readParamObject[time.Duration](r, i, name)
+		return readParamObject[time.Duration](slot.manual(r), slot.kind, name)
 	}
 	return readJSONParamValue(r.Params, name, parseDurationParam)
 }
@@ -50,13 +48,11 @@ func (r *Request) ParamDuration(name string) (time.Duration, error) {
 // ParamUUID reads a UUID from JSON text or its native binary slot.
 func (r *Request) ParamUUID(name string) (uuid.UUID, error) {
 	if r.Params == nil {
-		i := r.paramIndex(name)
-		if i >= 0 {
-			if slot := r.native(i); slot.kind == paramUUID {
-				return uuid.UUID(r.BinaryParams()[slot.word:]), nil
-			}
+		slot := r.namedSlot(name)
+		if slot.kind == paramUUID {
+			return uuid.UUID(r.BinaryParams()[slot.word:]), nil
 		}
-		return readParamObject[uuid.UUID](r, i, name)
+		return readParamObject[uuid.UUID](slot.manual(r), slot.kind, name)
 	}
 	var reader jsonUUIDArrayReader
 	return readJSONParamValue(r.Params, name, func(raw []byte) (uuid.UUID, error) {
@@ -70,13 +66,11 @@ func (r *Request) ParamUUID(name string) (uuid.UUID, error) {
 // ParamDecimal reads decimal text without rounding through float64.
 func (r *Request) ParamDecimal(name string) (decimal.Decimal, error) {
 	if r.Params == nil {
-		index := r.paramIndex(name)
-		if index >= 0 {
-			if slot := r.native(index); slot.kind == paramDecimal {
-				return slot.decimalValue(r), nil
-			}
+		slot := r.namedSlot(name)
+		if slot.kind == paramDecimal {
+			return slot.decimalValue(r), nil
 		}
-		return readParamObject[decimal.Decimal](r, index, name)
+		return readParamObject[decimal.Decimal](slot.manual(r), slot.kind, name)
 	}
 	return readJSONParamValue(r.Params, name, parseDecimalParam)
 }
@@ -84,13 +78,11 @@ func (r *Request) ParamDecimal(name string) (decimal.Decimal, error) {
 // ParamBytes reads Base64 JSON text or bytes borrowed from a binary request.
 func (r *Request) ParamBytes(name string) ([]byte, error) {
 	if r.Params == nil {
-		i := r.paramIndex(name)
-		if i >= 0 {
-			if slot := r.native(i); slot.kind == paramBytes {
-				return byteView.get(slot), nil
-			}
+		slot := r.namedSlot(name)
+		if slot.kind == paramBytes {
+			return byteView.get(slot), nil
 		}
-		return readParamObject[[]byte](r, i, name)
+		return readParamObject[[]byte](slot.manual(r), slot.kind, name)
 	}
 	return readJSONParamValue(r.Params, name, jsonutil.ParseBase64)
 }
@@ -99,13 +91,11 @@ func (r *Request) ParamBytes(name string) ([]byte, error) {
 // tokens retain their exact spelling; no arbitrary Go destination is accepted.
 func (r *Request) ParamRawJSON(name string) (json.RawMessage, error) {
 	if r.Params == nil {
-		i := r.paramIndex(name)
-		if i >= 0 {
-			if slot := r.native(i); slot.kind == paramJSON {
-				return json.RawMessage(jsonView.get(slot)), nil
-			}
+		slot := r.namedSlot(name)
+		if slot.kind == paramJSON {
+			return json.RawMessage(jsonView.get(slot)), nil
 		}
-		return readParamObject[json.RawMessage](r, i, name)
+		return readParamObject[json.RawMessage](slot.manual(r), slot.kind, name)
 	}
 	return readJSONParamValue(r.Params, name, func(raw []byte) (json.RawMessage, error) {
 		if !jsonutil.ValidUTF8JSON(raw) || isJSONNull(raw) {
@@ -118,7 +108,7 @@ func (r *Request) ParamRawJSON(name string) (json.RawMessage, error) {
 // ParamFloatArray reads finite Float values without accepting null elements.
 func (r *Request) ParamFloatArray(name string) ([]float64, error) {
 	if r.Params == nil {
-		return floatsColumn.read(r, name)
+		return floatsColumn.read(r, r.namedSlot(name), name)
 	}
 	return readJSONParamValue(r.Params, name, func(raw []byte) ([]float64, error) {
 		return jsonutil.ParseFloat64ArrayLimit(raw, codec.MaxArrayElements)
@@ -128,7 +118,7 @@ func (r *Request) ParamFloatArray(name string) ([]float64, error) {
 // ParamBoolArray reads Boolean values without coercion.
 func (r *Request) ParamBoolArray(name string) ([]bool, error) {
 	if r.Params == nil {
-		return flagsColumn.read(r, name)
+		return flagsColumn.read(r, r.namedSlot(name), name)
 	}
 	return readJSONParamValue(r.Params, name, parseBoolArrayParam)
 }
@@ -140,7 +130,7 @@ func parseBoolArrayParam(raw []byte) ([]bool, error) {
 // ParamDateTimeArray retains seconds and nanoseconds at the protocol boundary.
 func (r *Request) ParamDateTimeArray(name string) ([]time.Time, error) {
 	if r.Params == nil {
-		return timesColumn.read(r, name)
+		return timesColumn.read(r, r.namedSlot(name), name)
 	}
 	return readJSONParamArray(r.Params, name, jsonutil.ParseDateTime)
 }
@@ -148,7 +138,7 @@ func (r *Request) ParamDateTimeArray(name string) ([]time.Time, error) {
 // ParamDurationArray reads signed nanosecond values.
 func (r *Request) ParamDurationArray(name string) ([]time.Duration, error) {
 	if r.Params == nil {
-		return durationsColumn.read(r, name)
+		return durationsColumn.read(r, r.namedSlot(name), name)
 	}
 	return readJSONParamArray(r.Params, name, parseDurationParam)
 }
@@ -156,7 +146,7 @@ func (r *Request) ParamDurationArray(name string) ([]time.Duration, error) {
 // ParamDecimalArray reads exact decimal strings.
 func (r *Request) ParamDecimalArray(name string) ([]decimal.Decimal, error) {
 	if r.Params == nil {
-		return decimalsColumn.read(r, name)
+		return decimalsColumn.read(r, r.namedSlot(name), name)
 	}
 	return readJSONParamArray(r.Params, name, parseDecimalArrayValue)
 }
@@ -164,7 +154,7 @@ func (r *Request) ParamDecimalArray(name string) ([]decimal.Decimal, error) {
 // ParamBytesArray reads Base64 strings or borrows native binary byte slices.
 func (r *Request) ParamBytesArray(name string) ([][]byte, error) {
 	if r.Params == nil {
-		return blobsColumn.read(r, name)
+		return blobsColumn.read(r, r.namedSlot(name), name)
 	}
 	return readJSONParamValue(r.Params, name, func(raw []byte) ([][]byte, error) {
 		return jsonutil.ParseBase64Array(raw, codec.MaxArrayElements)
@@ -175,7 +165,7 @@ func (r *Request) ParamBytesArray(name string) ([][]byte, error) {
 // elements are valid documents; a null outer list is not an array.
 func (r *Request) ParamRawJSONArray(name string) ([]json.RawMessage, error) {
 	if r.Params == nil {
-		return documentsColumn.read(r, name)
+		return documentsColumn.read(r, r.namedSlot(name), name)
 	}
 	return readJSONParamValue(r.Params, name, func(raw []byte) ([]json.RawMessage, error) {
 		return jsonutil.ParseRawArray(raw, codec.MaxArrayElements)
@@ -207,15 +197,22 @@ func ParamEnumArray[T ~string](r *Request, name string) ([]T, error) {
 	return values, nil
 }
 
-func readParamObject[T any](r *Request, index int, name string) (T, error) {
-	var zero T
-	if index < 0 {
-		return zero, errors.BadRequest.WithData(errors.ParamError{Param: name, Error: "missing"})
+// Only the Go setter supplies manual objects. Preserve typed nils as valid
+// values while distinguishing a missing slot from an explicit null.
+func readParamObject[T any](obj manualObject, kind paramKind, name string) (T, error) {
+	value, ok := obj.value.(T)
+	if ok {
+		return value, nil
 	}
-	if typed, ok := r.objectAt(index).(T); ok {
-		return typed, nil
+	return value, binaryValueError(name, kind)
+}
+
+func binaryValueError(name string, kind paramKind) error {
+	detail := "invalid binary parameter type"
+	if kind == paramEmpty {
+		detail = "missing"
 	}
-	return zero, errors.BadRequest.WithData(errors.ParamError{Param: name, Error: "invalid binary parameter type"})
+	return errors.BadRequest.WithData(errors.ParamError{Param: name, Error: detail})
 }
 
 func readJSONParamValue[T any](params map[string]json.RawMessage, name string, parse func([]byte) (T, error)) (T, error) {
