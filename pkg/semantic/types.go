@@ -79,6 +79,7 @@ type ResolvedType struct {
 	IsList   bool
 
 	legacyModelChannel bool
+	managedTimestamps  bool // The concrete model supplies createdAt and updatedAt, including inherited declarations.
 
 	// Fields for model/interface/type/sealed
 	Fields map[string]*FieldInfo

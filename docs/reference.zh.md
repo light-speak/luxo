@@ -102,6 +102,8 @@ model Membership @unique(fields: [accountId, teamId]) {
 
 `@auto` 负责生成值。即使字段名为 `id`，也要用 `@id` 或 `@serial` 声明主键。按位置调用 `find` 和 `load`、跨模块扩展、实例的 `update`、`delete` 和 `save` 都需要主键。无主键模型仍可按字段名查询、创建记录，或使用 `@crud(only: [list, create])`。给已有表加主键前，先排查重复值和空值。
 
+`Model.create(...)` 和 `create(Model, ...)` 省略必填输入时会收到警告，继承字段也在检查范围内。只标注 `@id` 的主键需要传值，显式传入 `0` 也算已提供。声明了默认值、`@auto` 或 `@serial` 的字段可以省略。必填的 `@internal` 列需要默认值或自动生成的值。单条和批量创建都不能给内部列赋值，即使传入的记录里有这个字段。编译器也会检查 `@crud` 自动生成的创建接口。同模块自定义实现替换该接口时，检查自定义实现中的具体写入。
+
 限制写入行数或跳过一部分行时也需要主键。编译器会拦截能确定的错误，数据库适配器会在写入前核对最终范围，包括运行时计算的偏移量。跨模块读取用 `load`，写入通过模型所属模块提供的服务执行。
 
 `@crud` 默认生成 `get`、`list`、`create`、`update`、`delete` 和 `deleteMany`。`only:` 和 `except:` 二选一，列表中的操作名不加引号。例如 `@crud(except: [delete, deleteMany])` 会同时关掉单条和批量删除。重复或未知的操作名会使编译失败。

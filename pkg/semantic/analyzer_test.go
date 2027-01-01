@@ -3175,24 +3175,155 @@ func TestChainCRUDFallbackReturnTypes(t *testing.T) {
 	}
 }
 
-// ========== isAutoManagedField Edge Cases ==========
+// ========== Required fields in create ==========
 
-func TestCreateMissingFieldWithIdDirective(t *testing.T) {
-	// field with @id should be auto-managed — no warning
-	result := analyze(t, `
-model Product {
-  sku: Int @id
-  name: String
+func TestCreateKeyWarnings(t *testing.T) {
+	for _, sample := range []struct {
+		name, models, args string
+		want               []string
+	}{
+		{"manual id", `model Product @noTime { id: Int @id label: String }`, `label: "item"`, []string{"id"}},
+		{"manual named key", `model Product @noTime { sku: String @id label: String }`, `label: "item"`, []string{"sku"}},
+		{"manual UUID", `model Product @noTime { id: UUID @id label: String }`, `label: "item"`, []string{"id"}},
+		{"timestamp named key", `model Product @noTime { deletedAt: Int @id label: String }`, `label: "item"`, []string{"deletedAt"}},
+		{"ordinary id", `model Product @noTime { sku: String @id id: Int label: String }`, `sku: "key", label: "item"`, []string{"id"}},
+		{"legacy required field", `model Product @noTime { id: Int @id label: String }`, `id: 0`, []string{"label"}},
+		{"both required fields", `model Product @noTime { id: Int @id label: String notes: String? }`, `notes: null`, []string{"id", "label"}},
+		{"present zero", `model Product @noTime { id: Int @id label: String }`, `id: 0, label: "item"`, nil},
+		{"default key", `model Product @noTime { id: Int = 0 @id label: String }`, `label: "item"`, nil},
+		{"automatic key", `model Product @noTime { id: Int @id @auto label: String }`, `label: "item"`, nil},
+		{"automatic UUID", `model Product @noTime { id: UUID @id @auto label: String }`, `label: "item"`, nil},
+		{"serial key", `model Product @noTime { sku: Int @serial label: String }`, `label: "item"`, nil},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			checkCreateKeyWarnings(t, sample.models, sample.args, sample.want)
+		})
+	}
 }
-api test(): Product {
-  Product.create(name: "item")
+
+func TestCreateInheritedKeyWarnings(t *testing.T) {
+	for _, sample := range []struct {
+		name, models, args string
+		want               []string
+	}{
+		{"inherited id", `model Base @noTime { id: Int @id } model Product : Base @noTime { label: String }`, `label: "item"`, []string{"id"}},
+		{"inherited named key", `model Base @noTime { sku: String @id } model Product : Base @noTime { label: String }`, `label: "item"`, []string{"sku"}},
+		{"present inherited zero", `model Base @noTime { id: Int @id } model Product : Base @noTime { label: String }`, `id: 0, label: "item"`, nil},
+		{"id and key from separate parents", `model Left @noTime { id: Int } model Right @noTime { sku: String @id } model Product : Left, Right @noTime { label: String }`, `label: "item"`, []string{"id", "sku"}},
+		{"inherited ordinary id", `model Base @noTime { id: Int } model Product : Base @noTime { sku: String @id label: String }`, `sku: "key", label: "item"`, []string{"id"}},
+		{"inherited default key", `model Base @noTime { id: Int = 0 @id } model Product : Base @noTime { label: String }`, `label: "item"`, nil},
+		{"inherited automatic key", `model Base @noTime { sku: Int @serial } model Product : Base @noTime { label: String }`, `label: "item"`, nil},
+		{"override with default", `model Base @noTime { id: Int @id } model Product : Base @noTime { id: Int = 0 @id label: String }`, `label: "item"`, nil},
+		{"override without default", `model Base @noTime { sku: Int = 0 @id } model Product : Base @noTime { sku: Int @id label: String }`, `label: "item"`, []string{"sku"}},
+		{"override key declaration", `model Base @noTime { sku: Int @id } model Product : Base @noTime { sku: Int = 0 id: Int @id label: String }`, `label: "item"`, []string{"id"}},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			checkCreateKeyWarnings(t, sample.models, sample.args, sample.want)
+		})
+	}
 }
-`)
-	// sku has @id, so should not warn about it
-	for _, w := range result.Warnings {
-		if strings.Contains(w.Message, "sku") {
-			t.Errorf("should not warn about @id field: %s", w.Message)
+
+func TestMissingCreateWarningsAreStable(t *testing.T) {
+	result := analyze(t, `model Product @noTime { z: Int x: String @id y: Int }
+   api save(): Product { return Product.create() }`)
+	expectNoErrors(t, result)
+	if len(result.Warnings) != 3 {
+		t.Fatal(result.Warnings)
+	}
+	for i, name := range []string{"x", "y", "z"} {
+		want := "missing required field '" + name + "' in Product.create(...) / Product.create(...) 缺少必填字段 '" + name + "'"
+		if result.Warnings[i].Message != want {
+			t.Fatal(result.Warnings)
 		}
+	}
+}
+
+func TestCreateWarningAllocatesOnlyItsMessage(t *testing.T) {
+	a := New()
+	a.types["Product"] = &ResolvedType{Name: "Product", Kind: TypeModel, Fields: map[string]*FieldInfo{
+		"id": {Name: "id", Type: &ResolvedType{Name: "Int", Kind: TypeInt}, Directives: []string{"id"}},
+	}}
+	for _, functionStyle := range []bool{false, true} {
+		allocs := testing.AllocsPerRun(100, func() {
+			a.warnings = a.warnings[:0]
+			a.warnMissingCreateFields(token.Position{}, "Product", nil, functionStyle)
+		})
+		if len(a.warnings) != 1 || allocs > 1 {
+			t.Fatalf("function=%v: %v allocations for %d warnings, want one message", functionStyle, allocs, len(a.warnings))
+		}
+	}
+}
+
+func TestInternalCreateRequirements(t *testing.T) {
+	for _, sample := range []struct {
+		name, field string
+		warning     bool
+	}{
+		{"internal", "secret: String @internal", true},
+		{"internal manual key", "secret: Int @id @internal", true},
+		{"internal inherited manual key", "secret: String @id @internal", true},
+		{"automatic", "secret: Int @id @auto @internal", false},
+		{"optional", "secret: String? @internal", false},
+		{"default", `secret: String = "pending" @internal`, false},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			model := "model Product @noTime { label: String " + sample.field + " }"
+			if sample.name == "internal inherited manual key" {
+				model = "model Base @noTime { " + sample.field + " } model Product : Base @noTime { label: String }"
+			}
+			for _, call := range []string{`Product.create(label: "item")`, `create(Product, label: "item")`} {
+				result := analyze(t, model+" api save(): Product { return "+call+" }")
+				expectNoErrors(t, result)
+				if sample.warning {
+					expectWarning(t, result, "@internal field 'Product.secret' has no default")
+					if len(result.Warnings) != 1 {
+						t.Fatalf("wrong warning count for %s: %v", call, result.Warnings)
+					}
+				} else if len(result.Warnings) != 0 {
+					t.Fatalf("unexpected warnings for %s: %v", call, result.Warnings)
+				}
+			}
+		})
+	}
+}
+
+func TestCreateEffectiveRequiredFields(t *testing.T) {
+	for _, sample := range []struct {
+		name, models, args string
+		want               []string
+	}{
+		{"inherited column", `model Parent @noTime { sku: String @id label: String } model Product : Parent @noTime { price: Int }`, `sku: "ok", price: 0`, []string{"label"}},
+		{"constant override", `model Parent @noTime { sku: String @id label: String } model Product : Parent @noTime { label: String = "new" }`, `sku: "ok"`, nil},
+		{"local required override", `model Parent @noTime { sku: String @id label: String = "new" } model Product : Parent @noTime { label: String }`, `sku: "ok"`, []string{"label"}},
+		{"shared ancestor", `model Base @noTime { name: String } model Left : Base @noTime { price: Int } model Right : Base @noTime { code: String? } model Product : Left, Right @noTime { id: Int @id }`, `id: 0, price: 0`, []string{"name"}},
+		{"manual timestamps", `model Product @noTime { id: Int @id createdAt: DateTime updatedAt: DateTime deletedAt: String }`, `id: 0`, []string{"createdAt", "updatedAt", "deletedAt"}},
+		{"declared timestamps", `model Product { id: Int @id createdAt: DateTime updatedAt: DateTime }`, `id: 0`, nil},
+		{"inherited managed timestamp", `model Base @noTime { createdAt: DateTime } model Product : Base { id: Int @id }`, `id: 0`, nil},
+		{"inherited manual timestamp", `model Base { createdAt: DateTime } model Product : Base @noTime { id: Int @id }`, `id: 0`, []string{"createdAt"}},
+		{"managed timestamps", `model Product { id: Int @id name: String }`, `id: 0, name: "ok"`, nil},
+		{"not accepted as inputs", `model Product @noTime { id: Int @id secret: String? @internal tags: [String] title: String? }`, `id: 0`, nil},
+		{"hidden is writable", `model Product @noTime { id: Int @id secret: String @hidden }`, `id: 0`, []string{"secret"}},
+	} {
+		t.Run(sample.name, func(t *testing.T) { checkCreateKeyWarnings(t, sample.models, sample.args, sample.want) })
+	}
+}
+
+func checkCreateKeyWarnings(t *testing.T, models, args string, fields []string) {
+	t.Helper()
+	for _, call := range []struct{ name, prefix string }{
+		{"member", "Product.create("},
+		{"function", "create(Product, "},
+	} {
+		t.Run(call.name, func(t *testing.T) {
+			result := analyze(t, models+" api test(): Product { return "+call.prefix+args+") }")
+			expectNoErrors(t, result)
+			if len(result.Warnings) != len(fields) {
+				t.Fatalf("got warnings %v, want exactly one warning for each of %v", result.Warnings, fields)
+			}
+			for _, field := range fields {
+				expectWarning(t, result, "missing required field '"+field+"'")
+			}
+		})
 	}
 }
 
@@ -3771,47 +3902,24 @@ api test(): Int {
 	expectError(t, result, "explicit type projection")
 }
 
-// ========== isAutoManagedField — IsMethod field ==========
+// ========== Required create inputs — methods and managed fields ==========
 
-func TestIsAutoManagedFieldIsMethod(t *testing.T) {
-	field := &FieldInfo{Name: "verify", IsMethod: true}
-	if !isAutoManagedField(field) {
-		t.Error("expected IsMethod field to be auto-managed")
-	}
-}
-
-func TestIsAutoManagedFieldHasDefault(t *testing.T) {
-	field := &FieldInfo{Name: "status", HasDefault: true}
-	if !isAutoManagedField(field) {
-		t.Error("expected HasDefault field to be auto-managed")
-	}
-}
-
-func TestIsAutoManagedFieldDeletedAt(t *testing.T) {
-	field := &FieldInfo{Name: "deletedAt"}
-	if !isAutoManagedField(field) {
-		t.Error("expected deletedAt field to be auto-managed")
-	}
-}
-
-func TestIsAutoManagedFieldWithAutoDirective(t *testing.T) {
-	field := &FieldInfo{Name: "seq", Directives: []string{"auto"}}
-	if !isAutoManagedField(field) {
-		t.Error("expected @auto field to be auto-managed")
-	}
-}
-
-func TestIsAutoManagedFieldWithIdDirective(t *testing.T) {
-	field := &FieldInfo{Name: "pk", Directives: []string{"id"}}
-	if !isAutoManagedField(field) {
-		t.Error("expected @id field to be auto-managed")
-	}
-}
-
-func TestIsAutoManagedFieldRegularRequired(t *testing.T) {
-	field := &FieldInfo{Name: "title"}
-	if isAutoManagedField(field) {
-		t.Error("expected regular non-nullable field to NOT be auto-managed")
+func TestRequiredCreateField(t *testing.T) {
+	scalar := &ResolvedType{Name: "Int", Kind: TypeInt}
+	for _, sample := range []struct {
+		field    FieldInfo
+		required bool
+	}{
+		{FieldInfo{Name: "verify", Type: scalar, IsMethod: true}, false},
+		{FieldInfo{Name: "status", Type: scalar, HasDefault: true}, false},
+		{FieldInfo{Name: "deletedAt", Type: &ResolvedType{Name: "DateTime", Kind: TypeDateTime}, Nullable: true}, false},
+		{FieldInfo{Name: "seq", Type: scalar, Directives: []string{"auto"}}, false},
+		{FieldInfo{Name: "pk", Type: scalar, Directives: []string{"id"}}, true},
+		{FieldInfo{Name: "title", Type: scalar}, true},
+	} {
+		if got := requiredCreateField(&ResolvedType{Name: "Product"}, sample.field.Name, &sample.field); got != sample.required {
+			t.Errorf("required input for %q = %v, want %v", sample.field.Name, got, sample.required)
+		}
 	}
 }
 
@@ -4300,6 +4408,146 @@ func TestStringNumericConversionRequiresPropagation(t *testing.T) {
 			result := analyze(t, "fn parse(value: String): "+kind+" { return value."+method+"()"+suffix+" }")
 			if (len(result.Errors) == 0) != propagate {
 				t.Errorf("%s%s: %v", method, suffix, result.Errors)
+			}
+		}
+	}
+}
+
+func TestGeneratedCreateInternalDefaults(t *testing.T) {
+	const record = "model Record @noTime @crud(only: [create]) { id: Int @id tag: String @internal }"
+	for _, sample := range []struct {
+		name, source string
+		warning      bool
+	}{
+		{"generated", record, true},
+		{"internal manual key", "model Record @noTime @crud {id: Int @id @internal}", true},
+		{"array", "model Record @noTime @crud {id: Int @id tag: [String] @internal}", false},
+		{"public manual key", "model Record @noTime @crud {id: Int @id}", false},
+		{"fn only", record + " fn createRecord(): Int {return 0}", true},
+		{"fn and compiled replacement", record + " api createRecord(): Int {return 1} fn createRecord(): Int {return 0}", false},
+		{"explicit contract", record + " api createRecord(id: Int): Record", true},
+		{"compiled replacement", record + " api createRecord(): Int {return 1}", false},
+		{"native replacement", record + " api createRecord(): Int @native", false},
+		{"automatic", `model Record @crud {id: Int @id @auto @internal title: String}`, false},
+		{"inherited", `model Parent @noTime { tag: String @internal } model Record : Parent @crud {id: Int @id @auto}`, true},
+		{"parent overridden", `model Parent @noTime { tag: String @internal } model Record : Parent @crud {id: Int @id @auto tag: String = "safe" @internal}`, false},
+		{"optional", `model Record @crud {id: Int @id @auto tag: String? @internal}`, false},
+		{"list only", `model Record @crud(only: [list]) {id: Int @id @auto tag: String @internal}`, false},
+		{"disabled", `model Record @crud(except: [create]) {id: Int @id @auto tag: String @internal}`, false},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			result := analyze(t, sample.source)
+			expectNoErrors(t, result)
+			if sample.warning {
+				if len(result.Warnings) != 1 {
+					t.Fatalf("want one warning for an omitted internal column, got %v", result.Warnings)
+				}
+				expectWarning(t, result, "@internal field 'Record.")
+			} else if len(result.Warnings) != 0 {
+				t.Fatalf("unexpected warnings: %v", result.Warnings)
+			}
+		})
+	}
+}
+
+func TestCreateOverridesAreLocal(t *testing.T) {
+	for _, tc := range []struct {
+		module   string
+		warnings int
+	}{{"shop", 0}, {"other", 1}} {
+		t.Run(tc.module, func(t *testing.T) {
+			models := parseFileWithName(t, "model Record @noTime @crud { id: Int @id tag: String @internal }", "origin/shop/models.luxo")
+			replacement := parseFileWithName(t, "api createRecord(): Int { return 42 }", "origin/"+tc.module+"/routes.luxo")
+			result := analyzeModules(t, []*ast.File{models, replacement})
+			expectNoErrors(t, result)
+			if len(result.Warnings) != tc.warnings {
+				t.Fatalf("create handler in %s: got %v, want %d warning(s)", tc.module, result.Warnings, tc.warnings)
+			}
+		})
+	}
+}
+
+func TestBulkInternalCreateDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		call    string
+		warning bool
+	}{
+		{"Record.createMany(items)", true}, {"createMany(Record, items)", true},
+		{"Record.createMany([])", false}, {"createMany(Record, [])", false},
+	} {
+		t.Run(tc.call, func(t *testing.T) {
+			const record = "model Record @noTime { id: Int @id tag: String @internal }"
+			result := analyze(t, record+" api store(items: [Record]): [Record] { return "+tc.call+" }")
+			expectNoErrors(t, result)
+			if tc.warning {
+				expectWarning(t, result, "@internal field 'Record.tag' has no default")
+			} else if len(result.Warnings) != 0 {
+				t.Fatalf("empty bulk write: %v", result.Warnings)
+			}
+		})
+	}
+}
+
+func TestGeneratedCreateOverridesDoNotAllocateIndexForOneHandler(t *testing.T) {
+	const record = "model Item @noTime @crud { id: Int @id tag: String @internal }"
+	const handler = " api createItem(): Int { return 1 }"
+	allocations := func(src string) float64 {
+		files := []*ast.File{parseFileWithName(t, src+handler, "item.luxo")}
+		return testing.AllocsPerRun(50, func() {
+			result := Analyze(files)
+			if len(result.Errors) != 0 || len(result.Warnings) != 0 {
+				t.Fatal(result.Errors, result.Warnings)
+			}
+		})
+	}
+	plain := allocations("model Item @noTime @crud { id: Int @id tag: String @hidden }")
+	if got := allocations(record); got > plain {
+		t.Fatalf("one local override needs %.0f extra allocations", got-plain)
+	}
+}
+
+func TestCreateOverrideUsesFileModuleNotDiagnosticPath(t *testing.T) {
+	models := parseFileWithName(t, "model Record @noTime @crud { id: Int @id tag: String @internal }", "buffer.luxo")
+	models.Name = "origin/shop/models.luxo"
+	replacement := parseFileWithName(t, "api createRecord(): Int { return 42 }", "origin/shop/routes.luxo")
+	result := analyzeModules(t, []*ast.File{models, replacement})
+	expectNoErrors(t, result)
+	if len(result.Warnings) != 0 {
+		t.Fatalf("handler belongs to the same module: %v", result.Warnings)
+	}
+}
+
+func TestInheritedInternalCreateRequirements(t *testing.T) {
+	for _, parent := range []string{"type", "interface"} {
+		t.Run(parent, func(t *testing.T) {
+			prefix := parent + " Private { tag: String @internal } model Record : Private @noTime "
+			replaced := prefix + "@crud(only: [create]) { id: Int @id } api createRecord(): Int { return 42 }"
+			result := analyze(t, replaced)
+			expectNoErrors(t, result)
+			if len(result.Warnings) != 0 {
+				t.Errorf("custom handler: %v", result.Warnings)
+			}
+			for _, call := range []string{"Record.createMany(rows)", "createMany(Record, rows)"} {
+				bulk := prefix + "{ id: Int @id } api store(rows: [Record]): [Record] { return " + call + " }"
+				result = analyze(t, bulk)
+				expectNoErrors(t, result)
+				expectWarning(t, result, "@internal field 'Record.tag' has no default")
+			}
+		})
+	}
+}
+
+func TestBulkInternalTimestampRequirements(t *testing.T) {
+	for _, field := range []string{"createdAt", "updatedAt"} {
+		for _, directive := range []string{"", "@noTime"} {
+			for _, call := range []string{"Record.createMany(rows)", "createMany(Record, rows)"} {
+				result := analyze(t, "model Record "+directive+" { id: Int @id "+field+": DateTime @internal } api store(rows: [Record]): [Record] { return "+call+" }")
+				expectNoErrors(t, result)
+				if directive != "" {
+					expectWarning(t, result, "@internal field 'Record."+field+"' has no default")
+				} else if len(result.Warnings) != 0 {
+					t.Errorf("%s %s: %v", field, call, result.Warnings)
+				}
 			}
 		}
 	}

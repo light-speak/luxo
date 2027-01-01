@@ -1068,7 +1068,7 @@ func (a *Analyzer) checkResolvedCall(e *ast.CallExpr, scope *Scope, callType *Re
 		a.checkMutationSetters(e, scope)
 		a.checkQueryInvocation(e, scope)
 	}
-	if a.hasEncryptedFields && !declaredFunction {
+	if a.columnChecks&checkEncryptedColumns != 0 && !declaredFunction {
 		a.checkEncryptedDatabaseCall(e, scope)
 	}
 	a.checkQueryWhereArguments(e, scope)
@@ -2019,18 +2019,7 @@ func (a *Analyzer) inferChainCRUDReturnType(e *ast.CallExpr, method string, mode
 // checkChainCreateRequiredFields checks required fields for chain-style User.create(...).
 func (a *Analyzer) checkChainCreateRequiredFields(e *ast.CallExpr) {
 	_, modelName := chainCRUDInfo(e)
-	modelType, ok := a.types[modelName]
-	if !ok || modelType.Fields == nil {
-		return
-	}
-	provided := providedCreateFields(e.Args)
-	for _, field := range modelType.Fields {
-		if isAutoManagedField(field) || provided[field.Name] {
-			continue
-		}
-		a.addWarning(e.Pos, "missing required field '%s' in %s.create(...) / %s.create(...) 缺少必填字段 '%s'",
-			field.Name, modelName, modelName, field.Name)
-	}
+	a.warnMissingCreateFields(e.Pos, modelName, e.Args, false)
 }
 
 // checkCreateRequiredFields checks that all required fields are provided in create().
@@ -2039,20 +2028,62 @@ func (a *Analyzer) checkCreateRequiredFields(e *ast.CallExpr) {
 		return
 	}
 	modelIdent, ok := e.Args[0].Value.(*ast.Ident)
-	if !ok {
+	if ok {
+		a.warnMissingCreateFields(e.Pos, modelIdent.Name, e.Args[1:], true)
+	}
+}
+
+func (a *Analyzer) warnMissingCreateFields(pos token.Position, modelName string, args []*ast.NamedArg, functionStyle bool) {
+	model := a.types[modelName]
+	if model == nil || model.Fields == nil {
 		return
 	}
-	modelType, ok := a.types[modelIdent.Name]
-	if !ok || modelType.Fields == nil {
-		return
-	}
-	provided := providedCreateFields(e.Args[1:])
-	for _, field := range modelType.Fields {
-		if isAutoManagedField(field) || provided[field.Name] {
-			continue
+	provided := providedCreateFields(args)
+	start := len(a.warnings)
+	visitEffectiveFields(model, func(name string, field *FieldInfo) {
+		if provided[name] || !requiredCreateField(model, name, field) {
+			return
 		}
-		a.addWarning(e.Pos, "missing required field '%s' in create(%s, ...) / create(%s, ...) 缺少必填字段 '%s'",
-			field.Name, modelIdent.Name, modelIdent.Name, field.Name)
+		if hasDirective(field.Directives, "internal") {
+			a.warnInternalCreate(pos, modelName, name)
+			return
+		}
+		before, after := "", ".create(...)"
+		if functionStyle {
+			before, after = "create(", ", ...)"
+		}
+		a.warnings = append(a.warnings, Warning{
+			Pos: pos,
+			Message: "missing required field '" + name + "' in " + before + modelName + after +
+				" / " + before + modelName + after + " 缺少必填字段 '" + name + "'",
+		})
+	})
+	a.sortCreateWarnings(start)
+}
+
+func (a *Analyzer) warnInternalCreateFields(pos token.Position, model *ResolvedType) {
+	start := len(a.warnings)
+	visitEffectiveFields(model, func(name string, field *FieldInfo) {
+		if hasDirective(field.Directives, "internal") && requiredCreateField(model, name, field) {
+			a.warnInternalCreate(pos, model.Name, name)
+		}
+	})
+	a.sortCreateWarnings(start)
+}
+
+func (a *Analyzer) warnInternalCreate(pos token.Position, modelName, name string) {
+	a.warnings = append(a.warnings, Warning{
+		Pos:     pos,
+		Message: "@internal field '" + modelName + "." + name + "' has no default and cannot be assigned on creation / 内部字段 '" + modelName + "." + name + "' 没有默认值，创建时无法赋值",
+	})
+}
+
+func (a *Analyzer) sortCreateWarnings(start int) {
+	// Map iteration must not change the order of diagnostics at the same call.
+	if len(a.warnings)-start > 1 {
+		slices.SortFunc(a.warnings[start:], func(left, right Warning) int {
+			return strings.Compare(left.Message, right.Message)
+		})
 	}
 }
 
@@ -2064,19 +2095,14 @@ func providedCreateFields(args []*ast.NamedArg) map[string]bool {
 	return provided
 }
 
-// isAutoManagedField returns true for fields that don't need explicit values in create().
-func isAutoManagedField(field *FieldInfo) bool {
-	if field.Nullable || field.HasDefault || field.Computed || field.IsMethod {
-		return true
+// Include required internal columns so a missing default cannot silently
+// produce an incomplete INSERT. Array columns allow an omitted value.
+func requiredCreateField(model *ResolvedType, name string, field *FieldInfo) bool {
+	if !field.IsStoredQueryColumn() || field.Nullable || field.HasDefault || field.Type.IsList {
+		return false
 	}
-	if hasDirective(field.Directives, "auto") || declaresPrimaryKey(field) {
-		return true
-	}
-	// Relation fields (model type or list of model) are not database columns
-	if field.Type != nil && (field.Type.Kind == TypeModel || field.Type.IsList) {
-		return true
-	}
-	return field.Name == "createdAt" || field.Name == "updatedAt" || field.Name == "deletedAt" || field.Name == "id"
+	_, policy := mutationSetterPolicy(model, name, field, true)
+	return policy == mutationFieldWritable || policy == mutationFieldInternal
 }
 
 func hasDirective(directives []string, name string) bool {

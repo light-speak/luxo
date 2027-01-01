@@ -215,6 +215,7 @@ func (a *Analyzer) resolveModelFields(file *ast.File) {
 		if typ == nil || a.rejectedTypeDeclarations[typeDeclarationKey{model: m}] {
 			continue
 		}
+		typ.managedTimestamps = inferred.ManagedTimestampName(m, "createdAt") != ""
 		if typ.Fields == nil {
 			typ.Fields = make(map[string]*FieldInfo, len(m.Fields))
 		}
@@ -292,11 +293,39 @@ func crudNeedsKey(model *ast.ModelDecl, directive *ast.Directive) bool {
 	return false
 }
 
+type createHandler struct{ module, name string }
+
+// A bodyless declaration still uses the generated handler. A function with
+// the same name as an API can shadow its symbol without replacing its route.
+func (a *Analyzer) collectCreateHandlerOverrides(files []*ast.File, overrides map[createHandler]bool) {
+	for _, file := range files {
+		for _, api := range file.APIs {
+			if strings.HasPrefix(api.Name, "create") && !inferred.IsNameDerivedDeclaration(api) {
+				overrides[createHandler{a.fileModule(file.Name), api.Name}] = true
+			}
+		}
+	}
+}
+
+func (a *Analyzer) validateModelCRUD(fileName string, model *ast.ModelDecl, d *ast.Directive, overrides map[createHandler]bool) {
+	if crudNeedsKey(model, d) {
+		a.addError(d.Pos, "@crud requires a declared primary key (@id or @serial) for get, update, delete and deleteMany / 生成按主键读写的接口需要声明 @id 或 @serial 主键")
+	}
+	if a.columnChecks&checkInternalColumns == 0 {
+		return
+	}
+	route := ast.CRUDAPIName(model.Name, "create")
+	if !overrides[createHandler{a.fileModule(fileName), route}] && model.CRUDOperationForAPI(route) == "create" {
+		a.warnInternalCreateFields(d.Pos, a.types[model.Name])
+	}
+}
+
 // Validate the effective model after inheritance and implicit fields are known.
-func (a *Analyzer) validateModelIndexes(model *ast.ModelDecl) {
+func (a *Analyzer) validateModelConstraints(fileName string, model *ast.ModelDecl, overrides map[createHandler]bool) {
 	for i, d := range model.Directives {
-		if d.Name == "crud" && crudNeedsKey(model, d) {
-			a.addError(d.Pos, "@crud requires a declared primary key (@id or @serial) for get, update, delete and deleteMany / 生成按主键读写的接口需要声明 @id 或 @serial 主键")
+		if d.Name == "crud" {
+			a.validateModelCRUD(fileName, model, d, overrides)
+			continue
 		}
 		if d.Name != "index" && d.Name != "unique" {
 			continue
@@ -554,7 +583,7 @@ func (a *Analyzer) validateComputedRelationKeys(model *ast.ModelDecl, relation *
 			model.Name, relation.Name, target.Name, remoteName, model.Name, relation.Name, target.Name, remoteName)
 		return false
 	}
-	if a.hasEncryptedFields && (hasModelDirective(local.Directives, "encrypt") || hasModelDirective(remote.Directives, "encrypt")) {
+	if a.columnChecks&checkEncryptedColumns != 0 && (hasModelDirective(local.Directives, "encrypt") || hasModelDirective(remote.Directives, "encrypt")) {
 		a.addError(relation.Pos, "@encrypt fields cannot be used as computed relation keys / @encrypt 字段不能用作计算关系的连接键")
 		return false
 	}
@@ -1658,8 +1687,13 @@ func (a *Analyzer) fillFieldDecl(f *ast.FieldDecl, fi *FieldInfo, storedModel bo
 		fi.Directives = make([]string, len(f.Directives))
 		for i, d := range f.Directives {
 			fi.Directives[i] = d.Name
-			if d.Name == "encrypt" {
+			switch d.Name {
+			case "encrypt":
 				fi.encrypted = true
+			case "internal":
+				// An interface or a value type may supply a model's only internal
+				// column. Register it before bodies and generated handlers are checked.
+				a.columnChecks |= checkInternalColumns
 			}
 		}
 	}

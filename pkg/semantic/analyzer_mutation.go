@@ -169,7 +169,7 @@ func (a *Analyzer) mutationSetterField(model *ResolvedType, name string, create 
 	if field == nil || field.Type == nil || metadata.Computed || metadata.Relation {
 		return metadata, ""
 	}
-	immutable, restriction := mutationSetterPolicy(a.files, model.Name, name, field, create)
+	immutable, restriction := mutationSetterPolicy(model, name, field, create)
 	metadata.Immutable = immutable
 	switch restriction {
 	case mutationFieldGeneratedInteger:

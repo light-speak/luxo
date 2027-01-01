@@ -113,16 +113,17 @@ func (a *Analyzer) checkCreateManyCall(call *ast.CallExpr, scope *Scope) (*Resol
 	}
 	a.checkCrossModuleModelCRUD(call, "createMany", model.Name)
 	a.recordCacheModelRead(call, model)
-	return a.checkCreateManyRecords(call, model.AsList(), args, scope), true
+	return a.checkCreateManyRecords(call, model, args, scope), true
 }
 
-func (a *Analyzer) checkCreateManyRecords(call *ast.CallExpr, expected *ResolvedType, args []*ast.NamedArg, scope *Scope) *ResolvedType {
+func (a *Analyzer) checkCreateManyRecords(call *ast.CallExpr, model *ResolvedType, args []*ast.NamedArg, scope *Scope) *ResolvedType {
+	expected := model.AsList()
 	if member, ok := call.Func.(*ast.MemberExpr); ok {
 		member.DeclaredField = false
 		a.setExprResolvedType(member, expected)
 	}
 	if len(args) != 1 || args[0].Name != "" {
-		if a.hasEncryptedFields && len(effectiveStorageFields(expected, "encrypt")) > 0 {
+		if a.columnChecks&checkEncryptedColumns != 0 && len(effectiveStorageFields(expected, "encrypt")) > 0 {
 			a.addError(call.Pos, "createMany with @encrypt requires one positional records argument of type [%s] / 含 @encrypt 的模型必须通过一个位置参数传入 [%s] 记录列表", expected.Name, expected.Name)
 		} else {
 			a.addError(call.Pos, "createMany requires one positional records argument / createMany 需要一个按位置传入的记录列表")
@@ -136,7 +137,13 @@ func (a *Analyzer) checkCreateManyRecords(call *ast.CallExpr, expected *Resolved
 	}
 	before := len(a.errors)
 	actual := a.checkExpr(value, scope)
-	if len(a.errors) != before || actual != nil && sameResolvedType(expected, actual) {
+	if len(a.errors) != before {
+		return expected
+	}
+	if actual != nil && sameResolvedType(expected, actual) {
+		if a.columnChecks&checkInternalColumns != 0 {
+			a.warnInternalCreateFields(call.Pos, model)
+		}
 		return expected
 	}
 	if actual == nil {
@@ -331,7 +338,7 @@ func (a *Analyzer) checkScopeWhereArguments(args []*ast.NamedArg, scope *Scope, 
 }
 
 func (a *Analyzer) checkNamedWhereArgument(arg *ast.NamedArg, scope *Scope, model *ResolvedType) *ResolvedType {
-	if a.hasEncryptedFields && model != nil {
+	if a.columnChecks&checkEncryptedColumns != 0 && model != nil {
 		a.rejectEncryptedColumn(model.LookupField(arg.Name), arg.Value.GetPos(), "where")
 	}
 	actual := a.checkExpr(arg.Value, scope)

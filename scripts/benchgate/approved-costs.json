@@ -2,6 +2,26 @@
   "version": 1,
   "approvals": [
     {
+      "id": "create-required-id-4f08bacb",
+      "baseSHA": "4f08bacb90b2a9c706c65ac694ef7bce116a6a14",
+      "package": "github.com/light-speak/luxo/pkg/semantic",
+      "benchmark": "Analyze-2",
+      "platform": "linux/amd64",
+      "maxBytes": 160,
+      "maxAllocs": 2,
+      "reason": "PR #389 at 3eb87356, run 52486968078, shard 08. The historical Post.create call is missing its required id field. The compiler now emits one warning instead of none. Maximum positive pair across two groups of ten. Invalid input only, no timing or runtime allowance."
+    },
+    {
+      "id": "create-required-id-demo-4f08bacb",
+      "baseSHA": "4f08bacb90b2a9c706c65ac694ef7bce116a6a14",
+      "package": "github.com/light-speak/luxo/pkg/semantic",
+      "benchmark": "AnalyzeDemoFile-2",
+      "platform": "linux/amd64",
+      "maxBytes": 2982,
+      "maxAllocs": 8,
+      "reason": "PR #389 at 3eb87356, run 52486968078, shard 01. Seven create calls omit a required id. CompilerDemoV1 now reports 23 warnings instead of 16 and still reports 121 errors. Maximum positive pair across two groups of ten. Invalid input only, no timing or runtime allowance."
+    },
+    {
       "id": "beta3-require-crud-keys-1d41722e",
       "baseSHA": "1d41722e0135a965093edd661e8fefc6e9eb57e6",
       "package": "github.com/light-speak/luxo/pkg/semantic",

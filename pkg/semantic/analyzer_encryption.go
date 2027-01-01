@@ -26,7 +26,7 @@ func (a *Analyzer) validateEncryptionField(field *ast.FieldDecl, storedModel boo
 		a.addError(field.Pos, "@encrypt can only be used on String or String? scalars / @encrypt 只支持 String 或 String? 标量")
 		return
 	}
-	a.hasEncryptedFields = true
+	a.columnChecks |= checkEncryptedColumns
 	seen := false
 	for _, directive := range field.Directives {
 		switch {

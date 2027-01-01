@@ -1,13 +1,19 @@
 package semantic
 
-import (
-	"github.com/light-speak/luxo/internal/inferred"
-	"github.com/light-speak/luxo/pkg/ast"
-)
+import "github.com/light-speak/luxo/internal/inferred"
 
 // VisitMutationSetterFields visits the effective fields accepted as setters by
 // create or update. A declaration shadows any inherited field with the same name.
 func (r *Result) VisitMutationSetterFields(model *ResolvedType, create bool, yield func(string, *FieldInfo)) {
+	visitEffectiveFields(model, func(name string, field *FieldInfo) {
+		if canSetMutationField(model, name, field, create) {
+			yield(name, field)
+		}
+	})
+}
+
+// Keep diagnostics and completions consistent for overrides and diamond inheritance.
+func visitEffectiveFields(model *ResolvedType, yield func(string, *FieldInfo)) {
 	var names map[string]bool
 	var owners map[*ResolvedType]bool
 	if len(model.Parents) != 0 {
@@ -29,9 +35,7 @@ func (r *Result) VisitMutationSetterFields(model *ResolvedType, create bool, yie
 				}
 				names[name] = true
 			}
-			if r.canSetMutationField(model.Name, name, field, create) {
-				yield(name, field)
-			}
+			yield(name, field)
 		}
 		for _, parent := range owner.Parents {
 			visit(parent)
@@ -40,12 +44,12 @@ func (r *Result) VisitMutationSetterFields(model *ResolvedType, create bool, yie
 	visit(model)
 }
 
-func (r *Result) canSetMutationField(model, name string, field *FieldInfo, create bool) bool {
+func canSetMutationField(model *ResolvedType, name string, field *FieldInfo, create bool) bool {
 	metadata := resolvedMutationField(field)
 	if metadata.TypeName == "" || metadata.Computed || metadata.Relation || name == "where" && !create {
 		return false
 	}
-	immutable, restriction := mutationSetterPolicy(r.Files, model, name, field, create)
+	immutable, restriction := mutationSetterPolicy(model, name, field, create)
 	return !immutable && restriction == mutationFieldWritable
 }
 
@@ -66,7 +70,7 @@ const (
 	mutationFieldInternal
 )
 
-func mutationSetterPolicy(files []*ast.File, model, name string, field *FieldInfo, create bool) (immutable bool, restriction mutationFieldRestriction) {
+func mutationSetterPolicy(model *ResolvedType, name string, field *FieldInfo, create bool) (immutable bool, restriction mutationFieldRestriction) {
 	var generated, internal bool
 	for _, directive := range field.Directives {
 		switch directive {
@@ -81,7 +85,7 @@ func mutationSetterPolicy(files []*ast.File, model, name string, field *FieldInf
 	switch {
 	case generated && create && field.Type.Kind == TypeInt:
 		restriction = mutationFieldGeneratedInteger
-	case generated || field.Type.Kind == TypeDateTime && (name == "createdAt" || name == "updatedAt") && managedOrderFieldIn(files, model, name):
+	case generated || field.Type.Kind == TypeDateTime && (name == "createdAt" || name == "updatedAt") && model.managedTimestamps:
 		restriction = mutationFieldManaged
 	case internal && create:
 		restriction = mutationFieldInternal

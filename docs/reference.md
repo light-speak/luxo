@@ -111,6 +111,8 @@ Use `@auto` on `Int`, `UUID` or `UUID?` without an explicit default. For a strin
 
 `@auto` generates a value. Declare the primary key with `@id` or `@serial`, even on a field called `id`. A key is required for positional `find` and `load` calls, cross-module extensions, and instance `update`, `delete` and `save`. Without a key you can still use named filters, create records, and request `@crud(only: [list, create])`. Review existing data for duplicate or null values before adding a key.
 
+`Model.create(...)` and `create(Model, ...)` warn about missing required inputs, including inherited fields. A primary key marked only with `@id` needs a value. Supplying `0` counts. Omit the field if its declaration provides a default, `@auto`, or `@serial`. For a required `@internal` column, declare a default or an automatically generated value. Single and bulk creates cannot assign that column, even when an input record contains it. The compiler also checks the default `@crud` create handler. A custom implementation in the same module is checked at its own write sites.
+
 Writes with a limit or a positive offset also require a primary key. The compiler rejects known cases. The database adapter checks the final window, including offsets computed at runtime. Across modules, use `load` for reads and call a service in the owning module to make changes.
 
 Bare `@crud` generates `get`, `list`, `create`, `update`, `delete` and `deleteMany`. Choose either `only:` or `except:` with unquoted operation names. To disable both deletion routes use `@crud(except: [delete, deleteMany])`. Invalid, repeated or unknown names stop compilation.
