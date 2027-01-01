@@ -49,3 +49,53 @@ func TestSkipColumnIntOneValueAndLongRuns(t *testing.T) {
 		}
 	}
 }
+
+// Ordinary IDs often take two or three bytes. A short list can end with
+// fewer than eight bytes left, or be followed by a complete next column.
+func TestSkipColumnIntIntermediateWidths(t *testing.T) {
+	for _, count := range []int{1, 2, 3, 6, 7, 8, 9, 16} {
+		for _, v := range []int64{64, -65, 8191, 8192, -8193, 1 << 20, 1 << 30, 1 << 34} {
+			var input []byte
+			for i := 0; i < count; i++ {
+				input = AppendSvarint(input, v)
+			}
+			boundary := len(input)
+			input = append(input, 0x80, 0x80, 0x80, 0xff, 0xff, 0x80, 0, 1)
+			for end := 0; end <= len(input); end++ {
+				checkColumnIntSkip(t, input[:end], count)
+			}
+			input[boundary-1] |= 0x80
+			checkColumnIntSkip(t, input[:boundary], count)
+		}
+	}
+}
+
+// Seven rows take the scalar path in the gateway. The single-byte and
+// ten-byte fixtures alone cannot detect regressions in ordinary IDs.
+func BenchmarkSkipColumnIntIntermediateWidths(b *testing.B) {
+	const rows = 7
+	for _, tc := range []struct {
+		name  string
+		first int64
+	}{
+		{"2B", 4096},
+		{"3B", 100000},
+		{"4B", 1 << 22},
+		{"5B", 1 << 30},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			var data []byte
+			for i := range rows {
+				data = AppendSvarint(data, tc.first+int64(i))
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				r := ColumnarReader{buf: data, count: rows}
+				r.SkipColumnInt()
+				if r.off != len(data) || r.err != nil {
+					b.Fatal("did not consume the complete column")
+				}
+			}
+		})
+	}
+}

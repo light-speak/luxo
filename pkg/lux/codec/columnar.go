@@ -749,6 +749,23 @@ func (r *ColumnarReader) SkipColumnInt() {
 				continue
 			}
 			data := buf[off:]
+			// Probe the next three terminators under one bounds check.
+			// Common IDs then advance by a constant stride without a
+			// dependent bit scan. Short tails still use the checked loop.
+			if len(data) >= 4 {
+				if data[1] < 0x80 {
+					off += 2
+					continue
+				}
+				if data[2] < 0x80 {
+					off += 3
+					continue
+				}
+				if data[3] < 0x80 {
+					off += 4
+					continue
+				}
+			}
 			if len(data) >= 8 {
 				continuations := binary.LittleEndian.Uint64(data) & intColumnContinuationBits
 				width = intColumnVarintWidth8(data, continuations)
