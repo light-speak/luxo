@@ -1,6 +1,7 @@
 package luvia
 
 import (
+	"encoding/binary"
 	"math/bits"
 	"slices"
 
@@ -53,14 +54,17 @@ func AppendMerged(dst, primary []byte, extends []ExtendResult) []byte {
 			return append(result, 0)
 		}
 	}
+	return appendResolved(dst, primary[:primaryEnd], extends, nil)
+}
 
-	totalSize := primaryEnd + 1 // includes the new end marker
+func appendResolved(dst, primary []byte, extends []ExtendResult, trailer []byte) []byte {
+	totalSize := len(primary) + 1 + len(trailer) // includes the new end marker
 	for _, ext := range extends {
 		if len(ext.Data) > 0 {
 			totalSize += max(1, (bits.Len64(uint64(ext.FieldID))+6)/7) + len(ext.Data) // fieldID varint + value bytes
 		}
 	}
-	result := append(slices.Grow(dst, totalSize), primary[:primaryEnd]...)
+	result := append(slices.Grow(dst, totalSize), primary...)
 
 	// Append each extend field: [fieldID varint][value data]
 	for _, ext := range extends {
@@ -71,15 +75,13 @@ func AppendMerged(dst, primary []byte, extends []ExtendResult) []byte {
 		result = append(result, ext.Data...)
 	}
 
-	// Write new end marker
-	result = append(result, 0x00)
-	return result
+	return append(append(result, 0), trailer...)
 }
 
 // ExtendResult holds the resolved data for one extend field.
 type ExtendResult struct {
 	FieldID int    // field ID in the parent model
-	Data    []byte // canonical field value: optional presence marker + length-prefixed sub-message
+	Data    []byte // canonical value or consecutive values for the entire column
 }
 
 // BinaryKeys stores primary-key values exactly as encoded on the wire. The
@@ -431,4 +433,116 @@ func ValidateResolvedFields(blobs [][]byte, step ExtendStep, registry *schema.Sc
 		}
 	}
 	return true
+}
+
+// ReadResolvedColumn validates a grouped relation and borrows its complete
+// field payload. The count belongs to the RPC envelope, only the values are
+// part of the parent column. No output is published before full validation.
+// The caller must retain the response without mutation until merging finishes.
+func ReadResolvedColumn(response []byte, expected int, step ExtendStep, registry *schema.Schema) ([]byte, bool) {
+	count, n := codec.ReadVarint(response, 0)
+	if n <= 0 || count != uint64(expected) || count > codec.MaxArrayElements || expected > len(response)-n || registry == nil {
+		return nil, false
+	}
+	fields, ok := nestedResponseFields(registry, step.ModelName)
+	if !ok {
+		return nil, false
+	}
+	offset := n
+	for range expected {
+		if step.Nullable {
+			present, size := codec.ReadBool(response, offset)
+			if size == 0 {
+				return nil, false
+			}
+			offset += size
+			if !present {
+				continue
+			}
+		}
+		body, consumed := codec.ReadBytes(response, offset)
+		if consumed == 0 || len(body) == 0 || !skipModelResponse(body, fields, registry, step.IsList, 0) {
+			return nil, false
+		}
+		offset += consumed
+	}
+	if offset != len(response) {
+		return nil, false
+	}
+	return response[n:offset:offset], true
+}
+
+// MergeResolved merges validated relation columns into an exclusively owned
+// response. The keys must come from frame[start:end] and all readers must
+// have finished. Field data must not overlap frame's backing array.
+// The prefix before start and the validated page metadata after end are retained.
+func MergeResolved(frame []byte, start, end int, extends []ExtendResult, keys BinaryKeys, includeKey bool) []byte {
+	if keys.count == 0 {
+		return frame
+	}
+	if len(extends) == 0 {
+		if includeKey {
+			return frame
+		}
+		return append(frame[:start+keys.fieldStart], frame[start+keys.fieldEnd:]...)
+	}
+
+	dst := compactResolvedPrimary(frame, start, keys, includeKey)
+	if end == len(frame) {
+		return AppendMerged(dst, nil, extends)
+	}
+
+	// ExtractPrimaryKeyPage validates three varints. Save the exact bytes
+	// before appending fields can overwrite them.
+	var saved [3 * binary.MaxVarintLen64]byte
+	trailer := append(saved[:0], frame[end:]...)
+	return appendResolved(dst, nil, extends, trailer)
+}
+
+func compactResolvedPrimary(frame []byte, start int, keys BinaryKeys, includeKey bool) []byte {
+	primary := frame[:start+keys.bodyEnd()]
+	if includeKey {
+		return primary
+	}
+	return append(primary[:start+keys.fieldStart], primary[start+keys.fieldEnd:]...)
+}
+
+// MergeResolvedField receives a single resolver response into an unpublished,
+// exclusively owned frame. The keys must come from frame[start:end] and the
+// resolver parameters must already be independent of it. As with MergeResolved,
+// a validated page trailer may follow end.
+// read appends one resolver response and returns the full slice and its validated
+// field payload suffix. On error only the unpublished part of frame may change.
+func MergeResolvedField(frame []byte, start, end int, keys BinaryKeys, includeKey bool, fieldID int, read func([]byte) ([]byte, []byte, error)) ([]byte, error) {
+	var metadata [3 * binary.MaxVarintLen64]byte
+	trailer := append(metadata[:0], frame[end:]...)
+	dst := compactResolvedPrimary(frame, start, keys, includeKey)
+	fieldStart := len(dst)
+	columnStart := fieldStart + encodedVarintWidth(uint64(fieldID))
+	// For a canonical count, the column bytes land in their final location.
+	responseStart := max(start, columnStart-encodedVarintWidth(uint64(keys.count)))
+	var primaryTail [binary.MaxVarintLen64]byte
+	var saved []byte
+	if responseStart < fieldStart {
+		saved = append(primaryTail[:0], dst[responseStart:]...)
+	} else {
+		dst = slices.Grow(dst, responseStart-fieldStart)
+	}
+
+	reply, column, err := read(dst[:responseStart])
+	if err != nil {
+		return nil, err
+	}
+	columnEnd := columnStart + len(column)
+	if columnEnd != len(reply) {
+		// An overlong count borrowed extra space. Move the validated suffix left.
+		copy(reply[columnStart:], column)
+	}
+	copy(reply[responseStart:], saved)
+	reply = codec.AppendVarint(reply[:fieldStart], uint64(fieldID))
+	return append(append(reply[:columnEnd], 0), trailer...), nil
+}
+
+func encodedVarintWidth(value uint64) int {
+	return (bits.Len64(value|1) + 6) / 7
 }

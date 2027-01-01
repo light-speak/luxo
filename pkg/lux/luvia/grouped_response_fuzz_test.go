@@ -39,6 +39,27 @@ func FuzzGroupedResponseEnvelope(f *testing.F) {
 	})
 }
 
+func FuzzResolvedColumnView(f *testing.F) {
+	_, step, registry := resolvedValidationFixture(f, resolvedValidationCase{"object", 1, 2, false})
+	for _, nullable := range []bool{false, true} {
+		f.Add(variedGroup(nullable, 1, -256, 1<<60), nullable, false)
+		f.Add(resolvedResponseFixture(f, 2, 1, nullable), nullable, true)
+		f.Add([]byte{0}, nullable, true)
+	}
+	f.Fuzz(func(t *testing.T, data []byte, nullable, list bool) {
+		if len(data) > 4096 {
+			return
+		}
+		current := step
+		current.Nullable, current.IsList = nullable, list
+		n, _ := binary.Uvarint(data)
+		if n > codec.MaxArrayElements {
+			n = codec.MaxArrayElements + 1
+		}
+		checkGroupView(t, data, int(n), current, registry)
+	})
+}
+
 func FuzzResolvedColumnTraversal(f *testing.F) {
 	for _, data := range [][]byte{nil, {0, 0, 0}, {1, 0, 1, 2, 0}, {1, 0, 1, 0x80}, resolvedValueFixture(f, 2, false)} {
 		f.Add(data)

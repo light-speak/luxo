@@ -111,6 +111,53 @@ func TestProxyHTTP2Fixture(t *testing.T) {
 	}
 }
 
+func TestProxyHTTP2InFlightGroups(t *testing.T) {
+	const rows = 128
+	s := proxyTestSchema(t, true, 2)
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	rpcClient := proxyTestRPC(t, s, map[string]api.HandlerFunc{
+		"parent":                     proxyHTTPPrimaryHandler(t, rows, 1),
+		"svc:resolve:Child:parentId": proxyHTTPResolver(rows),
+		"svc:resolve:Other:parentId": func(ctx context.Context, req *api.Request) error {
+			started <- struct{}{}
+			select {
+			case <-release:
+				return proxyHTTPResolver(rows)(ctx, req)
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	})
+	router := api.NewRouter()
+	router.Schema = s
+	proxyTestRequire(t, router.Registry.RegisterSchemaAPIs(s))
+	router.HandleForward("parent", proxyHandler(rpcClient, s, "parent", map[string]*rpc.Client{"child": rpcClient, "other": rpcClient}))
+	proxyTestRequire(t, router.Prepare())
+	endpoint, client, sockets := proxyHTTPServer(t, router, true)
+	request := func(branches int) proxyHTTPFixture {
+		wire, err := api.EncodeBinaryRequest(1, proxyHTTPMask(t, branches, 1), nil, nil)
+		proxyTestRequire(t, err)
+		return proxyHTTPFixture{endpoint: endpoint, client: client, protocolMajor: 2, binary: true,
+			body: wire, contentType: "application/x-luxo", want: proxyHTTPBinary(rows, branches, 1)}
+	}
+	slow, fast := request(2), request(1)
+	finished := make(chan error, 1)
+	go func() { finished <- slow.call() }()
+	var err error
+	select {
+	case <-started:
+		err = fast.call()
+	case <-time.After(client.Timeout):
+		err = fmt.Errorf("blocked resolver was never called")
+	}
+	close(release)
+	proxyTestRequire(t, <-finished)
+	proxyTestRequire(t, err)
+	if n := sockets.Load(); n != 1 {
+		t.Fatalf("requests did not share one HTTP/2 connection: %d", n)
+	}
+}
+
 func TestProxyHTTP2RejectsHTTP1Fallback(t *testing.T) {
 	fixture := newProxyHTTPFixture(t, 1, 0, false)
 	fixture.protocolMajor = 2
@@ -179,6 +226,11 @@ func proxyHTTP2Shapes() []proxyHTTP2Shape {
 				}
 			}
 		}
+	}
+	// The single-resolver path places the column directly in the primary
+	// frame. Cross the group-count width boundary and include a large page.
+	for _, rows := range []int{1, 127, 128, 4096} {
+		shapes = append(shapes, proxyHTTP2Shape{fields: 1, rows: rows, branches: 1, binary: true})
 	}
 	return shapes
 }
@@ -439,11 +491,14 @@ func proxyHTTPResolver(rows int) api.HandlerFunc {
 			return fmt.Errorf("resolver shape: %v, %v", shape, err)
 		}
 		req.Buf.B = codec.AppendVarint(req.Buf.B, uint64(rows))
+		// Keep fixed fixture allocations out of the per-row measurement.
+		var child [3 + 10 + 1]byte // nested header, signed varint, end marker
 		for i, key := range keys {
 			if key != math.MaxInt64-int64(i) {
 				return fmt.Errorf("resolver key %d lost precision", i)
 			}
-			req.Buf.B = codec.AppendBytes(req.Buf.B, proxyHTTPChild(key))
+			value := codec.AppendSvarint(append(child[:0], 1, 0, 1), key)
+			req.Buf.B = codec.AppendBytes(req.Buf.B, append(value, 0))
 		}
 		return nil
 	}

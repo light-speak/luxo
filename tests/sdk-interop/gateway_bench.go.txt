@@ -7,8 +7,42 @@ import (
 	"testing"
 
 	"github.com/light-speak/luxo/pkg/lux/api"
+	"github.com/light-speak/luxo/pkg/lux/codec"
+	"github.com/light-speak/luxo/pkg/lux/luvia"
 	"github.com/light-speak/luxo/pkg/lux/rpc"
+	"github.com/light-speak/luxo/pkg/lux/schema"
 )
+
+// Keep the grouping and framing checks in the unchecked benchmark. Only
+// validation of each child message is excluded from this comparison.
+func benchmarkReadResolvedColumn(response []byte, expected int, step luvia.ExtendStep, _ *schema.Schema) ([]byte, bool) {
+	count, n := codec.ReadVarint(response, 0)
+	if n <= 0 || count != uint64(expected) || count > codec.MaxArrayElements || expected > len(response)-n {
+		return nil, false
+	}
+	off := n
+	for range expected {
+		if step.Nullable {
+			present, size := codec.ReadBool(response, off)
+			if size == 0 {
+				return nil, false
+			}
+			off += size
+			if !present {
+				continue
+			}
+		}
+		body, size := codec.ReadBytes(response, off)
+		if size == 0 || len(body) == 0 {
+			return nil, false
+		}
+		off += size
+	}
+	if off != len(response) {
+		return nil, false
+	}
+	return response[n:off:off], true
+}
 
 func BenchmarkProxy(b *testing.B) {
 	for _, list := range []bool{false, true} {
