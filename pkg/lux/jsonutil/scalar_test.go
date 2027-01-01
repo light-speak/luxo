@@ -450,9 +450,30 @@ func TestParseBool(t *testing.T) {
 			t.Errorf("%q: got %t / %v", raw, got, err)
 		}
 	}
-	for _, raw := range []string{"", "null", "0", "1", `"true"`, "TRUE", "true false", "[true]", "{}", "true\u00a0"} {
+	for _, raw := range []string{"", " \t\r\n", "null", "0", "1", `"true"`, "TRUE", "true false", "[true]", "{}", "true\u00a0"} {
 		if _, err := ParseBool([]byte(raw)); err == nil {
 			t.Errorf("accepted %q", raw)
+		}
+	}
+}
+
+func TestParseBoolTokenEdges(t *testing.T) {
+	for _, token := range []string{"true", "false"} {
+		for i := range 256 {
+			edge := string([]byte{byte(i)})
+			space := strings.IndexByte(" \t\r\n", byte(i)) >= 0
+			for _, raw := range []string{edge + token, token + edge, edge + token + edge} {
+				got, err := ParseBool([]byte(raw))
+				if !space {
+					if !errors.Is(err, errExpectedBoolean) {
+						t.Fatalf("ParseBool(%q) error = %v, want invalid boolean", raw, err)
+					}
+					continue
+				}
+				if err != nil || got != (token == "true") {
+					t.Fatalf("ParseBool(%q) = %v, %v", raw, got, err)
+				}
+			}
 		}
 	}
 }
