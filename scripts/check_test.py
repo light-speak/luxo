@@ -664,6 +664,42 @@ func TestIgnore(t *testing.T) {
         self.assertNotIn("outside the local dependency graph", plan)
         self.assertNotIn("lint.sh", plan)
 
+    def test_skill_application_guide_keeps_document_and_go_checks_scoped(self):
+        self.write(".agents/skills/luxo/references/application.md", "update\n")
+        plan = self.check("--base", self.base, "--plan")
+        self.assertIn("go test ./scripts -count=1 -run", plan)
+        self.assertIn("TestSkillQuickStartSelectsInstalledCLI", plan)
+        for unrelated in ("outside the local dependency graph", "lint.sh", "./pkg/", "check-node.sh"):
+            self.assertNotIn(unrelated, plan)
+
+        self.write("pkg/a/a.go", "package a\n\nconst X = 2\n")
+        mixed = self.check("--base", self.base, "--plan")
+        for affected in ("TestSkillQuickStartSelectsInstalledCLI", "./pkg/a", "./pkg/b", "./cmd/luxo"):
+            self.assertIn(affected, mixed)
+        for unrelated in ("outside the local dependency graph", "lint.sh", "./pkg/c"):
+            self.assertNotIn(unrelated, mixed)
+
+    def test_executable_skill_reference_needs_full_checks(self):
+        name = ".agents/skills/luxo/references/application.md"
+        self.write(name, "update\n")
+        (self.root / name).chmod(0o755)
+        plan = self.check("--base", self.base, "--plan")
+        self.assertIn(f"{name!r} — outside the local dependency graph", plan)
+        self.assertIn("lint.sh", plan)
+
+    def test_skill_application_guide_does_not_hide_unknown_files_or_assets(self):
+        self.write(".agents/skills/luxo/references/application.md", "update\n")
+        for name in (".agents/skills/luxo/references/new.md",
+                     ".agents/skills/luxo/assets/AGENTS.md",
+                     ".agents/skills/luxo/assets/supportdesk/support.luxo",
+                     ".agents/skills/luxo/assets/supportdesk/verify.mjs"):
+            with self.subTest(name=name):
+                self.write(name, "update\n")
+                plan = self.check("--base", self.base, "--plan")
+                self.assertIn(f"{name!r} — outside the local dependency graph", plan)
+                self.assertIn("lint.sh", plan)
+                (self.root / name).unlink()
+
     def test_doc_and_react_do_not_start_unrelated_suites(self):
         self.write("README.md", "update\n")
         plan = self.check("--base", self.base, "--plan")

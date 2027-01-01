@@ -79,16 +79,16 @@ func TestCodegenCoverageShardAndComplementRecordExactInventories(t *testing.T) {
 		mode, profile   []string
 		want            []string
 	}{
-		{"primary", "-run=^(ExampleFixture|TestΩ)$ -skip=", nil,
-			[]string{"-coverprofile=codegen-coverage.out"}, []string{"ExampleFixture", "TestΩ"}},
-		{"complement", "-run=^(Test|Fuzz|Example) -skip=^(ExampleFixture|TestΩ)$", []string{"--complement"},
-			[]string{"-coverprofile", "codegen-coverage.out"}, []string{"FuzzFixture", "TestApply", "TestApplyAgain"}},
+		{"primary", "-run=^(ExampleFixture|TestApplyAgain)$ -skip=", nil,
+			[]string{"-coverprofile=codegen-coverage.out"}, []string{"ExampleFixture", "TestApplyAgain"}},
+		{"complement", "-run=^(Test|Fuzz|Example) -skip=^(ExampleFixture|TestApplyAgain)$", []string{"--complement"},
+			[]string{"-coverprofile", "codegen-coverage.out"}, []string{"FuzzFixture", "TestApply", "TestΩ"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			manifest := filepath.Join(codegenShardDir(t), "codegen manifest.json")
 			args := slices.Concat(tc.mode, []string{"--manifest", manifest, "-v", "-tags=fixture", "-covermode=set", "-coverpkg=./pkg/codegen"},
 				tc.profile, []string{"-run=^TestOther$", "-skip=^TestApply$"})
-			log, output, code := runCodegenShard(t, listing, 0, 0, "0", "4", args...)
+			log, output, code := runCodegenShard(t, listing, 0, 0, "0", "3", args...)
 			if code != 0 {
 				t.Fatalf("coverage shard failed: %s\n%s", output, log)
 			}

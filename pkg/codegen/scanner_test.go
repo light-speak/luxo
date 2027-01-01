@@ -488,13 +488,16 @@ func TestGenerateScanner(t *testing.T) {
 }
 
 func TestGeneratedScannerModelNameIsolation(t *testing.T) {
+	batch := newGeneratedCompilationBatch(t)
 	for _, name := range []string{"Rows", "Dests", "Fds", "I", "Fd", "Value"} {
 		t.Run(name, func(t *testing.T) {
-			runGeneratedFixture(t, "model "+name+" @noTime { id: Int @id optional: JSON? }",
-				"package generated\nimport \"testing\"\nfunc TestCompiled(t *testing.T) {}\n",
-				StableIDs{ModelFields: map[string]map[string]int{name: {"id": 1, "optional": 2}}})
+			source := "model " + name + " @noTime { id: Int @id optional: JSON? }"
+			ids := StableIDs{ModelFields: map[string]map[string]int{name: {"id": 1, "optional": 2}}}
+			batch.add(t, generateCompilationFixture(t, source, ids),
+				"package generated\nimport \"testing\"\nfunc TestCompiled(t *testing.T) {}\n")
 		})
 	}
+	batch.run(t)
 }
 
 func TestGeneratedNullableJSONScannerBenchmark(t *testing.T) {
@@ -931,6 +934,7 @@ func TestEnumScannerPostgres(t *testing.T) {
 }
 
 func TestGeneratedScalarReceiverNameIsolation(t *testing.T) {
+	batch := newGeneratedCompilationBatch(t)
 	for _, name := range []string{"I", "V", "E", "R", "B"} {
 		t.Run(name, func(t *testing.T) {
 			source := "model " + name + " @noTime { id: Int @id optional: JSON? amount: Decimal? amounts: [Decimal] names: [String] numbers: [Int] }"
@@ -959,9 +963,11 @@ func TestRoundTrip(t *testing.T){
 			if name == "R" {
 				additional = append(additional, groupResultNameAssertions)
 			}
-			runGeneratedFixture(t, source, assertions, StableIDs{ModelFields: map[string]map[string]int{name: {"id": 1, "optional": 2, "amount": 3, "amounts": 4, "names": 5, "numbers": 6}}}, additional...)
+			ids := StableIDs{ModelFields: map[string]map[string]int{name: {"id": 1, "optional": 2, "amount": 3, "amounts": 4, "names": 5, "numbers": 6}}}
+			batch.add(t, generateCompilationFixture(t, source, ids), assertions, additional...)
 		})
 	}
+	batch.run(t)
 }
 
 const groupResultNameAssertions = `package generated

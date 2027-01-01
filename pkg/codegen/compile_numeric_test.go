@@ -492,6 +492,7 @@ func TestGuardEvaluation(t *testing.T){
 }
 
 func TestGeneratedNullablePrimitiveEquality(t *testing.T) {
+	batch := newGeneratedCompilationBatch(t)
 	for _, sample := range []struct{ kind, goType, value, other, imports string }{
 		{"Int", "int64", "int64(9007199254740993)", "int64(9007199254740992)", ""},
 		{"Float", "float64", "1.25", "1.5", ""},
@@ -534,15 +535,18 @@ func TestPrimitiveValues(t *testing.T){
  }
 }
 `)
-			runGeneratedFixture(t, source, assertions, StableIDs{})
+			batch.add(t, generateCompilationFixture(t, source, StableIDs{}), assertions)
 		})
 	}
+	batch.run(t)
 }
 
 func TestGeneratedDateTimeComparisons(t *testing.T) {
+	batch := newGeneratedCompilationBatch(t)
 	for _, operator := range []string{"==", "!=", "<", "<=", ">", ">="} {
 		t.Run(operator, func(t *testing.T) {
-			runGeneratedFixture(t, `fn compare(left: DateTime, right: DateTime): Boolean { return left `+operator+` right }`, `package generated
+			source := `fn compare(left: DateTime, right: DateTime): Boolean { return left ` + operator + ` right }`
+			batch.add(t, generateCompilationFixture(t, source, StableIDs{}), `package generated
 import("testing";"time")
 
 func TestCompareInstants(t *testing.T){
@@ -556,9 +560,10 @@ func TestCompareInstants(t *testing.T){
   }
  }
 }
-`, StableIDs{})
+`)
 		})
 	}
+	batch.run(t)
 }
 
 func TestGeneratedNullableDateTimeEquality(t *testing.T) {
@@ -626,9 +631,11 @@ func BenchmarkNullableDateEquality(b *testing.B){
 }
 
 func TestGeneratedDecimalComparisons(t *testing.T) {
+	batch := newGeneratedCompilationBatch(t)
 	for _, operator := range []string{"==", "!=", "<", "<=", ">", ">="} {
 		t.Run(operator, func(t *testing.T) {
-			runGeneratedFixture(t, `fn compare(left: Decimal, right: Decimal): Boolean { return left `+operator+` right }`, `package generated
+			source := `fn compare(left: Decimal, right: Decimal): Boolean { return left ` + operator + ` right }`
+			batch.add(t, generateCompilationFixture(t, source, StableIDs{}), `package generated
 import("testing";"github.com/shopspring/decimal")
 
 func TestDecimalValues(t *testing.T){
@@ -640,9 +647,10 @@ func TestDecimalValues(t *testing.T){
   if err!=nil||got!=want{t.Fatalf("%s / %s: got=%v want=%v err=%v",leftText,rightText,got,want,err)}
  }}
 }
-`, StableIDs{})
+`)
 		})
 	}
+	batch.run(t)
 }
 
 func TestGeneratedNullableDecimalEquality(t *testing.T) {

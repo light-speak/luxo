@@ -304,9 +304,9 @@ jobs:
           go test -race ./pkg/lux/nats/... -coverprofile=nats-coverage.out -count=1 -timeout=120s
           go test -race ./pkg/lux/pg/... -coverprofile=pg-coverage.out -count=1 -timeout=15m
 
-      # Share the coverage work across the two existing PostgreSQL and NATS runners.
+      # The core job also runs CLI and adapter tests, so give it one third of the generator suite.
       - name: Run code generator tests with coverage
-        run: bash scripts/test-codegen-shard.sh 0 4 --manifest codegen-manifest.json -v -coverprofile=codegen-coverage.out -timeout=75m
+        run: bash scripts/test-codegen-shard.sh 0 3 --manifest codegen-manifest.json -v -coverprofile=codegen-coverage.out -timeout=75m
 
       - name: Save Go coverage inputs
         uses: actions/upload-artifact@v7.0.2
@@ -368,7 +368,7 @@ jobs:
       - *coverage_setup_modules
 
       - name: Run code generator tests with coverage
-        run: bash scripts/test-codegen-shard.sh 0 4 --complement --manifest codegen-manifest.json -v -coverprofile=codegen-coverage.out -timeout=75m
+        run: bash scripts/test-codegen-shard.sh 0 3 --complement --manifest codegen-manifest.json -v -coverprofile=codegen-coverage.out -timeout=75m
 
       - name: Save code generator coverage input
         uses: actions/upload-artifact@v7.0.2
@@ -670,7 +670,7 @@ jobs:
 
   performance-scope:
     needs: pr-test-scope
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.performance != 'skip'))) }}
+    if: &run_performance ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.performance != 'skip'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1228,7 +1228,8 @@ jobs:
 
   performance:
     needs: [pr-test-scope, project-checks, performance-scope, performance-samples]
-    if: always() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.performance != 'skip')))
+    # Include failed or skipped dependencies, but let superseded runs release their PR slot.
+    if: *run_performance
     runs-on: ubuntu-latest
     permissions: {}
     steps:

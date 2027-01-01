@@ -74,6 +74,8 @@ EXAMPLES = (
     ({EDITOR_EXAMPLE}, "pkg/parser", "TestCompilerCorporaParseIndependently"),
     ({EDITOR_CACHE}, "pkg/cachepolicy", "TestEditorDemoCacheCatalog"),
 )
+SKILL_GUIDES = {".agents/skills/luxo/references/application.md",
+                ".agents/skills/luxo/references/quick-start.md"}
 DOC_TESTS = ("^(TestReleaseLicenses|TestGoModuleReleaseTagsDocumented|TestQuickStartPreparesPostgresBeforeRunning|"
              "TestSkillQuickStartSelectsInstalledCLI|TestTypeScriptQuickStartCompilesGeneratedSources|"
              "TestSDKLocalEndpointsMatchScaffold|TestDartREADMEGeneratedClientQuickStart|"
@@ -680,9 +682,9 @@ def classify(names, full):
             continue
         elif name.endswith(".go") or name in SPLIT_EMBEDDED_INPUTS or INTEROP_TEMPLATE.fullmatch(name):
             go.append(name)
-        elif name in notices or name in MOBILE_EXAMPLES or name in {
-            "benchmark/compare/README.md", ".agents/skills/luxo/references/quick-start.md",
-        } or (
+        elif name in SKILL_GUIDES and Path(name).is_file() and not (Path(name).stat().st_mode & 0o111):
+            docs.append(name)
+        elif name in notices or name in MOBILE_EXAMPLES or name == "benchmark/compare/README.md" or (
             name.endswith(".md") and name.startswith(("README", "docs/"))
         ):
             docs.append(name)
