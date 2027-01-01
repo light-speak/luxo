@@ -63,14 +63,17 @@ func (c column[T]) get(slot binarySlot) []T {
 	return unsafe.Slice((*T)(slot.ref.data), int(slot.word))
 }
 
-func (c column[T]) read(r *Request, name string) ([]T, error) {
-	i := r.paramIndex(name)
-	if i >= 0 {
-		if v := c.get(r.native(i)); v != nil {
-			return v, nil
-		}
+func (c column[T]) read(r *Request, slot binarySlot, name string) ([]T, error) {
+	// A native column always has storage, even for an empty list.
+	// Only the manual setter can supply a typed nil slice.
+	if slot.kind == paramKind(c) && slot.ref.data != nil {
+		return c.get(slot), nil
 	}
-	return readParamObject[[]T](r, i, name)
+	v, ok := slot.manual(r).value.([]T)
+	if ok {
+		return v, nil
+	}
+	return nil, binaryValueError(name, slot.kind)
 }
 
 // StringData is paired only with String. Never hand a text pointer to a
@@ -117,13 +120,17 @@ func extraObject(value any) binarySlot {
 }
 
 func (slot binarySlot) object(r *Request) any {
+	return slot.manual(r).value
+}
+
+func (slot binarySlot) manual(r *Request) manualObject {
 	switch slot.kind {
 	case paramObject:
-		return r.paramSlots[0]
+		return manualObject{r.paramSlots[0]}
 	case paramExtraObject:
-		return (*manualObject)(slot.ref.data).value
+		return *(*manualObject)(slot.ref.data)
 	}
-	return nil
+	return manualObject{}
 }
 
 // Only requested by the dynamic stream adapter.

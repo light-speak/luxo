@@ -5,24 +5,23 @@ import (
 	"github.com/light-speak/luxo/pkg/ast"
 )
 
-// Only built-in find calls interpret unnamed values as a primary key.
-func findQueryMethod(call *ast.CallExpr) string {
-	var name string
-	switch target := call.Func.(type) {
-	case *ast.MemberExpr:
-		if target.DeclaredField || !target.Object.IsModelType() || target.Object.IsListType() {
-			return ""
-		}
-		name = target.Field
-	case *ast.Ident:
-		name = target.Name
-	}
+func isFindMethod(name string) bool {
 	switch name {
 	case "find", "findFirst", "findMany":
-		return name
-	default:
-		return ""
+		return true
 	}
+	return false
+}
+
+// Once the receiver and call site have been checked, a model find member
+// needs only the shared filter checks. Resolve its model scope for predicates
+// and for cache dependencies, even when there are no filter arguments.
+func (a *Analyzer) checkMemberFindArguments(call *ast.CallExpr, method string, scope *Scope) {
+	fields := scope
+	if needsFields := callNeedsModelFields(call.Args, true); needsFields || a.cacheModelReads != nil {
+		fields, _ = a.injectCRUDScope(call, scope, needsFields)
+	}
+	a.checkFindArguments(call, method, scope, fields, make([]*ResolvedType, len(call.Args)))
 }
 
 // Values and window arguments belong to the caller. Only where and order

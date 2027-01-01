@@ -217,8 +217,10 @@ func readFrame(r io.Reader, buf []byte, hdr *[4]byte) ([]byte, error) {
 }
 
 func readFrameSize(r io.Reader, hdr *[4]byte) (int, error) {
-	if _, err := io.ReadFull(r, hdr[:]); err != nil {
-		return 0, err
+	if n, err := r.Read(hdr[:]); n < len(hdr) {
+		if err := finishFramePart(r, hdr[:], n, err); err != nil {
+			return 0, err
+		}
 	}
 	size := binary.BigEndian.Uint32(hdr[:])
 	if size > maxFrameSize {
@@ -228,15 +230,32 @@ func readFrameSize(r io.Reader, hdr *[4]byte) (int, error) {
 }
 
 func readFrameBody(r io.Reader, buf []byte, size int) ([]byte, error) {
+	if size == 0 {
+		return buf[:0], nil
+	}
 	if size > cap(buf) {
 		buf = make([]byte, size)
 	} else {
 		buf = buf[:size]
 	}
-	if _, err := io.ReadFull(r, buf); err != nil {
-		return nil, err
+	if n, err := r.Read(buf); n < size {
+		if err := finishFramePart(r, buf, n, err); err != nil {
+			return nil, err
+		}
 	}
 	return buf, nil
+}
+
+// A short first read may be followed by more data. Preserve ReadFull's error
+// when only part of the frame header or body was available.
+func finishFramePart(r io.Reader, buf []byte, n int, err error) error {
+	if err == nil {
+		_, err = io.ReadFull(r, buf[n:])
+	}
+	if n > 0 && err == io.EOF {
+		return io.ErrUnexpectedEOF
+	}
+	return err
 }
 
 func oversizedReadFrame(size uint32) error {

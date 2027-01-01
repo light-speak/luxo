@@ -1,6 +1,12 @@
 package semantic
 
-import "testing"
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/light-speak/luxo/pkg/ast"
+)
 
 const guardedFindModel = `
 model Parcel @noTime {
@@ -158,4 +164,82 @@ fn byValue(input: Stage?): [Shipment] {
 }
 `))
 	})
+}
+
+func TestMemberFindPreservesCallerBindings(t *testing.T) {
+	const model = `model Entry @noTime { id: Int @id find: String score: Int }
+fn find(id: Int): Int { return id }
+`
+	result := analyze(t, model+`
+fn maybe(id: Int?): String {
+  if id != null { return Entry.find(id: id).find }
+  return ""
+}
+fn remaining(score: Int = 1): [Entry] {
+  return transaction {
+    val query = Entry.where(id: find(1))
+    query.findMany(where: score == score, limit: score)
+  }
+}
+`)
+	expectNoErrors(t, result)
+	if len(result.Warnings) != 1 || !strings.Contains(result.Warnings[0].Message, "ambiguous: 'score' == 'score'") {
+		t.Fatalf("unexpected filter warnings: %v", result.Warnings)
+	}
+}
+
+func TestMemberFindPreservesScopedCacheDependencies(t *testing.T) {
+	file := parseFileWithName(t, `
+model Item @noTime { id: Int @id score: Int scope high = where(score > 0) }
+api read(): Int @cache(policy: "preview") @scope(high) {
+  val query = Item.where(id > 0)
+  return query.findFirst()?.score ?: 0
+}
+api readOne(): Item? @cache(policy: "preview") { return Item.findFirst() }
+`, "test.luxo")
+	options := Options{CachePolicies: testCachePolicies(t, "1m")}
+	files := []*ast.File{file}
+	for range 2 {
+		result := AnalyzeWithOptions(files, options)
+		expectNoErrors(t, result)
+		want := []CacheDependency{{Kind: CacheModelDependency, Name: "Item"}}
+		for _, api := range result.Files[0].APIs {
+			if got := result.ExecutionCacheDependencies[api]; !slices.Equal(got, want) {
+				t.Fatalf("%s cache dependencies: got %v, want %v", api.Name, got, want)
+			}
+		}
+		files = result.Files
+	}
+}
+
+func TestMemberFindPreservesDiagnosticOrder(t *testing.T) {
+	owner := parseFileWithName(t, `model Entry @noTime { id: Int @id secret: String @encrypt }`, "origin/owner/model.luxo")
+	reader := parseFileWithName(t, `
+extend Entry { id: Int }
+api read(ids: [Int]): Int {
+  ids.forEach { Entry.findMany(secret: it, secret: "x") }
+  return 1
+}
+`, "origin/reader/api.luxo")
+	files := []*ast.File{owner, reader}
+	for range 2 {
+		result := AnalyzeModules(files)
+		want := []string{
+			"database query inside collection lambda",
+			"cross-module model 'Entry' can only use 'load', not 'findMany'",
+			"duplicate argument 'secret'",
+			"filter field 'secret' expects 'String', got 'Int'",
+			"@encrypt field 'secret' cannot be used in find filter",
+			"@encrypt field 'secret' cannot be used in find filter",
+		}
+		if len(result.Errors) != len(want) {
+			t.Fatalf("unexpected diagnostics: %v", result.Errors)
+		}
+		for i, message := range want {
+			if !strings.Contains(result.Errors[i].Message, message) {
+				t.Errorf("diagnostic %d: got %q, want %q", i, result.Errors[i].Message, message)
+			}
+		}
+		files = result.Files
+	}
 }
