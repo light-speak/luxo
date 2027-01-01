@@ -86,7 +86,7 @@ func benchmarkCacheResponseCall(b *testing.B, kind string, hit bool, run cacheRe
 		defer cancel()
 	}
 	binding := testResponseCache(b, policyBenchmarkBackend{hit: hit}, "test")
-	req := &Request{API: "cached", BinaryMode: true, binaryParams: []byte{1, 84, 0}, Buf: &ResponseBuf{B: make([]byte, 0, 16)}}
+	req := &Request{API: "cached", BinaryMode: true, binaryRequest: []byte{1, 84, 0}, Buf: &ResponseBuf{B: make([]byte, 0, 16)}}
 	execute := func() error { req.Buf.B = append(req.Buf.B, 84); return nil }
 	b.ReportAllocs()
 	for b.Loop() {

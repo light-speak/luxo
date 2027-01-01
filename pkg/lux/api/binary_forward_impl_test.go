@@ -34,10 +34,10 @@ func TestForwardListOnlyValidates(t *testing.T) {
 			if !bytes.Equal(body[2:], req.BinaryParams()) || !req.HasParam("items") || req.ParamIsNull("items") {
 				t.Fatal("lost the wire parameters")
 			}
-			if req.collections != nil {
+			if req.paramRefs[0].data != nil {
 				t.Fatal("forwarding materialized a list")
 			}
-			if err := rt.Registry.ParseBinaryRequestInto(body, &req); err != nil || req.collections == nil {
+			if err := rt.Registry.ParseBinaryRequestInto(body, &req); err != nil || req.paramRefs[0].data == nil {
 				t.Fatal("registry decode skipped an ordinary argument", err)
 			}
 		})
@@ -145,7 +145,7 @@ func TestForwardScalarAndExpandedMask(t *testing.T) {
 	var calls int
 	expanded := []byte{1, 9, 22}[:2]
 	raw := []byte{7, 1, 5, 0, 23}[:4]
-	req := Request{FieldMask: expanded, maskExpanded: true, binaryRequest: raw, binaryParams: raw[3:]}
+	req := Request{FieldMask: expanded, maskExpanded: true, binaryRequest: raw, paramOffset: 3}
 	f := ForwardHandlerFunc(func(ctx context.Context, f ForwardRequest) error {
 		calls++
 		if cap(f.Params) != len(f.Params) || cap(f.ExpandedMask) != len(f.ExpandedMask) {
@@ -168,7 +168,7 @@ func TestForwardScalarAndExpandedMask(t *testing.T) {
 		var full, fast Request
 		a := rt.Registry.ParseBinaryRequestInto(wire, &full)
 		b := rt.parseUnaryBinary(wire, &fast)
-		if fmt.Sprint(a) != fmt.Sprint(b) || fast.HasParam("name") != full.HasParam("name") || fast.ParamIsNull("name") != full.ParamIsNull("name") || fast.paramText != "" {
+		if fmt.Sprint(a) != fmt.Sprint(b) || fast.HasParam("name") != full.HasParam("name") || fast.ParamIsNull("name") != full.ParamIsNull("name") || fast.paramRefs[0].data != nil {
 			t.Fatalf("wire %x accepted inconsistently: %v, %v", wire, a, b)
 		}
 	}
@@ -291,8 +291,8 @@ func TestForwardDecimalWire(t *testing.T) {
 			wire = append(codec.AppendBytes(wire, []byte(value)), 0)
 			var a, b Request
 			full, forward := rt.Registry.ParseBinaryRequestInto(wire, &a), rt.parseUnaryBinary(wire, &b)
-			if fmt.Sprint(full) != fmt.Sprint(forward) || b.collections != nil {
-				t.Errorf("list=%t amount=%q: %v vs %v, materialized=%v", list, value, full, forward, b.collections != nil)
+			if fmt.Sprint(full) != fmt.Sprint(forward) || b.paramRefs[0].data != nil {
+				t.Errorf("list=%t amount=%q: %v vs %v, materialized=%v", list, value, full, forward, b.paramRefs[0].data != nil)
 			}
 		}
 	}

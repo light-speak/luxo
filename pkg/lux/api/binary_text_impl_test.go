@@ -35,8 +35,8 @@ func TestBinaryTextDescriptors(t *testing.T) {
 		if got, err := req.ParamString("p0"); err != nil || got != "保存" {
 			t.Fatal(got, err)
 		}
-		if cap(req.paramStrings) != 1 || req.binaryPlan.lookup.textCount != 2 {
-			t.Fatal("wrong number of reserved string slots")
+		if req.native(0).ref.data == nil || req.native(width-1).ref.data == nil || req.native(1).ref.data != nil {
+			t.Fatal("unexpected text storage")
 		}
 	}
 }

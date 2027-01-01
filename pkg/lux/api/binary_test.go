@@ -3065,7 +3065,7 @@ func TestStaticDecimalExponentCompatibility(t *testing.T) {
 
 // Inspect the actual decoder's result through the dynamic stream boundary.
 func readBinaryParam(buf []byte, off int, meta ParamMeta) (any, int, error) {
-	r := Request{binaryParams: buf}
+	r := Request{binaryRequest: buf}
 	d := binaryParamDecoder{buf: buf, off: off}
 	n, err := d.readParam(&r, 0, &meta)
 	return r.paramValue(0), n, err
@@ -3142,12 +3142,4 @@ func manualParamRequest(name string, value any) *Request {
 	req.SetBinaryParams([]string{name}, 1)
 	req.SetParamSlot(0, value)
 	return req
-}
-
-// Test-only inspection also serves the legacy decoder reference.
-func (r *Request) findParam(name string) (any, bool) {
-	if index := r.paramIndex(name); index >= 0 {
-		return r.paramValue(index), true
-	}
-	return nil, false
 }

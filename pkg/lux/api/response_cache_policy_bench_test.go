@@ -49,7 +49,7 @@ func benchmarkCompiledCachePolicy(b *testing.B, hit bool, variant string) {
 	if variant != "named" {
 		router.cacheBindings["cached"].plan.Load().policy = nil
 	}
-	req := &Request{API: "cached", BinaryMode: true, binaryParams: []byte{1, 84, 0},
+	req := &Request{API: "cached", BinaryMode: true, binaryRequest: []byte{1, 84, 0},
 		Buf: &ResponseBuf{B: make([]byte, 0, 16)}, responseCache: router.cacheBindings["cached"]}
 	execute := func() error { req.Buf.B = append(req.Buf.B, 84); return nil }
 	ctx := b.Context()

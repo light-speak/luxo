@@ -21,6 +21,7 @@ const (
 	staticRequestProjectionSHA = "5e977cca9dd55aff5c1c5a02a6a862c5b6c8ac21d275dd055c23cd893394f769"
 	staticLegacyFixtureName    = "request_legacy_reference_test.go"
 	staticLegacyFixtureSHA     = "7b9c4f7403501466b38d166e0c52b986c214a0c6e1ee3b26c6efe7a49d6251e5"
+	staticLegacyLookupSHA      = "4fd8f45179c83eab3733354a6ca96c843c8583c2eba86fc3f8ef236adc965fea"
 
 	staticParamSlotProjectionSHA = "21c8c795c292baf7ef5447f4db33fb9d2df71e0732e7256b13b8560a29463320"
 	staticParamSlotReferenceName = "request_value_reference_test.go"
@@ -68,7 +69,8 @@ const (
 	compactBenchmarkFingerprint = "\n" + benchlayout.APIStaticValueParamsProfile + "-overlay-v1 " +
 		staticValueFixtureName + "=" + staticValueProjectionSHA + " " + staticValueSourceSHA + " " +
 		staticRequestFixtureName + "=" + staticRequestProjectionSHA + " " + staticRequestSourceSHA + " " +
-		staticLegacyFixtureName + "=" + staticLegacyFixtureSHA +
+		staticLegacyFixtureName + "=" + staticLegacyFixtureSHA + " " +
+		staticLegacyFixtureName + "=" + staticLegacyLookupSHA +
 		"\n" + benchlayout.APIStaticParamSlotProfile + "-overlay-v1 " +
 		staticValueFixtureName + "=" + staticParamSlotProjectionSHA + " " + staticValueSourceSHA + " " +
 		staticParamSlotReferenceName + "=" + staticParamSlotReferenceSHA +
@@ -103,8 +105,9 @@ var compactBenchmarkFixtures = map[string][]pairedBenchmarkFixture{
 			functions: []string{benchlayout.APIStaticValueParams, "benchmarkStaticList", "benchmarkStaticValue"}},
 		{name: staticRequestFixtureName, sourceSHA: staticRequestSourceSHA, projectionSHA: staticRequestProjectionSHA,
 			imports: []string{`"encoding/json"`}, functions: []string{"staticValueRequest"}},
-		// The native build used the entire frozen previous reader without registering extra benchmarks.
-		{name: staticLegacyFixtureName, sourceSHA: staticLegacyFixtureSHA, projectionSHA: staticLegacyFixtureSHA},
+		// The typed request stores its legacy lookup with the frozen reader.
+		{name: staticLegacyFixtureName, sourceSHA: staticLegacyFixtureSHA,
+			alternateSourceSHAs: []string{staticLegacyLookupSHA}, wholeSource: true},
 	},
 	benchlayout.APIStaticParamSlotProfile: {
 		// Preserve both slot setters and the original benchmark source positions.

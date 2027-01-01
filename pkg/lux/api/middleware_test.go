@@ -288,7 +288,7 @@ func TestCacheKeyLargeMetadataAndModes(t *testing.T) {
 		}
 	}
 	jsonRequest := &Request{API: "cached", Params: map[string]json.RawMessage{}}
-	binaryRequest := &Request{API: "cached", BinaryMode: true, binaryParams: []byte{0}}
+	binaryRequest := &Request{API: "cached", BinaryMode: true, binaryRequest: []byte{0}}
 	if testCacheKey(t, jsonRequest) == testCacheKey(t, binaryRequest) {
 		t.Fatal("transport modes share an ambiguous cache entry")
 	}

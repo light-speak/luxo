@@ -164,3 +164,13 @@ func BenchmarkDefaultBinaryResponse(b *testing.B) {
 		}
 	}
 }
+
+func TestRouterOwnedBinary(t *testing.T) {
+	router := ownedIDRouter(t)
+	for _, id := range []int64{42, 255, 256, 1_000_000, -1} {
+		run := ownedIDCall(t, router, id)
+		if !run() || !run() {
+			t.Fatalf("id %d: materialized mutable headers during default handoff", id)
+		}
+	}
+}

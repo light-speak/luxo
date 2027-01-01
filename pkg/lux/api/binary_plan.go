@@ -17,14 +17,14 @@ type binaryAPIPlan struct {
 	checkRequired bool
 }
 
-// Small plans use offsets or a bounded hash table. A wide ordered range
-// needs only its base and count. Other wide plans use sorted field IDs.
+// Small plans use offsets or a bounded hash table. Equally spaced IDs need only
+// a base, count and signed stride. Irregular wide plans use a sorted index.
 type binaryParamLookup struct {
-	base      int
-	count     int32
-	textCount int32
-	slots     [32]uint8
-	index     []binaryParamIndex
+	base   int
+	count  int32
+	stride int32
+	slots  [32]uint8
+	index  []binaryParamIndex
 }
 
 func newBinaryParamLookup(params []ParamMeta) binaryParamLookup {
@@ -61,19 +61,18 @@ func newBinaryParamLookup(params []ParamMeta) binaryParamLookup {
 	return p
 }
 
-func (p *binaryParamLookup) countText(field *ParamMeta) {
-	if !field.IsList && (field.Type == "String" || field.Type == "Enum") {
-		p.textCount++
-	}
-}
-
 // Registered IDs fit in 31 bits. Their uniqueness bounds the number of
 // declaration slots by the same limit, independent of the host word size.
 type binaryParamIndex struct{ id, index int32 }
 
 func (p *binaryParamLookup) prepareWide(params []ParamMeta) {
-	if params[len(params)-1].FieldID-params[0].FieldID == len(params)-1 && orderedRange(params) {
-		p.base = params[0].FieldID
+	start, last := params[0].FieldID, params[len(params)-1].FieldID
+	step := params[1].FieldID - start
+	// Multiplication is bounded by 31-bit identifiers and lengths. Keep
+	// this check wide even when the host has 32-bit ints.
+	if int64(last-start) == int64(step)*int64(len(params)-1) && regularIDs(params, step) {
+		p.base = min(start, last)
+		p.stride = int32(step)
 		return
 	}
 	p.index = make([]binaryParamIndex, len(params))
@@ -99,9 +98,11 @@ func (p *binaryParamLookup) prepareWide(params []ParamMeta) {
 }
 
 // The endpoints alone cannot distinguish a permutation of the interior.
-func orderedRange(params []ParamMeta) bool {
-	for i := 1; i < len(params)-1; i++ {
-		if params[i].FieldID-params[0].FieldID != i {
+func regularIDs(params []ParamMeta, step int) bool {
+	expected := params[1].FieldID
+	for i := 2; i < len(params)-1; i++ {
+		expected += step
+		if params[i].FieldID != expected {
 			return false
 		}
 	}
@@ -131,13 +132,13 @@ func (p *binaryParamLookup) find(id int) int {
 func (p *binaryParamLookup) findWide(id int) int {
 	if p.base != 0 {
 		offset := uint(id) - uint(p.base)
-		if offset >= uint(p.count) {
-			return -1
+		if p.stride != 1 {
+			return p.widePosition(offset)
 		}
-		if p.index == nil {
+		if offset < uint(p.count) {
 			return int(offset)
 		}
-		return int(p.index[offset].index)
+		return -1
 	}
 	// IDs are unique, so stop on a match instead of looking for the
 	// first equal entry. Keep the request ID full-width on 64-bit hosts.
@@ -156,6 +157,29 @@ func (p *binaryParamLookup) findWide(id int) int {
 	return -1
 }
 
+// Irregular dense plans store the declaration order. For a progression
+// the remainder rejects IDs in holes before the slot is used.
+func (p *binaryParamLookup) widePosition(offset uint) int {
+	if p.stride == 0 {
+		if offset >= uint(p.count) {
+			return -1
+		}
+		return int(p.index[offset].index)
+	}
+	step := int(p.stride)
+	if step < 0 {
+		step = -step
+	}
+	pos := offset / uint(step)
+	if pos >= uint(p.count) || pos*uint(step) != offset {
+		return -1
+	}
+	if p.stride < 0 {
+		return int(p.count) - 1 - int(pos)
+	}
+	return int(pos)
+}
+
 func binaryParamHash(id int) uint32 { return uint32(id) * 0x9e3779b1 >> 27 }
 
 func (r *APIRegistry) refreshBinaryPlan(name string) {
@@ -170,13 +194,10 @@ func (r *APIRegistry) refreshBinaryPlan(name string) {
 	params := fields.params
 	plan := &binaryAPIPlan{name: name, registeredParams: fields, definition: r.apiDefinition(name), lookup: newBinaryParamLookup(params)}
 	plan.aligned = plan.definition != nil && len(plan.definition.Params) == len(params)
-	for i := range params {
-		plan.lookup.countText(&params[i])
-		if plan.aligned {
-			field := &plan.definition.Params[i]
-			plan.aligned = field.Name == params[i].Name
-			plan.checkRequired = plan.checkRequired || !field.HasDefault
-		}
+	for i := 0; plan.aligned && i < len(params); i++ {
+		field := &plan.definition.Params[i]
+		plan.aligned = field.Name == params[i].Name
+		plan.checkRequired = plan.checkRequired || !field.HasDefault
 	}
 	// A separately supplied schema can have a different order or length.
 	// Keep its name-based check even if the matching prefix has defaults.

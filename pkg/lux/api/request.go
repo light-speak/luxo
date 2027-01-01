@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -18,6 +19,7 @@ import (
 	"github.com/light-speak/luxo/pkg/lux/errors"
 	"github.com/light-speak/luxo/pkg/lux/jsonutil"
 	"github.com/light-speak/luxo/pkg/lux/selection"
+	"github.com/shopspring/decimal"
 )
 
 // bodyPool reuses byte buffers for reading request bodies.
@@ -159,24 +161,24 @@ type Request struct {
 	pageSizeSet   bool                       // true when pageSize was explicitly supplied
 	maskExpanded  bool                       // the canonical request body retains the wire mask
 
-	paramNames    []string // shared, not owned
-	paramText     string
-	paramStrings  []string
-	paramWords    [inlineParams]uint64
-	paramExtra    [inlineParams]uint32
-	paramKinds    [inlineParams]paramKind
-	paramOverflow []binarySlot
-	collections   *binaryCollections
+	ownedOverflow bool // storage may be shared by a copy of an owned request
 
-	// Manual setters and JSON preparation support heterogeneous values.
-	paramSlots   [inlineObjects]any
-	paramObjects *manualValues
+	paramNames    []string // shared, not owned
+	paramWords    [inlineParams]uint64
+	paramKinds    [inlineParams]paramKind
+	paramRefs     [inlineParams]payloadRef
+	paramOverflow []binarySlot
+	decimal       decimal.Decimal
+
+	// The heterogeneous Go setter can keep one manual value inline.
+	paramSlots [inlineObjects]any
 
 	// Canonical binary request bytes are prepared once at the transport edge.
 	// Gateways forward these slices directly without decoding and re-encoding.
 	binaryRequest []byte
-	binaryParams  []byte
-	binaryPlan    *binaryAPIPlan
+	paramOffset   int
+
+	binaryPlan *binaryAPIPlan
 }
 
 const (
@@ -412,7 +414,7 @@ func (r *Request) ParamString(name string) (string, error) {
 func (r *Request) ParamDateTime(name string) (time.Time, error) {
 	if r.Params == nil {
 		if i := r.nameIndex(name); i >= 0 {
-			if slot := r.native(i); slot.kind == paramDateTime {
+			if slot := r.native(i); slot.kind&paramTimeFlag != 0 {
 				return slot.timestamp(), nil
 			}
 			if v, ok := r.objectAt(i).(time.Time); ok {
@@ -485,7 +487,7 @@ func (r *Request) ParamIntArray(name string) ([]int64, error) {
 	if r.Params == nil {
 		if i := r.nameIndex(name); i >= 0 {
 			if slot := r.native(i); slot.kind == paramInts {
-				return r.collections.ints.get(slot.word), nil
+				return intsColumn.get(slot), nil
 			}
 			if list, ok := r.objectAt(i).([]int64); ok {
 				return list, nil
@@ -512,7 +514,7 @@ func (r *Request) ParamStringArray(name string) ([]string, error) {
 	if r.Params == nil {
 		if i := r.nameIndex(name); i >= 0 {
 			if slot := r.native(i); slot.kind == paramStrings {
-				return r.collections.texts.get(slot.word), nil
+				return textsColumn.get(slot), nil
 			}
 			if list, ok := r.objectAt(i).([]string); ok {
 				return list, nil
@@ -539,7 +541,7 @@ func (r *Request) ParamUUIDArray(name string) ([]uuid.UUID, error) {
 	if r.Params == nil {
 		if i := r.nameIndex(name); i >= 0 {
 			if slot := r.native(i); slot.kind == paramUUIDs {
-				return r.collections.uuids.get(slot.word), nil
+				return uuidsColumn.get(slot), nil
 			}
 			if list, ok := r.objectAt(i).([]uuid.UUID); ok {
 				return list, nil
@@ -586,7 +588,7 @@ func (r *Request) ParamMessage(name string, optional, nullable bool) ([]byte, bo
 		return nil, present, err
 	}
 	if slot := r.native(index); slot.kind == paramMessage {
-		return slot.byteRange(r), true, nil
+		return messageView.get(slot), true, nil
 	}
 	if v, ok := r.objectAt(index).(BinaryMessage); ok {
 		return v, true, nil
@@ -601,7 +603,7 @@ func (r *Request) ParamMessageArray(name string, optional, nullable bool) (Binar
 		return nil, present, err
 	}
 	if slot := r.native(index); slot.kind == paramMessages {
-		return r.collections.messages.get(slot.word), true, nil
+		return BinaryMessages(messagesColumn.get(slot)), true, nil
 	}
 	if v, ok := r.objectAt(index).(BinaryMessages); ok {
 		return v, true, nil
@@ -648,22 +650,61 @@ func (r *Request) SetBinaryParams(names []string, count int) {
 	r.Params = nil
 	r.paramNames = names[:min(max(count, 0), len(names))]
 	r.allocateParamOverflow(len(r.paramNames))
+	r.ownedOverflow = len(r.paramOverflow) > 0
 }
 
 // SetParamSlot sets a param value by index (binary mode).
 // If a slot already has a value, repeated calls accumulate into a slice.
 // This supports array params encoded as repeated field IDs (e.g. batchLoad keys).
 func (r *Request) SetParamSlot(index int, value any) {
-	if uint(index) < inlineParams && value != nil && r.paramSlots[0] == nil && r.paramKinds[index] <= paramObject && r.paramWords[index] == 0 {
-		r.markParamPresent(index)
-		r.paramSlots[0] = value
-		return
+	if uint(index) < inlineParams && value != nil && r.paramKinds[index] <= paramObject {
+		if r.paramSlots[0] == nil {
+			r.markParamPresent(index)
+			r.paramSlots[0] = value
+			return
+		}
+		if r.paramKinds[index] != paramObject {
+			switch v := value.(type) {
+			case string:
+				r.storeText(index, v)
+				return
+			case int64:
+				r.paramKinds[index], r.paramWords[index] = paramInt, uint64(v)
+				return
+			case time.Duration:
+				r.paramKinds[index], r.paramWords[index] = paramDuration, uint64(v)
+				return
+			case float64:
+				r.paramKinds[index], r.paramWords[index] = paramFloat, math.Float64bits(v)
+				return
+			case bool:
+				r.paramKinds[index] = paramBool
+				if v {
+					r.paramWords[index] = 1
+				}
+				return
+			}
+		}
 	}
+	r.updateParamSlot(index, value)
+}
+
+func (r *Request) updateParamSlot(index int, value any) {
 	if index < 0 || index >= inlineParams+len(r.paramOverflow) {
 		return
 	}
-	if value != nil && r.kindAt(index) > paramNull {
+	slot := r.native(index)
+	if value != nil && slot.kind > paramNull {
 		value = appendParamValue(r.paramValue(index), value)
+	}
+	if slot.kind == paramDecimal && slot.ref == (payloadRef{}) {
+		r.decimal = decimal.Decimal{}
+	}
+	// Manual construction can initialize a wide argument list in place.
+	// Replacing a prepared value must not edit another copy of the request.
+	if index >= inlineParams && (slot.kind != paramEmpty || r.binaryRequest != nil) {
+		r.paramOverflow = slices.Clone(r.paramOverflow)
+		r.ownedOverflow = true
 	}
 	r.storeObject(index, value)
 }
@@ -706,7 +747,7 @@ func (r *Request) BinaryRequest() []byte {
 
 // BinaryParams returns the canonical parameter fields including the end marker.
 func (r *Request) BinaryParams() []byte {
-	return r.binaryParams
+	return r.binaryRequest[r.paramOffset:]
 }
 
 // HasSeparateWireMask reports whether FieldMask contains a decoded or

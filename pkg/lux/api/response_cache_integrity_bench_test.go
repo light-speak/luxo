@@ -38,7 +38,7 @@ func BenchmarkCacheResponseIntegrity(b *testing.B) {
 			b.Run(fmt.Sprintf("%s/hit=%t", sample.name, hit), func(b *testing.B) {
 				backend := cacheIntegrityBackend{value: sample.value, hit: hit}
 				router := integrityCacheRouter(b, backend, sample.result, func(context.Context, *Request) error { return nil })
-				req := &Request{API: "cached", BinaryMode: true, binaryParams: []byte{0}, responseCache: router.cacheBindings["cached"],
+				req := &Request{API: "cached", BinaryMode: true, binaryRequest: []byte{0}, responseCache: router.cacheBindings["cached"],
 					Buf: &ResponseBuf{B: make([]byte, 0, len(sample.value))}}
 				execute := func() error { req.Buf.B = append(req.Buf.B, sample.value...); return nil }
 				b.ReportAllocs()

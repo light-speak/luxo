@@ -330,6 +330,7 @@ func TestProxyProtocolFailureStatus(t *testing.T) {
 				router.Schema = s
 				proxyTestRequire(t, router.Registry.RegisterSchemaAPIs(s))
 				router.HandleForward("parent", proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client}))
+				proxyTestRequire(t, router.Prepare())
 				body := []byte(`{"$api":"parent","$select":"id,children { id }"}`)
 				if binary {
 					var err error

@@ -117,6 +117,7 @@ func (r *APIRegistry) ParseBinaryRequest(body []byte) (*Request, error) {
 	if err := r.ParseBinaryRequestInto(body, req); err != nil {
 		return nil, err
 	}
+	req.ownedOverflow = len(req.paramOverflow) > 0
 	return req, nil
 }
 
@@ -179,7 +180,7 @@ func (r *APIRegistry) parseBinaryRequestInto(body []byte, req *Request, rpc bool
 		}
 	}
 	req.binaryRequest = body
-	req.binaryParams = params
+	req.paramOffset = off
 	req.maskExpanded = maskExpanded
 
 	return nil
@@ -303,10 +304,10 @@ type binaryParamDecoder struct {
 	buf        []byte
 	meta       []ParamMeta
 	off        int
-	textSet    bool
 	filtersSet bool
 	sortersSet bool
 	forward    bool
+	decimalSet bool
 }
 
 func (d *binaryParamDecoder) decode(req *Request) error {
@@ -1245,13 +1246,13 @@ func (d *binaryParamDecoder) readParam(req *Request, index int, meta *ParamMeta)
 		if d.forward {
 			n, err := validateForwardList(d.buf, d.off, *meta)
 			if err == nil {
-				req.setNative(index, paramForwarded, 0, 0)
+				req.setNative(index, paramForwarded, 0)
 			}
 			return n, err
 		}
-		slot, n, err := readBinaryList(d.buf, d.off, *meta, req.collectionStorage())
+		slot, n, err := readBinaryList(d.buf, d.off, *meta)
 		if err == nil {
-			req.setNative(index, slot.kind, slot.word, 0)
+			req.storeNative(index, slot)
 		}
 		return n, err
 	}
@@ -1269,14 +1270,14 @@ func (d *binaryParamDecoder) readParam(req *Request, index int, meta *ParamMeta)
 		if meta.Type == "Duration" {
 			kind = paramDuration
 		}
-		req.setNative(index, kind, uint64(v), 0)
+		req.setNative(index, kind, uint64(v))
 		return n, nil
 	case "Float":
 		v, n := codec.ReadFixed64(buf, off)
 		if n == 0 {
 			return 0, fmt.Errorf("param %s: truncated float", meta.Name)
 		}
-		req.setNative(index, paramFloat, math.Float64bits(v), 0)
+		req.setNative(index, paramFloat, math.Float64bits(v))
 		return n, nil
 	case "Boolean":
 		v, n := codec.ReadBool(buf, off)
@@ -1287,21 +1288,21 @@ func (d *binaryParamDecoder) readParam(req *Request, index int, meta *ParamMeta)
 		if v {
 			word = 1
 		}
-		req.setNative(index, paramBool, word, 0)
+		req.setNative(index, paramBool, word)
 		return n, nil
 	case "DateTime":
 		v, n := codec.ReadDateTime(buf, off)
 		if n <= 0 {
 			return 0, fmt.Errorf("param %s: invalid datetime", meta.Name)
 		}
-		req.setNative(index, paramDateTime, uint64(v.Unix()), uint32(v.Nanosecond()))
+		req.setTime(index, v)
 		return n, nil
 	case "UUID":
 		_, n := codec.ReadUUID(buf, off)
 		if n == 0 {
 			return 0, fmt.Errorf("param %s: truncated uuid", meta.Name)
 		}
-		req.setNative(index, paramUUID, uint64(off), uint32(n))
+		req.setNative(index, paramUUID, uint64(off))
 		return n, nil
 	case "String", "Enum", "Decimal":
 		return d.readText(req, index, meta)
@@ -1316,7 +1317,7 @@ func (d *binaryParamDecoder) readText(req *Request, index int, meta *ParamMeta) 
 	if d.forward {
 		n, err := validateForwardText(d.buf[d.off:], meta)
 		if err == nil {
-			req.setNative(index, paramForwarded, 0, 0)
+			req.setNative(index, paramForwarded, 0)
 		}
 		return n, err
 	}
@@ -1325,7 +1326,7 @@ func (d *binaryParamDecoder) readText(req *Request, index int, meta *ParamMeta) 
 		if n == 0 {
 			return 0, fmt.Errorf("param %s: truncated string", meta.Name)
 		}
-		d.storeText(req, index, v)
+		req.storeText(index, v)
 		return n, nil
 	}
 	if n == 0 {
@@ -1335,13 +1336,13 @@ func (d *binaryParamDecoder) readText(req *Request, index int, meta *ParamMeta) 
 	if err != nil {
 		return 0, fmt.Errorf("param %s: invalid decimal", meta.Name)
 	}
-	req.setNative(index, paramDecimal, ensureColumn(&req.collectionStorage().decimal).add(parsed), 0)
+	d.storeDecimal(req, index, parsed)
 	return n, nil
 }
 
 func (d *binaryParamDecoder) readData(req *Request, index int, meta *ParamMeta) (int, error) {
 	value, n := codec.ReadBytes(d.buf, d.off)
-	var kind paramKind
+	var kind column[byte]
 	switch meta.Type {
 	case "JSON":
 		if n == 0 {
@@ -1357,19 +1358,19 @@ func (d *binaryParamDecoder) readData(req *Request, index int, meta *ParamMeta) 
 			req.markParamNull(index)
 			return n, nil
 		}
-		kind = paramJSON
+		kind = jsonView
 	case "Bytes":
 		if n == 0 {
 			return 0, fmt.Errorf("param %s: truncated bytes", meta.Name)
 		}
-		kind = paramBytes
+		kind = byteView
 	default:
 		if n == 0 {
 			return 0, fmt.Errorf("param %s: truncated %s message", meta.Name, meta.TypeName)
 		}
-		kind = paramMessage
+		kind = messageView
 	}
-	req.setRange(index, kind, uint64(d.off+n-len(value)), value)
+	req.storeNative(index, kind.bind(value))
 	return n, nil
 }
 
@@ -1385,7 +1386,7 @@ func binaryListHeader(buf []byte, off int, meta *ParamMeta) (int, int, error) {
 	return count, off, nil
 }
 
-func readBinaryList(buf []byte, off int, meta ParamMeta, cols *binaryCollections) (binarySlot, int, error) {
+func readBinaryList(buf []byte, off int, meta ParamMeta) (binarySlot, int, error) {
 	start := off
 	count, off, err := binaryListHeader(buf, off, &meta)
 	if err != nil {
@@ -1395,38 +1396,27 @@ func readBinaryList(buf []byte, off int, meta ParamMeta, cols *binaryCollections
 	var end int
 	switch meta.Type {
 	case "Int":
-		slot.kind = paramInts
-		slot.word, end, err = ensureColumn(&cols.ints).store(readBinarySignedArray[int64](buf, off, count, meta.Name, "int"))
+		slot, end, err = intsColumn.store(readBinarySignedArray[int64](buf, off, count, meta.Name, "int"))
 	case "Duration":
-		slot.kind = paramDurations
-		slot.word, end, err = ensureColumn(&cols.durations).store(readBinarySignedArray[time.Duration](buf, off, count, meta.Name, "duration"))
+		slot, end, err = durationsColumn.store(readBinarySignedArray[time.Duration](buf, off, count, meta.Name, "duration"))
 	case "Float":
-		slot.kind = paramFloats
-		slot.word, end, err = ensureColumn(&cols.floats).store(readBinaryFloatArray(buf, off, count, meta))
+		slot, end, err = floatsColumn.store(readBinaryFloatArray(buf, off, count, meta))
 	case "DateTime":
-		slot.kind = paramTimes
-		slot.word, end, err = ensureColumn(&cols.times).store(readBinaryDateTimeArray(buf, off, count, meta))
+		slot, end, err = timesColumn.store(readBinaryDateTimeArray(buf, off, count, meta))
 	case "String", "Enum":
-		slot.kind = paramStrings
-		slot.word, end, err = ensureColumn(&cols.texts).store(readBinaryTextArray(buf, off, count, meta))
+		slot, end, err = textsColumn.store(readBinaryTextArray(buf, off, count, meta))
 	case "Decimal":
-		slot.kind = paramDecimals
-		slot.word, end, err = ensureColumn(&cols.decimals).store(readBinaryDecimalArray(buf, off, count, meta))
+		slot, end, err = decimalsColumn.store(readBinaryDecimalArray(buf, off, count, meta))
 	case "Boolean":
-		slot.kind = paramBools
-		slot.word, end, err = ensureColumn(&cols.flags).store(readBinaryBoolArray(buf, off, count, meta))
+		slot, end, err = flagsColumn.store(readBinaryBoolArray(buf, off, count, meta))
 	case "UUID":
-		slot.kind = paramUUIDs
-		slot.word, end, err = ensureColumn(&cols.uuids).store(readBinaryUUIDArray(buf, off, count))
+		slot, end, err = uuidsColumn.store(readBinaryUUIDArray(buf, off, count))
 	case "Bytes":
-		slot.kind = paramBlobs
-		slot.word, end, err = ensureColumn(&cols.blobs).store(readBinaryBlobArray(buf, off, count, meta))
+		slot, end, err = blobsColumn.store(readBinaryBlobArray(buf, off, count, meta))
 	case "JSON":
-		slot.kind = paramDocuments
-		slot.word, end, err = ensureColumn(&cols.documents).store(readBinaryJSONArray(buf, off, count, meta))
+		slot, end, err = documentsColumn.store(readBinaryJSONArray(buf, off, count, meta))
 	case "Model", "Sealed":
-		slot.kind = paramMessages
-		slot.word, end, err = ensureColumn(&cols.messages).store(readBinaryMessageArray(buf, off, count, meta))
+		slot, end, err = messagesColumn.store(readBinaryMessageArray(buf, off, count, meta))
 	default:
 		return binarySlot{}, 0, fmt.Errorf("param %s: unknown list type %s", meta.Name, meta.Type)
 	}

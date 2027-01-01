@@ -30,8 +30,8 @@ func TestCanonicalJSONWithoutSelectionUsesOneFrame(t *testing.T) {
 		allocs := testing.AllocsPerRun(100, func() {
 			err = registry.prepareJSONRequestWithMask(req, nil)
 		})
-		if err != nil || !bytes.Equal(req.binaryRequest, want) || !bytes.Equal(req.binaryParams, want[len(want)-1:]) || req.maskExpanded {
-			t.Fatalf("id %d: frame %x params %x want %x, expanded=%t, err=%v", id, req.binaryRequest, req.binaryParams, want, req.maskExpanded, err)
+		if err != nil || !bytes.Equal(req.binaryRequest, want) || !bytes.Equal(req.BinaryParams(), want[len(want)-1:]) || req.maskExpanded {
+			t.Fatalf("id %d: frame %x params %x want %x, expanded=%t, err=%v", id, req.binaryRequest, req.BinaryParams(), want, req.maskExpanded, err)
 		}
 		if allocs > 1 {
 			t.Errorf("id %d: got %v allocations for a header and terminator, want one frame", id, allocs)
@@ -69,13 +69,13 @@ func TestCanonicalJSONWithoutSelectionKeepsParameterOffsets(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, width := codec.ReadVarint(want, 0)
-			if !bytes.Equal(req.binaryRequest, want) || !bytes.Equal(req.binaryParams, want[width+1:]) || !bytes.Equal(previous, snapshot) {
+			if !bytes.Equal(req.binaryRequest, want) || !bytes.Equal(req.BinaryParams(), want[width+1:]) || !bytes.Equal(previous, snapshot) {
 				t.Fatalf("id %d, %d flags: frame, parameter offset or prior frame changed", id, count)
 			}
 			previous, snapshot = req.binaryRequest, bytes.Clone(req.binaryRequest)
 		}
 		req.Params["flags"] = json.RawMessage("[true, 0]")
-		if registry.prepareJSONRequest(req) == nil || req.binaryRequest != nil || req.binaryParams != nil || !bytes.Equal(previous, snapshot) {
+		if registry.prepareJSONRequest(req) == nil || req.binaryRequest != nil || req.BinaryParams() != nil || !bytes.Equal(previous, snapshot) {
 			t.Fatal("invalid input exposed a partial frame or modified an earlier request")
 		}
 	}
@@ -111,7 +111,7 @@ func TestCanonicalJSONMaskOwnership(t *testing.T) {
 			if err := registry.prepareJSONRequestWithMask(req, wire); err != nil {
 				t.Fatal(err)
 			}
-			if !bytes.Equal(req.binaryRequest, want) || !bytes.Equal(req.binaryParams, []byte{1, 1, 1, 0}) ||
+			if !bytes.Equal(req.binaryRequest, want) || !bytes.Equal(req.BinaryParams(), []byte{1, 1, 1, 0}) ||
 				!bytes.Equal(req.WireFieldMask(), original) || !bytes.Equal(req.FieldMask, effective) ||
 				req.maskExpanded != (wire != nil) || (mode != "owned" && !bytes.Equal(mask, original)) ||
 				(&req.binaryRequest[0] == &mask[0]) != (mode == "owned") {
@@ -716,7 +716,7 @@ func TestCanonicalJSONRejectsInvalidParamAfterFlags(t *testing.T) {
 		t.Fatalf("initial frame: %x, err=%v", req.binaryRequest, err)
 	}
 	req.Params["doc"] = json.RawMessage(`{"x":`)
-	if err := reg.prepareJSONRequest(req); err == nil || !strings.Contains(err.Error(), "param doc") || req.binaryParams != nil || req.binaryRequest != nil {
+	if err := reg.prepareJSONRequest(req); err == nil || !strings.Contains(err.Error(), "param doc") || req.BinaryParams() != nil || req.binaryRequest != nil {
 		t.Fatalf("invalid JSON retained a frame or lost its parameter name: %x, err=%v", req.binaryRequest, err)
 	}
 }
@@ -870,8 +870,8 @@ func assertCanonicalJSONParameter(t *testing.T, raw string, list bool, values []
 		expected.WriteBytes([]byte(value))
 	}
 	expected.WriteEnd()
-	if !bytes.Equal(req.binaryParams, expected.Bytes()) {
-		t.Fatalf("canonical parameter changed JSON tokens:\n got %.200q\nwant %.200q", req.binaryParams, expected.Bytes())
+	if !bytes.Equal(req.BinaryParams(), expected.Bytes()) {
+		t.Fatalf("canonical parameter changed JSON tokens:\n got %.200q\nwant %.200q", req.BinaryParams(), expected.Bytes())
 	}
 	if string(req.Params["value"]) != raw {
 		t.Fatal("request parameter was mutated")
@@ -899,6 +899,20 @@ func TestRawJSONArrayIndependentDepth(t *testing.T) {
 			if err != nil && !bytes.Equal(before, enc.Bytes()) {
 				t.Fatal("depth failure emitted partial array")
 			}
+		}
+	}
+}
+
+// An application may supply a larger effective mask to a hand-written JSON
+// handler. The receive bound applies only to actual Binary wire input.
+func TestPreparedJSONKeepsWideEffectiveMasks(t *testing.T) {
+	reg := slotRegistry(t, ParamMeta{Name: "text", FieldID: 1, Type: "String"})
+	req := Request{API: "read", Params: map[string]json.RawMessage{"text": json.RawMessage(`"typed"`)}}
+	for _, length := range []int{maxFieldMaskSize, maxFieldMaskSize + 1, 65536, 65537} {
+		req.FieldMask = make([]byte, length)
+		err := reg.prepareJSONRequestWithMask(&req, nil)
+		if err != nil || !bytes.Equal(req.BinaryParams(), []byte{1, 5, 't', 'y', 'p', 'e', 'd', 0}) {
+			t.Error(length, err)
 		}
 	}
 }

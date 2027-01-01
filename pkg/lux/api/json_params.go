@@ -60,7 +60,7 @@ func (r *APIRegistry) prepareJSONRequestWithMask(req *Request, wire []byte) erro
 	copy(request[len(prefix):paramOffset], mask)
 	copy(request, prefix)
 	req.binaryRequest = request
-	req.binaryParams = request[paramOffset:]
+	req.paramOffset = paramOffset
 	req.maskExpanded = wire != nil
 	return nil
 }
@@ -102,7 +102,14 @@ func (r *APIRegistry) encodeJSONRequestParams(req *Request, definition *schema.A
 				req.paramNames = r.ParamNames(req.API)
 				req.allocateParamOverflow(len(meta))
 			}
-			req.storeObject(i, value)
+			switch v := value.(type) {
+			case BinaryMessage:
+				req.storeNative(i, messageView.bind(v))
+			case BinaryMessages:
+				req.storeNative(i, messagesColumn.bind(v))
+			default:
+				req.markParamNull(i)
+			}
 		}
 	}
 	if len(req.Filters) > 0 {

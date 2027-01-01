@@ -40,6 +40,7 @@ type pairedBenchmarkFixture struct {
 	name, sourceSHA, projectionSHA string
 	alternateSourceSHAs            []string
 	compactProjection              bool
+	wholeSource                    bool
 	imports, functions             []string
 	variables                      []string
 	keepLines                      []benchmarkLineSpan
@@ -161,16 +162,21 @@ func (fixture pairedBenchmarkFixture) writeProjection(path, workspace string,
 		_, err := parseBenchmarkFixture(token.NewFileSet(), path, source)
 		return "", err
 	}
-	sourceSHA := sha256.Sum256(source)
-	if actual := hex.EncodeToString(sourceSHA[:]); actual != fixture.sourceSHA && !slices.Contains(fixture.alternateSourceSHAs, actual) {
+	sourceDigest := sha256.Sum256(source)
+	sourceSHA := hex.EncodeToString(sourceDigest[:])
+	if sourceSHA != fixture.sourceSHA && !slices.Contains(fixture.alternateSourceSHAs, sourceSHA) {
 		return "", errors.New("fixture does not match the verified source")
 	}
 	projected, err := render(path, source, fixture)
 	if err != nil {
 		return "", err
 	}
+	expectedProjectionSHA := fixture.projectionSHA
+	if fixture.wholeSource {
+		expectedProjectionSHA = sourceSHA
+	}
 	projectionSHA := sha256.Sum256(projected)
-	if hex.EncodeToString(projectionSHA[:]) != fixture.projectionSHA {
+	if hex.EncodeToString(projectionSHA[:]) != expectedProjectionSHA {
 		return "", errors.New("fixture does not match the verified projection")
 	}
 	output := filepath.Join(workspace, fixture.name)

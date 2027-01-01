@@ -3,144 +3,156 @@ package api
 import (
 	"encoding/json"
 	"time"
+	"unsafe"
 
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
 )
 
-// Lists and parsed decimals need GC-visible storage. Only requests with
-// these values allocate the table. A slot holds a typed column index.
-type binaryCollections struct {
-	ints      *binaryColumn[[]int64]
-	durations *binaryColumn[[]time.Duration]
-	floats    *binaryColumn[[]float64]
-	times     *binaryColumn[[]time.Time]
-	texts     *binaryColumn[[]string]
-	decimals  *binaryColumn[[]decimal.Decimal]
-	flags     *binaryColumn[[]bool]
-	uuids     *binaryColumn[[]uuid.UUID]
-	blobs     *binaryColumn[[][]byte]
-	documents *binaryColumn[[]json.RawMessage]
-	messages  *binaryColumn[BinaryMessages]
-	decimal   *binaryColumn[decimal.Decimal]
-	wide      *binaryColumn[[]byte]
-	used      bool
+// A native value is a scalar word or an owned Go slice/string descriptor.
+// The GC traces data even when this request is the last remaining reference.
+// Never store a uintptr, a pointer into a temporary slice header, a wire
+// length, or a caller-supplied kind in these descriptors.
+type payloadRef struct {
+	data unsafe.Pointer
 }
 
-func (c *binaryCollections) reset() {
-	if !c.used {
-		return
-	}
-	c.used = false
-	c.ints.reset()
-	c.durations.reset()
-	c.floats.reset()
-	c.times.reset()
-	c.texts.reset()
-	c.decimals.reset()
-	c.flags.reset()
-	c.uuids.reset()
-	c.blobs.reset()
-	c.documents.reset()
-	c.messages.reset()
-	c.decimal.reset()
-	c.wide.reset()
+type columnElement interface {
+	int64 | time.Duration | float64 | time.Time | string | decimal.Decimal |
+		bool | uuid.UUID | []byte | json.RawMessage | byte
 }
 
-func (c *binaryColumn[T]) reset() {
-	if c != nil {
-		*c = binaryColumn[T]{}
-	}
+// Each tag binds one Go element type to both sides of a descriptor.
+// A decoded list owns its elements. Byte views borrow the request buffer.
+// SliceData and Slice operate on exactly the same allocation, element type,
+// and Go length. Reading a slot never exposes spare capacity.
+type column[T columnElement] paramKind
+
+const (
+	intsColumn      = column[int64](paramInts)
+	durationsColumn = column[time.Duration](paramDurations)
+	floatsColumn    = column[float64](paramFloats)
+	timesColumn     = column[time.Time](paramTimes)
+	textsColumn     = column[string](paramStrings)
+	decimalsColumn  = column[decimal.Decimal](paramDecimals)
+	flagsColumn     = column[bool](paramBools)
+	uuidsColumn     = column[uuid.UUID](paramUUIDs)
+	blobsColumn     = column[[]byte](paramBlobs)
+	documentsColumn = column[json.RawMessage](paramDocuments)
+	messagesColumn  = column[[]byte](paramMessages)
+	byteView        = column[byte](paramBytes)
+	jsonView        = column[byte](paramJSON)
+	messageView     = column[byte](paramMessage)
+)
+
+func (c column[T]) bind(values []T) binarySlot {
+	return binarySlot{kind: paramKind(c), word: uint64(len(values)), ref: payloadRef{unsafe.Pointer(unsafe.SliceData(values))}}
 }
 
-func ensureColumn[T collectionValue](c **binaryColumn[T]) *binaryColumn[T] {
-	if *c == nil {
-		*c = new(binaryColumn[T])
-	}
-	return *c
-}
-
-func (r *Request) collectionStorage() *binaryCollections {
-	if r.collections == nil {
-		r.collections = new(binaryCollections)
-	}
-	r.collections.used = true
-	return r.collections
-}
-
-type collectionValue interface {
-	[]int64 | []time.Duration | []float64 | []time.Time | []string | []decimal.Decimal |
-		[]bool | []uuid.UUID | [][]byte | []json.RawMessage | BinaryMessages | decimal.Decimal | []byte
-}
-
-// The first value sits in its column. Extra descriptors are
-// only necessary for repeated types. Never reuse arrays owned by a caller.
-type binaryColumn[T collectionValue] struct {
-	first T
-	rest  []T
-}
-
-func (c *binaryColumn[T]) add(v T) uint64 {
-	if c.rest == nil {
-		c.first = v
-		c.rest = []T{} // Non-nil distinguishes an occupied column, including empty lists.
-		return 0
-	}
-	c.rest = append(c.rest, v)
-	return uint64(len(c.rest))
-}
-
-func (c *binaryColumn[T]) store(v T, end int, err error) (uint64, int, error) {
+func (c column[T]) store(values []T, end int, err error) (binarySlot, int, error) {
 	if err != nil {
-		return 0, 0, err
+		return binarySlot{}, 0, err
 	}
-	return c.add(v), end, nil
+	return c.bind(values), end, nil
 }
 
-func (c *binaryColumn[T]) get(index uint64) T {
-	if index == 0 {
-		return c.first
+func (c column[T]) get(slot binarySlot) []T {
+	if slot.kind != paramKind(c) {
+		return nil
 	}
-	return c.rest[index-1]
+	return unsafe.Slice((*T)(slot.ref.data), int(slot.word))
 }
 
-func readColumn[T collectionValue](r *Request, name string, kind paramKind, c *binaryColumn[T]) (T, error) {
-	index := r.paramIndex(name)
-	if index >= 0 {
-		if slot := r.native(index); slot.kind == kind {
-			return c.get(slot.word), nil
+func (c column[T]) read(r *Request, name string) ([]T, error) {
+	i := r.paramIndex(name)
+	if i >= 0 {
+		if v := c.get(r.native(i)); v != nil {
+			return v, nil
 		}
 	}
-	return readParamObject[T](r, index, name)
+	return readParamObject[[]T](r, i, name)
+}
+
+// StringData is paired only with String. Never hand a text pointer to a
+// mutable byte reader. The decoder copies wire text before binding it.
+func (r *Request) storeText(index int, text string) {
+	r.storeNative(index, binarySlot{kind: paramText, word: uint64(len(text)), ref: payloadRef{unsafe.Pointer(unsafe.StringData(text))}})
+}
+
+func (slot binarySlot) textValue() string {
+	if slot.kind != paramText {
+		return ""
+	}
+	return unsafe.String((*byte)(slot.ref.data), int(slot.word))
+}
+
+func (d *binaryParamDecoder) storeDecimal(r *Request, index int, v decimal.Decimal) {
+	if !d.decimalSet {
+		d.decimalSet = true
+		r.decimal = v
+		r.setNative(index, paramDecimal, 0)
+		return
+	}
+	p := new(decimal.Decimal)
+	*p = v
+	r.storeNative(index, binarySlot{kind: paramDecimal, ref: payloadRef{unsafe.Pointer(p)}})
+}
+
+func (slot binarySlot) decimalValue(r *Request) decimal.Decimal {
+	if slot.kind != paramDecimal {
+		return decimal.Decimal{}
+	}
+	if slot.ref.data == nil {
+		return r.decimal
+	}
+	return *(*decimal.Decimal)(slot.ref.data)
+}
+
+// An extension supplied by a Go caller might be a user-defined type.
+// Keep each extra value immutable so copies of the inline slots are independent.
+type manualObject struct{ value any }
+
+func extraObject(value any) binarySlot {
+	return binarySlot{kind: paramExtraObject, ref: payloadRef{unsafe.Pointer(&manualObject{value})}}
+}
+
+func (slot binarySlot) object(r *Request) any {
+	switch slot.kind {
+	case paramObject:
+		return r.paramSlots[0]
+	case paramExtraObject:
+		return (*manualObject)(slot.ref.data).value
+	}
+	return nil
 }
 
 // Only requested by the dynamic stream adapter.
-func (c *binaryCollections) value(slot binarySlot) any {
+func (slot binarySlot) collectionValue(r *Request) any {
 	switch slot.kind {
 	case paramInts:
-		return c.ints.get(slot.word)
+		return intsColumn.get(slot)
 	case paramDurations:
-		return c.durations.get(slot.word)
+		return durationsColumn.get(slot)
 	case paramFloats:
-		return c.floats.get(slot.word)
+		return floatsColumn.get(slot)
 	case paramTimes:
-		return c.times.get(slot.word)
+		return timesColumn.get(slot)
 	case paramStrings:
-		return c.texts.get(slot.word)
+		return textsColumn.get(slot)
 	case paramDecimals:
-		return c.decimals.get(slot.word)
+		return decimalsColumn.get(slot)
 	case paramBools:
-		return c.flags.get(slot.word)
+		return flagsColumn.get(slot)
 	case paramUUIDs:
-		return c.uuids.get(slot.word)
+		return uuidsColumn.get(slot)
 	case paramBlobs:
-		return c.blobs.get(slot.word)
+		return blobsColumn.get(slot)
 	case paramDocuments:
-		return c.documents.get(slot.word)
-	case paramMessages:
-		return c.messages.get(slot.word)
+		return documentsColumn.get(slot)
 	case paramDecimal:
-		return c.decimal.get(slot.word)
+		return slot.decimalValue(r)
+	case paramMessages:
+		return BinaryMessages(messagesColumn.get(slot))
 	}
 	return nil
 }

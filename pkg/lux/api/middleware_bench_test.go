@@ -27,7 +27,7 @@ func BenchmarkCacheRequestKey(b *testing.B) {
 	}{
 		{"jsonSmall", &Request{API: "cached", Params: map[string]json.RawMessage{"id": []byte("42")}}},
 		{"json72KiB", &Request{API: "cached", Params: map[string]json.RawMessage{"document": []byte(`"` + strings.Repeat("中文", 12288) + `"`)}}},
-		{"binarySmall", &Request{API: "cached", BinaryMode: true, binaryParams: []byte{1, 84, 0}}},
+		{"binarySmall", &Request{API: "cached", BinaryMode: true, binaryRequest: []byte{1, 84, 0}}},
 	} {
 		for _, previous := range []bool{true, false} {
 			b.Run(fmt.Sprintf("%s/previous=%t", sample.name, previous), func(b *testing.B) {
