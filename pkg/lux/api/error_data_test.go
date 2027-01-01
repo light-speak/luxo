@@ -330,14 +330,16 @@ func TestErrorTranslationPanicDiscardsPartialData(t *testing.T) {
 func TestDebugCausePanicIsIsolated(t *testing.T) {
 	router := NewRouter()
 	formatted := false
-	source := errors.BadRequest.WithCause(hostileErrorPanic{&formatted})
-	got := router.buildWireError(t.Context(), "", source)
-	if formatted || got.Code != 400 || got.Cause != "" {
-		t.Fatal("production mode evaluated private cause")
+	// All public fields have been written to the result before Cause.Error runs.
+	ctx := context.WithValue(t.Context(), traceKey{}, "pending-trace")
+	source := errors.BadRequest.WithData(uncheckedErrorData(`{"cause":"pending"}`)).WithCause(hostileErrorPanic{&formatted})
+	got := router.buildWireError(ctx, "", source)
+	if formatted || got.Code != 400 || got.Cause != "" || got.TraceID != "pending-trace" || string(got.Data) != `{"cause":"pending"}` {
+		t.Fatalf("production error changed public fields or evaluated private cause: %+v", got)
 	}
 	router.SetDevMode(true)
-	got = router.buildWireError(t.Context(), "", source)
-	if !formatted || got.Code != 500 || got.Message != "error.internal" || got.Data != nil || got.Cause != "" {
+	got = router.buildWireError(ctx, "", source)
+	if !formatted || got.Code != 500 || got.Name != "Internal" || got.TraceID != "" || got.Message != "error.internal" || got.Data != nil || got.Cause != "" {
 		t.Fatalf("debug cause panic escaped isolation: %+v", got)
 	}
 }
