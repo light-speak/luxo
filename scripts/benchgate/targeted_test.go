@@ -93,6 +93,55 @@ func TestConfirmationContextRequiresAllPrimaryMetrics(t *testing.T) {
 	}
 }
 
+func TestConfirmationTargetsIncludeMatcherDependencies(t *testing.T) {
+	const pkg = "pkg/lux/h2transport"
+	const short, long, sibling = "URI//-2", "URI///a%20b?q=1-2", "URI//?-2"
+	const after, before, detail = "Fixture/after-2", "Fixture/before-2", "Fixture/before/detail-2"
+	primary := writeRunInput(t, targetedPlatform+
+		targetedCSV(pkg, short, "+6%", "~", "~")+
+		targetedCSV(pkg, long, "~", "~", "~")+
+		targetedCSV(pkg, sibling, "~", "~", "~")+
+		targetedCSV(pkg, after, "+6%", "~", "~")+
+		targetedCSV(pkg, before, "~", "~", "~")+
+		targetedCSV(pkg, detail, "~", "~", "~")+
+		targetedCSV("pkg/lux/api", long, "~", "~", "~"))
+	var output strings.Builder
+	err := run([]string{"--confirmation-targets", primary}, &output)
+	want := ""
+	for _, name := range []string{after, before, detail, short, long} {
+		want += pkg + "\tBenchmark" + name + "\n"
+	}
+	if err != nil || output.String() != want {
+		t.Fatalf("target list = %q, want %q (error %v)", output.String(), want, err)
+	}
+	const clean = "~"
+	confirmation := targetedPlatform
+	for _, name := range []string{short, long, after, before, detail} {
+		confirmation += targetedCSV(pkg, name, clean, clean, clean)
+	}
+	args := []string{"--targeted-confirmation", primary, writeRunInput(t, confirmation)}
+	if err := run(args, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	args[2] = writeRunInput(t, strings.Replace(confirmation, targetedCSV(pkg, long, clean, clean, clean), "", 1))
+	if err := run(args, io.Discard); err == nil || !strings.Contains(err.Error(), "comparison sets differ") {
+		t.Fatalf("omitted matching descendant was not rejected: %v", err)
+	}
+}
+
+func TestConfirmationTargetsRejectUnusableMatcherDependency(t *testing.T) {
+	const pkg = "pkg/lux/h2transport"
+	const malformed = "URI/short/bad name-2"
+	path := writeRunInput(t, targetedPlatform+
+		targetedCSV(pkg, "URI/short-2", "+6%", "~", "~")+
+		targetedCSV(pkg, malformed, "~", "~", "~"))
+	var output strings.Builder
+	err := run([]string{"--confirmation-targets", path}, &output)
+	if err == nil || !strings.Contains(err.Error(), malformed) || output.Len() != 0 {
+		t.Fatalf("invalid matching descendant = %q, error = %v", output.String(), err)
+	}
+}
+
 func TestTargetedConfirmationRequiresContextButPreservesOriginalHits(t *testing.T) {
 	const pkg = "pkg/lux/api"
 	const before = "CanonicalJSONValue/list0/before-2"

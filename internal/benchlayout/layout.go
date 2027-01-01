@@ -80,3 +80,47 @@ func Companion(pkg, name string) string {
 	}
 	return ""
 }
+
+// BenchmarkLeaf identifies a measured row, including its Benchmark prefix and CPU suffix.
+type BenchmarkLeaf struct {
+	Package string
+	Name    string
+}
+
+// SelectedAncestor returns a shorter filter that would also run this row.
+// Go matches slash-delimited components, including empty ones in URI names.
+func (leaf BenchmarkLeaf) SelectedAncestor(leaves map[BenchmarkLeaf]bool) string {
+	for i := len(leaf.Name) - 1; i >= 0; i-- {
+		if leaf.Name[i] == '/' && leaves[BenchmarkLeaf{leaf.Package, leaf.Name[:i] + "-2"}] {
+			return leaf.Name[:i] + "-2"
+		}
+	}
+	return ""
+}
+
+// ExpandBenchmarkSelection includes measured descendants and reference fixtures.
+// Look up path components instead of comparing every pair in the inventory.
+// A newly selected fixture can itself select descendants, so repeat until stable.
+func ExpandBenchmarkSelection(leaves map[BenchmarkLeaf]bool) {
+	for changed := true; changed; {
+		changed = false
+		for leaf, selected := range leaves {
+			if !selected {
+				if leaf.SelectedAncestor(leaves) == "" {
+					continue
+				}
+				leaves[leaf] = true
+				changed = true
+			}
+			companion := Companion(leaf.Package, strings.TrimPrefix(leaf.Name, "Benchmark"))
+			if companion == "" {
+				continue
+			}
+			key := BenchmarkLeaf{leaf.Package, "Benchmark" + companion}
+			if keep, available := leaves[key]; available && !keep {
+				leaves[key] = true
+				changed = true
+			}
+		}
+	}
+}

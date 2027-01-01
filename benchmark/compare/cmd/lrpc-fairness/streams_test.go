@@ -14,6 +14,78 @@ import (
 	"github.com/light-speak/luxo/pkg/lux/schema"
 )
 
+// Hold the reserved unary slot across both subscriptions. Sequence 1 is
+// produced by the ticker, so the opening frame alone cannot satisfy this test.
+func TestActiveStreamsProgressDuringReservedCall(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cfg := configuration{MaxOpen: 3, UnaryReserve: 1, Streams: 2, StreamPeriod: 2 * time.Millisecond}
+	f, err := newFixture(cfg, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := f.close(); err != nil {
+			t.Error(err)
+		}
+	}()
+
+	done := make(chan error, 1)
+	go func() { done <- f.reservedCall(ctx) }()
+	defer func() {
+		close(f.reserve.release)
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := f.reserve.wait(ctx, 1, &capacityCheck{}); err != nil {
+		t.Fatal(err)
+	}
+	subs := make([]*rpc.Subscription, cfg.Streams)
+	for i := range subs {
+		subs[i], err = f.client.SubscribeContext(ctx, "", watchID, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer subs[i].Close()
+	}
+	for seq := range uint64(2) {
+		for i, sub := range subs {
+			select {
+			case frame, ok := <-sub.Messages():
+				if !ok {
+					t.Fatalf("stream %d ended at %d: %v", i+1, seq, sub.Err())
+				}
+				if _, err := readFrame(frame, seq, streamPayload); err != nil {
+					t.Fatalf("stream %d: %v", i+1, err)
+				}
+			case <-ctx.Done():
+				t.Fatalf("stream %d stalled at %d: %v", i+1, seq, ctx.Err())
+			}
+		}
+	}
+}
+
+func TestActiveWindowRequiresProgressFromEveryLease(t *testing.T) {
+	window := new(timingWindow)
+	window.start.Store(int64(time.Second))
+	window.end.Store(int64(time.Second + 70*time.Millisecond))
+	group := streamGroup{window: window, expectMessages: true}
+	for _, count := range []int{1, 0, 1} {
+		entry := &lease{cancel: func() {}, done: make(chan streamSamples, 1)}
+		samples := streamSamples{count: count}
+		for range count {
+			samples.histogram.Record(time.Millisecond)
+		}
+		entry.done <- samples
+		group.leases = append(group.leases, entry)
+	}
+	measured, err := group.close()
+	if measured.Count != 2 || err == nil || !strings.Contains(err.Error(), "active stream 2 delivered no timed messages in 70ms") {
+		t.Fatalf("missing per-stream progress diagnostic: %+v, %v", measured, err)
+	}
+}
+
 func TestStreamTerminationReportedDuringTeardown(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
