@@ -260,3 +260,39 @@ func TestBinaryGetterIntegerBoundaries(t *testing.T) {
 		}
 	}
 }
+
+// Field IDs and the zero terminator accept non-minimal varints. Once
+// decoded, the same ID cannot occur twice with different wire widths.
+func TestBinaryFieldIDWidths(t *testing.T) {
+	for _, id := range []int{1, 127, 128, 16383, 16384, codec.MaxParameterID} {
+		reg := slotRegistry(t, ParamMeta{FieldID: id, Name: "value", Type: "Int"})
+		canonical := codec.AppendVarint(nil, uint64(id))
+		extended := slices.Clone(canonical)
+		extended[len(extended)-1] |= 0x80
+		extended = append(extended, 0)
+		var req Request
+		for _, encoded := range [][]byte{canonical, extended} {
+			body := append([]byte{1, 0}, encoded...)
+			body = codec.AppendSvarint(body, -1_000_000)
+			if err := reg.ParseBinaryRequestInto(append(body, 0x80, 0), &req); err != nil {
+				t.Fatalf("field %d (%x): %v", id, encoded, err)
+			}
+			if v, err := req.ParamInt("value"); err != nil || v != -1_000_000 {
+				t.Fatalf("field %d (%x): got %d, %v", id, encoded, v, err)
+			}
+			for _, invalid := range []struct {
+				tail []byte
+				want string
+			}{
+				{append(slices.Clone(canonical), 2, 0), "duplicate param field ID"},
+				{[]byte{0x80}, "truncated param field ID"},
+				{[]byte{0x80, 0, 1}, "trailing bytes after param terminator"},
+			} {
+				err := reg.ParseBinaryRequestInto(append(body, invalid.tail...), &req)
+				if err == nil || !strings.Contains(err.Error(), invalid.want) || req.HasParam("value") {
+					t.Fatalf("field %d (%x) followed by %x: %v", id, encoded, invalid.tail, err)
+				}
+			}
+		}
+	}
+}
