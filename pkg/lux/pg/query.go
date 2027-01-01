@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/light-speak/luxo/pkg/lux"
 	"github.com/light-speak/luxo/pkg/lux/errors"
 )
@@ -85,10 +84,8 @@ func (q *queryReader[T]) AllWithCount(ctx context.Context) ([]*T, int64, error) 
 func (q *queryReader[T]) allWithCount(ctx context.Context, limit, offset int) ([]*T, int64, error) {
 	selectSQL, selectArgs := lux.BuildSelectSQL(q.table, q.fields, q.conds, q.orderBy, limit, offset)
 	countSQL, countArgs := lux.BuildCountSQL(q.table, q.conds)
-	switch q.db.conn.(type) {
-	case *pgxpool.Pool:
-		// Only explicitly pooled connections may execute independent queries.
-	default:
+	// Only explicitly pooled connections may execute independent queries.
+	if _, owned := q.db.ownedPool(); !owned {
 		return q.allWithCountInTransaction(ctx, selectSQL, selectArgs, countSQL, countArgs)
 	}
 	return q.allWithCountFromPool(ctx, selectSQL, selectArgs, countSQL, countArgs)

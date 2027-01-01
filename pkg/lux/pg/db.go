@@ -76,7 +76,14 @@ func NewDBWithConfig(ctx context.Context, connString string, cfg lux.DBConfig) (
 	if cfg.DebugSQL {
 		return NewDBFromPool(pool), nil
 	}
-	return &DB{pool: pool, conn: pool}, nil
+	// An owned pool has a fixed execution mode. Exec and simple protocol
+	// send values without a server-provided parameter type.
+	switch poolCfg.ConnConfig.DefaultQueryExecMode {
+	case pgx.QueryExecModeCacheStatement, pgx.QueryExecModeCacheDescribe, pgx.QueryExecModeDescribeExec:
+		return &DB{pool: pool, conn: pool}, nil
+	default:
+		return &DB{pool: pool, conn: untypedPool{pool}}, nil
+	}
 }
 
 // NewDBFromPool creates a DB from an existing pgxpool.Pool.
@@ -86,6 +93,21 @@ func NewDBFromPool(pool *pgxpool.Pool) *DB {
 }
 
 type observedPool struct{ *pgxpool.Pool }
+
+// Like an ordinary owned pool, untypedPool supports independent queries.
+// Keep it distinct from observedPool, which must preserve per-query hooks.
+type untypedPool struct{ *pgxpool.Pool }
+
+func (db *DB) ownedPool() (*pgxpool.Pool, bool) {
+	switch pool := db.conn.(type) {
+	case *pgxpool.Pool:
+		return pool, true
+	case untypedPool:
+		return pool.Pool, true
+	default:
+		return nil, false
+	}
+}
 
 // Close closes the underlying connection pool.
 func (db *DB) Close() {

@@ -31,6 +31,7 @@ const codegenHandlerQueryContractsSHA = "c6afcdfac64cca300ca2c8092d9d855a47bfb73
 const codegenHandlerAggregateLoadSHA = "3739c5b296fa68f2eeadfcc1da16a70d298c955975da62dea14be8c44eb9405b"
 const codegenHandlerExtendedResolverSHA = "e197840c3b0ee934f96e5d0d24ef0636e77466b31a504edb2a8f4d82e058e252"
 const codegenHandlerProjectionIndexSHA = "636747e9f3602c0f5785895d20f3ac43d4f922850d389d7683a95ca58b3f1026"
+const codegenHandlerKeyBatchSHA = "5bbeac05b1227e7d7599d62c8fa3bc6f988319878ba8345790217eeab37276c5"
 const codegenHandlerProjectionSHA = "3f09b46520e282f1c7b0b88864b43413767f02457e85a8ed7919034af2ebac73"
 const codegenAuthSourceSHA = "aabfc4d4e76aa8a7e69721b62ce9c278f52b5f73404b958c77ffa6ba245a5758"
 const codegenAuthWireSHA = "e372bc6f0bdda1eb10c9eb19ed827eebdc76455494bdff4de4e089e47f06ab45"
@@ -40,7 +41,7 @@ const codegenAuthProjectionSHA = "d1820367c0d22379726407530f5fbc171957069f40f2d7
 
 const sealedCompilerFixtureBindings = "\ncodegen-find-read-overlay-v1 codegen_bench_test.go=e78e8f6209b54ea83f55f336b46451625877d09e3017c0467caf25c852461a73 bca2f8c336051736ebb635ab0217f9c865e8551cd2126c1af5e706ffee2243d7" +
 	"\ncodegen-find-read-overlay-v1 compile_test.go=" + codegenCompileProjectionSHA + " " + codegenCompileSourceSHA + " " + codegenCompileEncryptionSHA + " " + codegenCompileSyntaxSHA + " " + codegenCompilePaginationSHA + " " + codegenCompileScopeSHA + " " + codegenCompileAutomaticColumnsSHA + " " + codegenCompileExplicitKeysSHA + " " + codegenCompileScopeBlocksSHA + " " + codegenCompileTimeNamespaceSHA +
-	"\ncodegen-find-read-overlay-v1 handler_test.go=" + codegenHandlerProjectionSHA + " " + codegenHandlerSourceSHA + " " + codegenHandlerLocalLimitSHA + " " + codegenHandlerWireSHA + " " + codegenHandlerSyntaxSHA + " " + codegenHandlerAutomaticColumnsSHA + " " + codegenHandlerWriteValidationSHA + " " + codegenHandlerExplicitKeysSHA + " " + codegenHandlerTransactionCallsSHA + " " + codegenHandlerQueryContractsSHA + " " + codegenHandlerAggregateLoadSHA + " " + codegenHandlerExtendedResolverSHA + " " + codegenHandlerProjectionIndexSHA +
+	"\ncodegen-find-read-overlay-v1 handler_test.go=" + codegenHandlerProjectionSHA + " " + codegenHandlerSourceSHA + " " + codegenHandlerLocalLimitSHA + " " + codegenHandlerWireSHA + " " + codegenHandlerSyntaxSHA + " " + codegenHandlerAutomaticColumnsSHA + " " + codegenHandlerWriteValidationSHA + " " + codegenHandlerExplicitKeysSHA + " " + codegenHandlerTransactionCallsSHA + " " + codegenHandlerQueryContractsSHA + " " + codegenHandlerAggregateLoadSHA + " " + codegenHandlerExtendedResolverSHA + " " + codegenHandlerProjectionIndexSHA + " " + codegenHandlerKeyBatchSHA +
 	"\ncodegen-numeric-range-overlay-v1 compile_auth_test.go=" + codegenAuthProjectionSHA + " " + codegenAuthSourceSHA + " " + codegenAuthWireSHA + " " + codegenAuthSyntaxSHA + " " + codegenAuthFixtureBatchSHA +
 	"\ncodegen-numeric-range-overlay-v1 numeric_literal_bench_test.go=7e978e414df41e93ff919b0396f81cdbd83ff3adaa4623881b40aff156762129 8f95bd3b1454ad4f190459b2a3184722ef7eef6717e53723ca8be5935e4ce05a" +
 	"\ncodegen-numeric-range-overlay-v1 numeric_range_bench_test.go=e9c98c6cbdda0c1470ee30911b8825c935de96058689a30dfbdfe7350ac168ed e5068c469e3d1a2dd2472dc048ed2a6b19f2cfbecb7a351677e34229a2bda666" +
@@ -52,7 +53,7 @@ var codegenFindReadFixtures = []pairedBenchmarkFixture{
 		imports: []string{"\"testing\"", "\"github.com/light-speak/luxo/pkg/ast\""}, functions: []string{"BenchmarkFindRead"}},
 	{name: "compile_test.go", sourceSHA: codegenCompileSourceSHA, alternateSourceSHAs: []string{codegenCompileEncryptionSHA, codegenCompileSyntaxSHA, codegenCompilePaginationSHA, codegenCompileScopeSHA, codegenCompileAutomaticColumnsSHA, codegenCompileExplicitKeysSHA, codegenCompileScopeBlocksSHA, codegenCompileTimeNamespaceSHA}, projectionSHA: codegenCompileProjectionSHA,
 		imports: []string{"\"strings\"", "\"github.com/light-speak/luxo/pkg/ast\""}, functions: []string{"newCompiler"}},
-	{name: "handler_test.go", sourceSHA: codegenHandlerSourceSHA, alternateSourceSHAs: []string{codegenHandlerLocalLimitSHA, codegenHandlerWireSHA, codegenHandlerSyntaxSHA, codegenHandlerAutomaticColumnsSHA, codegenHandlerWriteValidationSHA, codegenHandlerExplicitKeysSHA, codegenHandlerTransactionCallsSHA, codegenHandlerQueryContractsSHA, codegenHandlerAggregateLoadSHA, codegenHandlerExtendedResolverSHA, codegenHandlerProjectionIndexSHA},
+	{name: "handler_test.go", sourceSHA: codegenHandlerSourceSHA, alternateSourceSHAs: []string{codegenHandlerLocalLimitSHA, codegenHandlerWireSHA, codegenHandlerSyntaxSHA, codegenHandlerAutomaticColumnsSHA, codegenHandlerWriteValidationSHA, codegenHandlerExplicitKeysSHA, codegenHandlerTransactionCallsSHA, codegenHandlerQueryContractsSHA, codegenHandlerAggregateLoadSHA, codegenHandlerExtendedResolverSHA, codegenHandlerProjectionIndexSHA, codegenHandlerKeyBatchSHA},
 		projectionSHA: codegenHandlerProjectionSHA, compactProjection: true,
 		imports: []string{"\"github.com/light-speak/luxo/pkg/ast\"", "\"github.com/light-speak/luxo/pkg/token\""}, functions: []string{"testModel", "testField", "directive"}},
 }

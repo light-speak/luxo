@@ -1,6 +1,134 @@
 package codegen
 
-import "testing"
+import (
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func TestGeneratedUUIDComputedAggregateBatch(t *testing.T) {
+	generated := generateCompilationFixture(t, `
+model MetricLine @soft @noTime { id: Int @id ledgerId: UUID amount: Int }
+model MetricLedger @noTime {
+  id: UUID @id
+  lines: [MetricLine] @by(id -> ledgerId)
+  val count: Int get @count(lines)
+  val total: Int get @sum(lines.amount)
+}
+`, StableIDs{ModelFields: map[string]map[string]int{
+		"MetricLedger": {"id": 1, "lines": 2, "count": 3, "total": 4},
+		"MetricLine":   {"id": 1, "ledgerId": 2, "amount": 3, "deletedAt": 4},
+	}})
+	source := string(generated.Files["handler.gen.go"])
+	const suffix = ` FROM "metric_lines" WHERE "ledger_id" = ANY($1) AND "deleted_at" IS NULL GROUP BY "ledger_id"`
+	for _, want := range []string{
+		`keys := make([]uuid.UUID, 0, len(items))`,
+		`rows, err := app.DB.QueryRawUUIDBatch(ctx, query, keys)`,
+		`if !(wanted[0] && wanted[1]) {`,
+		`columns := [...]string{"SELECT \"ledger_id\"", ", 0::bigint", ", 0::bigint", `,
+		`columns[1] = ", COUNT(*)::bigint"`,
+		`columns[2] = ", COALESCE(SUM(\"amount\"), 0)::bigint"`,
+		suffix,
+		strconv.Quote(suffix),
+	} {
+		if !strings.Contains(source, want) {
+			t.Errorf("UUID computed batch is missing %q", want)
+		}
+	}
+	if strings.Contains(source, DriverPG.DriverImport()) {
+		t.Error("UUID computed batch through the database method must omit the unused driver import")
+	}
+	if !t.Failed() {
+		runGeneratedCompilation(t, generated, uuidComputedAggregateBatchAssertions)
+	}
+}
+
+const uuidComputedAggregateBatchAssertions = `package generated
+
+import (
+	"net/url"
+	"os"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/light-speak/luxo/pkg/lux"
+	"github.com/light-speak/luxo/pkg/lux/pg"
+	"github.com/light-speak/luxo/pkg/lux/selection"
+)
+
+func TestUUIDComputedAggregateBatch(t *testing.T) {
+	connection := os.Getenv("LUXO_TEST_DATABASE_URL")
+	if connection == "" {
+		t.Skip("requires an isolated LUXO_TEST_DATABASE_URL")
+	}
+	setup := openUUIDAggregateFixtureDB(t, connection, "cache_statement")
+	if _, err := pg.Exec(t.Context(), setup, "CREATE TABLE metric_lines (id bigint PRIMARY KEY, ledger_id uuid NOT NULL, amount bigint NOT NULL, deleted_at timestamptz);"+
+		"INSERT INTO metric_lines VALUES "+
+		"(1,'00000000-0000-0000-0000-000000000000',5,NULL),"+
+		"(2,'00000000-0000-0000-0000-000000000000',3,NULL),"+
+		"(3,'00000000-0000-0000-0000-000000000000',900,now()),"+
+		"(4,'00000000-0000-0000-0000-000000000002',700,now())"); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []struct{ name, value string }{
+		{"default", "cache_statement"}, {"exec", "exec"}, {"simple_protocol", "simple_protocol"},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			db := setup
+			if mode.value != "cache_statement" {
+				db = openUUIDAggregateFixtureDB(t, connection, mode.value)
+			}
+			checkUUIDAggregateResults(t, NewFromDB(db))
+		})
+	}
+}
+
+func openUUIDAggregateFixtureDB(t *testing.T, connection, mode string) *pg.DB {
+	t.Helper()
+	parsed, err := url.Parse(connection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := parsed.Query()
+	params.Set("default_query_exec_mode", mode)
+	parsed.RawQuery = params.Encode()
+	db, err := pg.NewDBWithConfig(t.Context(), parsed.String(), lux.DBConfig{Pool: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Close)
+	return db
+}
+
+func checkUUIDAggregateResults(t *testing.T, app *App) {
+	t.Helper()
+	keys := []uuid.UUID{uuid.Nil, {15: 1}, uuid.Nil, {15: 2}}
+	counts := []int64{2, 0, 2, 0}
+	for _, test := range []struct {
+		name string
+		fields []*selection.Field
+		totals []int64
+	}{
+		{"partial", []*selection.Field{{Name: "count"}}, []int64{-2, -3, -4, -5}},
+		{"full", nil, []int64{8, 0, 8, 0}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			rows := make([]*MetricLedger, len(keys))
+			for i, key := range keys {
+				rows[i] = &MetricLedger{Id: key, Count: -1, Total: -2-int64(i)}
+			}
+			if err := resolveMetricLedgerComputedFields(t.Context(), app, rows, test.fields); err != nil {
+				t.Fatal(err)
+			}
+			for i, row := range rows {
+				if row.Id != keys[i] || row.Count != counts[i] || row.Total != test.totals[i] {
+					t.Errorf("row %d: got %s/count=%d/total=%d, want %s/count=%d/total=%d", i, row.Id, row.Count, row.Total, keys[i], counts[i], test.totals[i])
+				}
+			}
+		})
+	}
+}
+`
 
 func TestGeneratedComputedAggregateSelection(t *testing.T) {
 	runGeneratedFixture(t, `

@@ -44,16 +44,25 @@ func TestNativeStreamNeverRegistersUnaryHandler(t *testing.T) {
 }
 
 func TestModelOnlyModuleRetainsInternalSelectors(t *testing.T) {
-	model := &ast.ModelDecl{Name: "Post", Fields: []*ast.FieldDecl{{Name: "id", Type: &ast.TypeRef{Name: "Int"}, Directives: []*ast.Directive{{Name: "id"}}}}}
-	result := buildResult(&ast.File{Models: []*ast.ModelDecl{model}, Extends: []*ast.ExtendDecl{{Name: "User", Fields: []*ast.FieldDecl{{Name: "name", Type: &ast.TypeRef{Name: "String"}}}}}})
+	model := &ast.ModelDecl{Name: "Post", Fields: []*ast.FieldDecl{
+		{Name: "id", Type: &ast.TypeRef{Name: "Int"}, Directives: []*ast.Directive{{Name: "id"}}},
+		{Name: "userId", Type: &ast.TypeRef{Name: "Int"}},
+	}}
+	result := buildResult(&ast.File{Models: []*ast.ModelDecl{model}, Extends: []*ast.ExtendDecl{{Name: "User", Fields: []*ast.FieldDecl{
+		{Name: "name", Type: &ast.TypeRef{Name: "String"}},
+		{Name: "posts", Type: &ast.TypeRef{Name: "Post", IsList: true}},
+	}}}})
 	source := string(generateHandlerFile(result, "luxo", nil))
-	for _, want := range []string{"func selectPostSQLColumns(", "func selectUserSQLColumns("} {
+	for _, want := range []string{"func selectPostSQLColumns(", "func selectUserSQLColumns(", `app.DB.QueryIntBatch(ctx, scanPost, "\"posts\"", fields, "\"user_id\"", keys)`} {
 		if !strings.Contains(source, want) {
 			t.Fatalf("model-only module omitted %s", want)
 		}
 	}
 	if strings.Contains(source, "handleCreate") {
 		t.Fatal("model-only module exposed implicit CRUD")
+	}
+	if strings.Contains(source, DriverPG.DriverImport()) || strings.Contains(source, `"github.com/light-speak/luxo/pkg/lux"`) {
+		t.Fatal("plain resolver must omit unused database and condition packages")
 	}
 }
 
@@ -342,8 +351,8 @@ func TestGenerateBatchLoadHandlersUsesCanonicalListAndSelection(t *testing.T) {
 	if !strings.Contains(code, `fields := selectUserSQLColumns(req.Select)`) {
 		t.Errorf("batch handler must map the decoded recursive selection to SQL columns:\n%s", code)
 	}
-	if !strings.Contains(code, `app.DB.QueryRows(ctx, scanUser, query, args...)`) {
-		t.Errorf("batch handler must use the Go 1.27 generic database method and concrete scanner:\n%s", code)
+	if !strings.Contains(code, `rows, err := app.DB.QueryIntBatch(ctx, scanUser, "\"users\"", fields, "\"id\"", keys)`) {
+		t.Errorf("batch handler must use the database key batch query and concrete scanner:\n%s", code)
 	}
 	if strings.Contains(code, `fieldMask := codec.SelectionMaskFields(req.FieldMask)`) {
 		t.Errorf("batch handler must not flatten the recursive selection before resolving relation keys:\n%s", code)
@@ -365,7 +374,7 @@ func TestGenerateBatchLoadHandlersSupportsUUID(t *testing.T) {
 	code := b.String()
 	for _, check := range []string{
 		`ParamUUIDArray("keys")`,
-		`lux.NewUUIDField("\"id\"").In(keys...)`,
+		`app.DB.QueryUUIDBatch(ctx, scanAccount, "\"accounts\"", fields, "\"id\"", keys)`,
 		`Name: "keys", Type: "UUID", IsList: true`,
 	} {
 		if !strings.Contains(code, check) {
@@ -420,6 +429,9 @@ func TestGenerateRemoteNamedLoadHandlers(t *testing.T) {
 			t.Errorf("remote load handler missing %q:\n%s", check, code)
 		}
 	}
+	if strings.Contains(code, "app.DB.QueryIntBatch(") || strings.Contains(code, "app.DB.QueryStringBatch(") {
+		t.Fatal("composite remote load must preserve exact key tuples")
+	}
 }
 
 func TestGenerateRemoteNamedLoadHandlersSkipsUnknownModel(t *testing.T) {
@@ -456,8 +468,7 @@ func TestGenerateRemoteNamedLoadHandlerSingleSoftKey(t *testing.T) {
 	generateRemoteNamedLoadHandler(&b, model, call)
 	out := b.String()
 	for _, want := range []string{
-		`lux.NewStringField("\"email\"").In(emailKeys...)`,
-		`lux.NewTimeField("\"deleted_at\"").IsNull()`,
+		`app.DB.QueryStringBatch(ctx, scanUser, "\"users\"", fields, "\"email\"", emailKeys, lux.NewTimeField("\"deleted_at\"").IsNull())`,
 		"resolveUserComputed(ctx, app, rows, req.FieldMask)",
 		"resolveUserListRelations(ctx, app, rows, req.Select)",
 		"key := row.Email",
@@ -515,6 +526,9 @@ func TestGenerateFederationResolversUsesCanonicalListAndSelection(t *testing.T) 
 	if !strings.Contains(code, `fields = append(fields, "\"user_id\"")`) {
 		t.Errorf("resolver must select its grouping key:\n%s", code)
 	}
+	if !strings.Contains(code, `app.DB.QueryIntBatch(ctx, scanPost, "\"posts\"", fields, "\"user_id\"", keys)`) {
+		t.Errorf("resolver must use the database key batch method:\n%s", code)
+	}
 	if !strings.Contains(code, "resolvePostComputedFields(ctx, app, rows, selected)") ||
 		!strings.Contains(code, "resolvePostListRelations(ctx, app, rows, selected, depth)") {
 		t.Errorf("resolver must populate selected nested relations:\n%s", code)
@@ -522,8 +536,19 @@ func TestGenerateFederationResolversUsesCanonicalListAndSelection(t *testing.T) 
 }
 
 func TestGenerateFederationResolversUsesExtendedModelPrimaryKeyType(t *testing.T) {
+	for _, sample := range []struct{ keyType, goType string }{
+		{"String", "string"}, {"UUID", "uuid.UUID"},
+	} {
+		t.Run(sample.keyType, func(t *testing.T) {
+			assertFederationResolverPrimaryKeyType(t, sample.keyType, sample.goType)
+		})
+	}
+}
+
+func assertFederationResolverPrimaryKeyType(t *testing.T, keyType, goType string) {
+	t.Helper()
 	generator := mustNewGenerator(t, GeneratorConfig{Events: &EventContext{
-		ModelIDType:  map[string]string{"Product": "String"},
+		ModelIDType:  map[string]string{"Product": keyType},
 		ModelIDField: map[string]string{"Product": "sku"},
 	}, IDs: StableIDs{APIs: map[string]int{"svc:resolve:Review:productSku": 44}}})
 
@@ -531,7 +556,7 @@ func TestGenerateFederationResolversUsesExtendedModelPrimaryKeyType(t *testing.T
 		Name: "Review",
 		Fields: []*ast.FieldDecl{
 			{Name: "id", Type: &ast.TypeRef{Name: "Int"}},
-			{Name: "productSku", Type: &ast.TypeRef{Name: "String"}},
+			{Name: "productSku", Type: &ast.TypeRef{Name: keyType}},
 		},
 	}
 	result := &semantic.Result{Files: []*ast.File{{
@@ -550,11 +575,11 @@ func TestGenerateFederationResolversUsesExtendedModelPrimaryKeyType(t *testing.T
 	generator.generateFederationResolvers(&b, result, []*ast.ModelDecl{review}, nil)
 	code := b.String()
 	for _, want := range []string{
-		`ParamStringArray("keys")`,
-		`lux.NewStringField("\"product_sku\"").In(keys...)`,
+		`Param` + keyType + `Array("keys")`,
+		`app.DB.Query` + keyType + `Batch(ctx, scanReview, "\"reviews\"", fields, "\"product_sku\"", keys)`,
 		`groupResolvedReviewByProductSku(rows, len(keys))`,
-		`make(map[string][]*Review, size)`,
-		`Name: "keys", Type: "String", IsList: true`,
+		`make(map[` + goType + `][]*Review, size)`,
+		`Name: "keys", Type: "` + keyType + `", IsList: true`,
 	} {
 		if !strings.Contains(code, want) {
 			t.Fatalf("custom primary-key resolver missing %q:\n%s", want, code)
@@ -3772,6 +3797,7 @@ func TestGenerateComputedResolversCustomRelationKeys(t *testing.T) {
 	for _, want := range []string{
 		`SELECT "product_tenant", COUNT(*)::bigint FROM "reviews" WHERE "product_tenant" = ANY($1) GROUP BY "product_tenant"`,
 		"keys := make([]string, 0, len(items))",
+		"pg.QueryRaw(ctx, app.DB, query, keys)",
 		"values := make(map[string]productReviewsComputedValue, len(items))",
 		"keys = append(keys, item.Tenant)",
 	} {

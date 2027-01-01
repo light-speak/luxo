@@ -5,7 +5,6 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/light-speak/luxo/pkg/lux"
 )
 
@@ -85,7 +84,7 @@ func (db *DB) checkedReturning(ctx context.Context, query string, args []any, ch
 	if err != nil {
 		return err
 	}
-	pool, owned := db.conn.(*pgxpool.Pool)
+	pool, owned := db.ownedPool()
 	if !owned || lux.DatabaseTraceSinkFromContext(ctx) != nil {
 		// Preserve nested savepoints and individual SQL traces.
 		return db.Tx(ctx, func(tx *DB) error {

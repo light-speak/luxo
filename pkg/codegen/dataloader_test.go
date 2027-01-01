@@ -81,7 +81,10 @@ func TestNamedLoadersPreserveSoftDeleteConditions(t *testing.T) {
 			if got := strings.Count(text, `lux.NewTimeField("\"deleted_at\"").IsNull()`); got != want {
 				t.Fatalf("%v soft=%v: deletion predicate count=%d, want=%d", call.argNames, soft, got, want)
 			}
-			if soft && strings.Index(text, `lux.NewTimeField("\"deleted_at\"")`) > strings.Index(text, "lux.BuildSelectSQL") {
+			if soft && len(call.argNames) == 1 && !strings.Contains(text, `keys, lux.NewTimeField("\"deleted_at\"").IsNull())`) {
+				t.Fatal("single-key query must pass the deletion filter to the database method")
+			}
+			if soft && len(call.argNames) > 1 && strings.Index(text, `lux.NewTimeField("\"deleted_at\"")`) > strings.Index(text, "lux.BuildSelectSQL") {
 				t.Fatal("soft deletion was added after query construction")
 			}
 		}
@@ -227,6 +230,8 @@ func TestGenerateDataLoaderFile(t *testing.T) {
 	checks := []string{
 		"PostsByUserIdLoader",
 		"UserByIdLoader",
+		`app.DB.QueryIntBatch(ctx, scanPost, "\"posts\"", fields, "\"user_id\"", keys)`,
+		`app.DB.QueryIntBatch(ctx, scanUser, "\"users\"", fields, "\"id\"", keys)`,
 		"type Loaders struct",
 		"func (a *App) SetLoaders",
 	}
@@ -240,11 +245,11 @@ func TestGenerateDataLoaderFile(t *testing.T) {
 func TestDataLoaderGenericQueryDoesNotImportDriver(t *testing.T) {
 	result := &semantic.Result{Files: []*ast.File{{Extends: []*ast.ExtendDecl{{Name: "User"}}}}}
 	source := string(defaultGenerator().generateDataLoaderFile(result, "generated", nil, nil))
-	if !strings.Contains(source, "app.DB.QueryRows(") {
-		t.Fatal("expected the generic database method")
+	if !strings.Contains(source, `app.DB.QueryIntBatch(ctx, scanUser, "\"users\"", fields, "\"id\"", keys)`) {
+		t.Fatal("expected the database method for batch reads")
 	}
-	if strings.Contains(source, DriverPG.DriverImport()) {
-		t.Fatal("method-based loaders must not import an unused database package")
+	if strings.Contains(source, DriverPG.DriverImport()) || strings.Contains(source, `"github.com/light-speak/luxo/pkg/lux"`) {
+		t.Fatal("plain method-based loaders must omit unused database and condition packages")
 	}
 }
 
@@ -502,8 +507,11 @@ func TestGenerateDataLoaderWithExternalSoftModels(t *testing.T) {
 	code := string(src)
 
 	// Should contain soft delete filter for User target
-	if !strings.Contains(code, "deleted_at") {
+	if !strings.Contains(code, `app.DB.QueryIntBatch(ctx, scanUser, "\"users\"", fields, "\"id\"", keys, lux.NewTimeField("\"deleted_at\"").IsNull())`) {
 		t.Errorf("should filter soft-deleted User targets:\n%s", code)
+	}
+	if !strings.Contains(code, `"github.com/light-speak/luxo/pkg/lux"`) {
+		t.Error("soft-delete filter requires the condition package")
 	}
 }
 
@@ -729,8 +737,8 @@ func TestGenerateDataLoaderWithStringFK(t *testing.T) {
 		t.Fatal("should generate dataloader file")
 	}
 	code := string(src)
-	if !strings.Contains(code, "StringField") {
-		t.Errorf("string FK should use StringField in batch func:\n%s", code)
+	if !strings.Contains(code, `app.DB.QueryStringBatch(ctx, scanUser, "\"users\"", fields, "\"id\"", keys)`) {
+		t.Errorf("string FK should use QueryStringBatch:\n%s", code)
 	}
 }
 
@@ -759,8 +767,8 @@ func TestGenerateDataLoaderWithUUIDFK(t *testing.T) {
 		t.Fatal("should generate dataloader file")
 	}
 	code := string(src)
-	if !strings.Contains(code, "UUIDField") {
-		t.Errorf("UUID FK should use UUIDField in batch func:\n%s", code)
+	if !strings.Contains(code, `app.DB.QueryUUIDBatch(ctx, scanUser, "\"users\"", fields, "\"id\"", keys)`) {
+		t.Errorf("UUID FK should use QueryUUIDBatch:\n%s", code)
 	}
 }
 
@@ -864,13 +872,8 @@ func TestGenerateDataLoaderExtendByPK(t *testing.T) {
 	}
 
 	// Should have load-by-PK batch function
-	if !strings.Contains(code, `lux.NewIntField("\"id\"").In(keys...)`) {
+	if !strings.Contains(code, `app.DB.QueryIntBatch(ctx, scanUser, "\"users\"", fields, "\"id\"", keys)`) {
 		t.Error("missing PK condition in extend batch function")
-	}
-
-	// Should query users table
-	if !strings.Contains(code, `lux.BuildSelectSQL("\"users\""`) {
-		t.Error("missing users table in extend batch function")
 	}
 
 	// Should use scanUser
@@ -935,7 +938,7 @@ func TestGenerateRemoteLoadersUsesRPCForExternalBelongsToRelations(t *testing.T)
 	if got := strings.Count(remote, `client := rpcClients["user"]`); got != 2 {
 		t.Fatalf("external relation and extend loaders must both use user RPC, got %d:\n%s", got, remote)
 	}
-	if strings.Contains(remote, `lux.BuildSelectSQL("users"`) {
+	if strings.Contains(remote, `app.DB.QueryIntBatch(ctx, scanUser,`) {
 		t.Fatalf("external relation must not query a table in the local service database:\n%s", remote)
 	}
 	if !strings.Contains(remote, "return NewRemoteLoaders(tx, rpcClients, registry, cfg)") ||
@@ -970,7 +973,7 @@ func TestGenerateDataLoaderExtendByUUID(t *testing.T) {
 		`"github.com/google/uuid"`,
 		"ExtendAccount *dataloader.Loader[uuid.UUID, *Account]",
 		"keys []uuid.UUID",
-		`lux.NewUUIDField("\"id\"").In(keys...)`,
+		`app.DB.QueryUUIDBatch(ctx, scanAccount, "\"accounts\"", fields, "\"id\"", keys)`,
 		"enc.WriteFieldHeader(1)",
 		"if err := enc.WriteArrayHeader(len(keys)); err != nil { return nil, err }",
 		"for _, key := range keys { enc.WriteUUID([16]byte(key)) }",
@@ -1046,7 +1049,7 @@ func TestGenerateDataLoaderFKLoad(t *testing.T) {
 		t.Error("missing PostByUserId loader")
 	}
 	// Should have batch function with user_id condition
-	if !strings.Contains(code, `"\"user_id\""`) {
+	if !strings.Contains(code, `app.DB.QueryIntBatch(ctx, scanPost, "\"posts\"", fields, "\"user_id\"", keys)`) {
 		t.Error("missing user_id FK condition")
 	}
 }
@@ -1163,7 +1166,7 @@ func TestGenerateRemoteLoadersKeepsLocalNamedLoadsLocal(t *testing.T) {
 	var b strings.Builder
 	result := &semantic.Result{Files: []*ast.File{{Extends: []*ast.ExtendDecl{{Name: "User"}}}}}
 	generator.generateRemoteLoaders(&b, result, dataLoaderInputs{pkModels: []string{"User"}, remotePKModels: []string{"User"}, loadCalls: []loadCallInfo{call}, hasRemote: true}, nil, loaderProjectionPlan{})
-	if out := b.String(); !strings.Contains(out, `lux.NewStringField("\"slug\"").In(keys...)`) {
+	if out := b.String(); !strings.Contains(out, `app.DB.QueryStringBatch(ctx, scanPost, "\"posts\"", fields, "\"slug\"", keys)`) {
 		t.Fatalf("local named load did not use the database batch function:\n%s", out)
 	}
 }
@@ -1240,7 +1243,7 @@ func TestGenerateDataLoaderCompositeKeyLoad(t *testing.T) {
 	if !strings.Contains(code, "groups[i] = lux.AllOf(") || !strings.Contains(code, "lux.AnyOf(groups...)") {
 		t.Errorf("composite load must preserve exact key tuples:\n%s", code)
 	}
-	if strings.Contains(code, "typeSet :=") || strings.Contains(code, ".In(typeKeys...)") {
+	if strings.Contains(code, "typeSet :=") || strings.Contains(code, ".In(typeKeys...)") || strings.Contains(code, "app.DB.QueryStringBatch(") || strings.Contains(code, "app.DB.QueryIntBatch(") {
 		t.Errorf("composite load must not query the cross product of key columns:\n%s", code)
 	}
 }
@@ -1285,8 +1288,8 @@ func TestGenerateDataLoaderSingleStringFKLoad(t *testing.T) {
 	if !strings.Contains(code, "PostBySlug *dataloader.Loader[string, []*Post]") {
 		t.Errorf("string FK load should produce string-keyed loader:\n%s", code)
 	}
-	if !strings.Contains(code, `lux.NewStringField("\"slug\"").In(keys...)`) {
-		t.Errorf("string FK load should use NewStringField:\n%s", code)
+	if !strings.Contains(code, `app.DB.QueryStringBatch(ctx, scanPost, "\"posts\"", fields, "\"slug\"", keys)`) {
+		t.Errorf("string FK load should use QueryStringBatch:\n%s", code)
 	}
 	if !strings.Contains(code, "keys []string") {
 		t.Errorf("string FK batch func should take keys []string:\n%s", code)
@@ -1572,6 +1575,9 @@ func TestDefaultExtendLoaderPreservesSoftDelete(t *testing.T) {
 		if got := strings.Count(source.String(), predicate); got != want {
 			t.Fatalf("soft=%v: deletion predicates=%d want=%d", soft, got, want)
 		}
+		if soft && !strings.Contains(source.String(), "keys, "+predicate+")") {
+			t.Fatal("primary-key batch read must pass its deletion filter to the database method")
+		}
 	}
 }
 
@@ -1855,3 +1861,68 @@ func TestProjectionGraph(t *testing.T) {
 	}
 }
 `
+
+// Database-specific string storage accepts text literals, but does not
+// necessarily have a pgx binary encoder for its parameter OID.
+func TestBatchStringStorage(t *testing.T) {
+	for _, example := range []struct{ directive, call string }{
+		{"inet", "QueryLiteralBatch"},
+		{"point", "QueryLiteralBatch"},
+		{"vector", "QueryLiteralBatch"},
+		{"varchar", "QueryStringBatch"},
+	} {
+		g := defaultGenerator()
+		g.modelDeclarations = map[string]*ast.ModelDecl{"Host": {
+			Name: "Host",
+			Fields: []*ast.FieldDecl{
+				{Name: "other", Directives: []*ast.Directive{{Name: "inet"}}},
+				{Name: "ipValue", Directives: []*ast.Directive{{Name: example.directive}}},
+			},
+		}}
+		var b strings.Builder
+		g.writeBatchQuery(&b, "", "Host", batchReadKey{"string", g.sqlColumn("ipValue"), "keys"}, false)
+		if !strings.Contains(b.String(), "app.DB."+example.call+"(") {
+			t.Errorf("@%s: got %s", example.directive, b.String())
+		}
+	}
+}
+
+func TestBatchStorageFromSource(t *testing.T) {
+	generated := generateCompilationFixture(t, `
+model Peer @noTime { id: Int @id ipValue: String @inet embedding: String @vector(3) label: String }
+api byIP(address: String): [Peer] { return Peer.load(ipValue: address) }
+api byEmbedding(value: String): [Peer] { return Peer.load(embedding: value) }
+api byLabel(text: String): [Peer] { return Peer.load(label: text) }
+`, StableIDs{ModelFields: map[string]map[string]int{
+		"Peer": {"id": 1, "ipValue": 2, "embedding": 3, "label": 4},
+	}})
+	source := string(generated.Files["dataloader.gen.go"])
+	for _, want := range []string{
+		`app.DB.QueryLiteralBatch(ctx, scanPeer, "\"peers\"", fields, "\"ip_value\"", keys)`,
+		`app.DB.QueryLiteralBatch(ctx, scanPeer, "\"peers\"", fields, "\"embedding\"", keys)`,
+		`app.DB.QueryStringBatch(ctx, scanPeer, "\"peers\"", fields, "\"label\"", keys)`,
+	} {
+		if !strings.Contains(source, want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+}
+
+func TestBatchStorageRemoteOwner(t *testing.T) {
+	project := analyzeEmbeddedModules(t, map[string]string{
+		"owner": `
+model Host @noTime { id: String @id @inet label: String }
+`,
+		"viewer": `
+extend Host { label: String }
+api readHost(id: String): Host? { return Host.load(id) }
+`,
+	})
+	modules := compileEntryContracts(t, project)
+	for _, fixture := range []struct{ module, file string }{{"owner", "handler.gen.go"}, {"viewer", "dataloader.gen.go"}} {
+		source := string(modules[fixture.module].Files[fixture.file])
+		if !strings.Contains(source, "QueryLiteralBatch(ctx, scanHost,") {
+			t.Errorf("%s %s missing literal binding, %d bytes", fixture.module, fixture.file, len(source))
+		}
+	}
+}
