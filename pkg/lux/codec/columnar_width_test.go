@@ -70,6 +70,28 @@ func TestSkipColumnIntIntermediateWidths(t *testing.T) {
 	}
 }
 
+// The continuation bits after the first terminator may belong to another
+// value or to the next column. Check every eight-byte pattern against
+// encoding/binary, with both a valid and an overflowing tenth byte.
+func TestSkipColumnIntAdjacentTerminators(t *testing.T) {
+	for mask := range 256 {
+		var data [10]byte
+		for i := range 8 {
+			data[i] = byte(0x7f | (mask>>i&1)<<7)
+		}
+		data[8] = 0x80
+		for _, count := range []int{1, 2, 7, 8} {
+			for end := 4; end < len(data); end++ {
+				checkColumnIntSkip(t, data[:end], count)
+			}
+			for _, last := range []byte{1, 2} {
+				data[9] = last
+				checkColumnIntSkip(t, data[:], count)
+			}
+		}
+	}
+}
+
 // Seven rows take the scalar path in the gateway. The single-byte and
 // ten-byte fixtures alone cannot detect regressions in ordinary IDs.
 func BenchmarkSkipColumnIntIntermediateWidths(b *testing.B) {
