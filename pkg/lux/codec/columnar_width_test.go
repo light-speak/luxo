@@ -29,3 +29,23 @@ func TestSkipColumnIntReaderState(t *testing.T) {
 		})
 	}
 }
+
+func TestSkipColumnIntOneValueAndLongRuns(t *testing.T) {
+	// Trailing bytes belong to another column. Neither skip method may
+	// consume them, even when a ten-byte lookahead is possible.
+	for _, count := range []int{1, 2, 7, 8, 9, 16} {
+		for _, b := range []byte{0, 0x7f, 0x80, 0xff} {
+			for _, end := range []byte{0, 1, 2, 0x7f, 0x80, 0xff} {
+				var input []byte
+				for i := 0; i < count; i++ {
+					input = append(input, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, b, end)
+				}
+				for n := 0; n <= 10; n++ {
+					checkColumnIntSkip(t, input[:len(input)-n], count)
+				}
+				input[0] = 0x7f
+				checkColumnIntSkip(t, input, count)
+			}
+		}
+	}
+}

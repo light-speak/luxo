@@ -742,12 +742,12 @@ func (r *ColumnarReader) SkipColumnInt() {
 	// the batched reader's truncation and uint64 overflow checks.
 	buf, off := r.buf, r.off
 	for i := 0; i < r.count; i++ {
-		if off < len(buf) && buf[off] < 0x80 {
-			off++
-			continue
-		}
 		var width int
-		if off < len(buf) {
+		if uint(off) < uint(len(buf)) {
+			if buf[off] < 0x80 {
+				off++
+				continue
+			}
 			data := buf[off:]
 			if len(data) >= 8 {
 				continuations := binary.LittleEndian.Uint64(data) & intColumnContinuationBits
@@ -766,7 +766,12 @@ func (r *ColumnarReader) SkipColumnInt() {
 	r.off = off
 }
 
-const intColumnContinuationBits = 0x8080_8080_8080_8080
+const (
+	intColumnContinuationBits = 0x8080_8080_8080_8080
+	// Little-endian bytes 9 and 10: the ninth continuation bit and
+	// the seven bits above the last uint64 payload bit must be checked.
+	intColumnLastTwoMask = 0xfe80
+)
 
 // intColumnVarintTailWidth checks a suffix shorter than eight bytes.
 func intColumnVarintTailWidth(data []byte) int {
@@ -813,6 +818,14 @@ func (r *ColumnarReader) SkipColumnIntBatched() {
 				short := bits.TrailingZeros64(continuations) / 8
 				data = data[short:]
 				index += short - 1
+				continue
+			}
+			// For a ten-byte varint, byte nine continues and byte ten
+			// contains at most one payload bit. Step straight to the next
+			// value instead of calculating a variable slice offset.
+			if continuations == intColumnContinuationBits && len(data) >= 10 &&
+				binary.LittleEndian.Uint16(data[8:])&intColumnLastTwoMask == 0x80 {
+				data = data[10:]
 				continue
 			}
 			width = intColumnVarintWidth8(data, continuations)
