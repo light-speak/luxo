@@ -161,8 +161,6 @@ func BuildCountSQL(table string, conds []Condition) (string, []any) {
 // BuildAggregateSQL builds a SELECT AGG(col) query (e.g., SUM, AVG, MIN, MAX).
 func BuildAggregateSQL(table, fn, col string, conds []Condition) (string, []any) {
 	var b strings.Builder
-	var args []any
-	argIdx := 1
 	b.Grow(len("SELECT COALESCE((), 0) FROM ") + len(fn) + len(col) + len(table))
 	b.WriteString("SELECT COALESCE(")
 	b.WriteString(fn)
@@ -170,8 +168,10 @@ func BuildAggregateSQL(table, fn, col string, conds []Condition) (string, []any)
 	b.WriteString(col)
 	b.WriteString("), 0) FROM ")
 	b.WriteString(table)
-	argIdx, args = appendWhere(&b, argIdx, args, conds)
-	_ = argIdx
+	if len(conds) == 0 {
+		return b.String(), nil
+	}
+	_, args := appendWhere(&b, 1, nil, conds)
 	return b.String(), args
 }
 
