@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/light-speak/luxo/internal/benchlayout"
 )
@@ -112,17 +111,17 @@ func (h *prHistory) retire(n int) {
 			}
 		}
 	}
+	// One-sided leaves remain selected and can require a paired descendant.
+	keep := make(map[benchlayout.BenchmarkLeaf]bool, len(h.keys)-len(h.stopped))
 	for _, key := range h.keys {
-		if _, retiring := candidates[key]; retiring || h.stopped[key] {
-			continue
-		}
-		name := benchlayout.Companion(key.Package, strings.TrimPrefix(key.Name, "Benchmark"))
-		if name != "" {
-			delete(candidates, sampleKey{key.Package, "Benchmark" + name})
+		if !h.stopped[key] {
+			_, retiring := candidates[key]
+			keep[benchlayout.BenchmarkLeaf(key)] = !retiring
 		}
 	}
+	benchlayout.ExpandBenchmarkSelection(keep)
 	for _, k := range h.keys {
-		if bounds, ok := candidates[k]; ok {
+		if bounds, ok := candidates[k]; ok && !keep[benchlayout.BenchmarkLeaf(k)] {
 			h.proofs = append(h.proofs, prProof{k, n, bounds})
 			delete(h.active, k)
 			h.stopped[k] = true

@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/light-speak/luxo/internal/benchlayout"
 )
 
 func writeConfirmationPlan(args []string) error {
@@ -52,25 +54,51 @@ func confirmationSampleKeys(primary expectedSamples, selection string) ([]sample
 	if err != nil {
 		return nil, err
 	}
-	var keys []sampleKey
-	seen := make(map[sampleKey]bool)
+	selected := make(map[benchlayout.BenchmarkLeaf]bool, len(common))
+	var unpaired []sampleKey
+	for key, mask := range common {
+		if mask == 0b11 {
+			selected[benchlayout.BenchmarkLeaf(key)] = false
+		} else {
+			unpaired = append(unpaired, key)
+		}
+	}
 	for line := range strings.SplitSeq(strings.TrimSuffix(selection, "\n"), "\n") {
 		pkg, name, ok := strings.Cut(line, "\t")
-		key := sampleKey{Package: pkg, Name: name}
+		key := benchlayout.BenchmarkLeaf{Package: pkg, Name: name}
 		if !ok || !validPackage(pkg) || !validConfirmationName(name) {
 			return nil, fmt.Errorf("invalid confirmation target %q", line)
 		}
-		if seen[key] {
+		if selected[key] {
 			return nil, fmt.Errorf("duplicate confirmation target: %s/%s", key.Package, key.Name)
 		}
-		if common[key] != 0b11 {
+		if _, paired := selected[key]; !paired {
 			return nil, fmt.Errorf("confirmation target lacks a paired primary measurement: %s/%s", key.Package, key.Name)
 		}
-		seen[key] = true
-		keys = append(keys, key)
+		selected[key] = true
+	}
+	benchlayout.ExpandBenchmarkSelection(selected)
+	var keys []sampleKey
+	for key, keep := range selected {
+		if keep {
+			keys = append(keys, sampleKey(key))
+		}
+	}
+	if err := rejectUnpairedMatches(selected, unpaired); err != nil {
+		return nil, err
 	}
 	slices.SortFunc(keys, compareSampleKeys)
 	return keys, nil
+}
+
+func rejectUnpairedMatches(selected map[benchlayout.BenchmarkLeaf]bool, unpaired []sampleKey) error {
+	slices.SortFunc(unpaired, compareSampleKeys)
+	for _, other := range unpaired {
+		if name := benchlayout.BenchmarkLeaf(other).SelectedAncestor(selected); name != "" {
+			return fmt.Errorf("confirmation filter for %s/%s also measures unpaired leaf %s", other.Package, name, other.Name)
+		}
+	}
+	return nil
 }
 
 func pairedSampleKeys(expected expectedSamples) (map[sampleKey]uint8, error) {
@@ -105,8 +133,8 @@ func formatConfirmationBatch(keys []sampleKey) string {
 	return formatBatches(batches, "", "")
 }
 
-// The Go test matcher splits at unescaped slashes and top-level alternation.
-// Anchor each literal component and join the fully qualified leaf patterns.
+// Anchor literal components for Go's slash-separated matcher. Selection must
+// already include any longer names that the matched components also select.
 func writeConfirmationFilter(batch *strings.Builder, path string) {
 	for i, part := range strings.Split(path, "/") {
 		if i != 0 {

@@ -171,6 +171,64 @@ func TestPRProgressRetainsAPairedWitness(t *testing.T) {
 	}
 }
 
+func TestPRProgressKeepsMatcherDependencies(t *testing.T) {
+	const short, long, sibling = "URI//", "URI///a%20b?q=1", "URI//?"
+	const after, before, detail = "Fixture/after", "Fixture/before", "Fixture/before/detail"
+	const uri = short + " " + long + " " + sibling
+	const fixture = after + " " + before + " " + detail
+	for _, tc := range []struct {
+		name, base, head, active, kept string
+	}{
+		{"retained prefix", uri, uri, short, short + " " + long},
+		{"retained descendant", uri, uri, long, long},
+		{"unpaired prefix", uri, long + " " + sibling, "", short + " " + long},
+		{"retained fixture companion", fixture, fixture, after, fixture},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := prFixture(t, "Anchor "+tc.base, "Anchor "+tc.head)
+			f.emit(t, 10, func(side, name string, n int) string {
+				if n > 6 && name != "Anchor" && !strings.Contains(" "+tc.kept+" ", " "+name+" ") {
+					return ""
+				}
+				if side == "head" && (name == "Anchor" || name == tc.active) {
+					return "120 ns/op 0 B/op 0 allocs/op"
+				}
+				return flatSample
+			})
+			f.step(t, 10)
+		})
+	}
+}
+
+func TestPRProgressRejectsMissingOrRepeatedMatcherDependency(t *testing.T) {
+	const short, long = "URI//", "URI///a%20b?q=1"
+	for _, tc := range []struct{ replacement, errorText string }{
+		{"", "unexpected PR measurement count in pair 7"},
+		{"Benchmark" + short + "-2 55 100 ns/op 0 B/op 0 allocs/op\n", "unexpected or repeated PR measurement in pair 7"},
+	} {
+		t.Run(tc.errorText, func(t *testing.T) {
+			f := prFixture(t, short+" "+long, short+" "+long)
+			f.emit(t, 7, func(side, name string, _ int) string {
+				if side == "head" && name == short {
+					return "120 ns/op 0 B/op 0 allocs/op"
+				}
+				return flatSample
+			})
+			const boundary = "# luxo-pair 6\n"
+			before, after, found := strings.Cut(f.get(t, "raw-primary-base.txt"), boundary)
+			if !found {
+				t.Fatal("fixture is missing the sixth pair")
+			}
+			row := "Benchmark" + long + "-2 55 " + flatSample + "\n"
+			f.put(t, "raw-primary-base.txt", before+boundary+strings.Replace(after, row, tc.replacement, 1))
+			err := run([]string{"--pr-progress", "7", f.root}, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), tc.errorText) {
+				t.Fatalf("replay error = %v, want %q", err, tc.errorText)
+			}
+		})
+	}
+}
+
 func TestPRProgressRejectsBadEvidence(t *testing.T) {
 	for _, c := range []struct{ name, from, to string }{
 		{"missing boundary", "# luxo-pair 1\n", ""},

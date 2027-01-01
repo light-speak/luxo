@@ -1298,10 +1298,12 @@ release, run the full benchmark matrix against the recorded baseline.
 
 In a pull request's first round, CI can stop a benchmark after 6–9 pairs if
 even the worst possible remaining samples cannot push the 10-pair median
-over the time limit or increase either allocation metric. The artifact records
+over the time limit or increase either allocation metric. If a shorter Go
+filter still selects a nested case, both cases continue to run. A case
+also keeps any reference fixture it needs. The artifact records
 the raw samples and the bounds in `benchmark-pr-bounds.json`, in the order
-`ns/op`, `B/op`, `allocs/op`. Replay the decision in a copy of the extracted
-artifact with `go run ./scripts/benchplan --pr-progress 10 <directory>`.
+`ns/op`, `B/op`, `allocs/op`. From the revision tested by CI, replay
+the decision on a copy of the extracted artifact with `go run ./scripts/benchplan --pr-progress 10 <directory>`.
 Only complete comparisons go to benchstat.
 
 Strict qualification and every confirmation round use all 10 pairs.

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -151,6 +152,64 @@ func BenchmarkConfirmationFixture(b *testing.B) {
 		b.Run("unselected", measure)
 	})
 	b.Run("top", measure)
+}
+
+func TestConfirmationURIFilterMatchesActualBenchmarkLeaves(t *testing.T) {
+	const pkg = "pkg/a"
+	const root = "BenchmarkConfirmationURIFixture"
+	short := sampleKey{pkg, root + "//-2"}
+	long := sampleKey{pkg, root + "///a%20b?q=1-2"}
+	sibling := sampleKey{pkg, root + "//?-2"}
+	all := []sampleKey{short, long, sibling}
+	for _, tc := range []struct {
+		name string
+		pick sampleKey
+		want []sampleKey
+	}{
+		{"short selects descendant", short, []sampleKey{short, long}},
+		{"descendant does not select prefix", long, []sampleKey{long}},
+		{"neighboring URI stays separate", sibling, []sampleKey{sibling}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			keys, err := confirmationSampleKeys(expectedSamples{Base: all, Head: all}, pkg+"\t"+tc.pick.Name+"\n")
+			if err != nil || !slices.Equal(keys, tc.want) {
+				t.Errorf("planned leaves = %v, want %v (error %v)", keys, tc.want, err)
+			}
+			_, filter, _ := strings.Cut(strings.TrimSpace(formatConfirmationBatch(keys)), "\tdefault\t")
+			self, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.CommandContext(t.Context(), self, "-test.run=^$", "-test.bench="+filter,
+				"-test.benchtime=1x", "-test.cpu=2", "-test.benchmem")
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("run URI benchmarks: %v\n%s", err, out)
+			}
+			got, err := readInventory(bytes.NewReader(out))
+			if err != nil || len(got[root]) != len(tc.want) {
+				t.Fatalf("measured leaves = %v, want %v (error %v)", got, tc.want, err)
+			}
+			for _, key := range tc.want {
+				if _, present := got[root][key.Name]; !present {
+					t.Errorf("missing measured leaf %s\n%s", key.Name, out)
+				}
+			}
+		})
+	}
+	_, err := confirmationSampleKeys(expectedSamples{Base: all[:1], Head: all}, pkg+"\t"+short.Name+"\n")
+	if err == nil || !strings.Contains(err.Error(), long.Name) {
+		t.Fatalf("unpaired matching descendant was not rejected: %v", err)
+	}
+}
+
+func BenchmarkConfirmationURIFixture(b *testing.B) {
+	for _, path := range []string{"/", "//a%20b?q=1", "/?"} {
+		b.Run(path, func(b *testing.B) {
+			for b.Loop() {
+			}
+		})
+	}
 }
 
 func writeFixture(t *testing.T, path, data string) {

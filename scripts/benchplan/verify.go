@@ -12,10 +12,7 @@ import (
 	"github.com/light-speak/luxo/internal/benchlayout"
 )
 
-type sampleKey struct {
-	Package string
-	Name    string
-}
+type sampleKey benchlayout.BenchmarkLeaf
 
 type expectedSamples struct {
 	Base []sampleKey
