@@ -12,8 +12,8 @@ import (
 )
 
 // The right operand is a type reference, not a value in the lexical scope.
-func (a *Analyzer) checkTypeTestExpr(expr *ast.BinaryExpr, left *ResolvedType, scope *Scope) *ResolvedType {
-	a.checkTypeTestValue(expr.Left, left, scope)
+func (a *Analyzer) checkTypeTestExpr(expr *ast.BinaryExpr, left *ResolvedType) *ResolvedType {
+	a.checkTypeTestValue(expr.Left, left)
 	target, ok := expr.Right.(*ast.Ident)
 	if !ok {
 		a.addError(expr.Pos, "expected a type after 'is' / 'is' 右侧需要类型名")
@@ -23,8 +23,9 @@ func (a *Analyzer) checkTypeTestExpr(expr *ast.BinaryExpr, left *ResolvedType, s
 	return a.types["Boolean"]
 }
 
-func (a *Analyzer) checkTypeTestValue(expr ast.Expr, typ *ResolvedType, scope *Scope) {
-	if typ != nil && (typ.Kind == TypeQueryBuilder || a.isBareTypeTestSubject(expr, scope)) {
+func (a *Analyzer) checkTypeTestValue(expr ast.Expr, typ *ResolvedType) {
+	// Bare type names have already been diagnosed during identifier lookup.
+	if typ != nil && typ.Kind == TypeQueryBuilder {
 		a.addError(expr.GetPos(), "expected a value before 'is' / 'is' 左侧需要一个值")
 	}
 }
@@ -37,7 +38,7 @@ func (a *Analyzer) resolveTypeTestName(name string, pos token.Position) *Resolve
 	return a.resolveNamedType(&ast.TypeRef{Name: name}, pos, 0)
 }
 
-func (a *Analyzer) checkWhenTypePattern(expression *ast.WhenExpr, name string, subject *ResolvedType, scope *Scope) {
+func (a *Analyzer) checkWhenTypePattern(expression *ast.WhenExpr, name string, subject *ResolvedType) {
 	if expression.Subject == nil {
 		a.addError(expression.Pos, "an 'is' pattern requires a when subject / 'is' 模式需要 when 主体")
 		return
@@ -49,27 +50,8 @@ func (a *Analyzer) checkWhenTypePattern(expression *ast.WhenExpr, name string, s
 		a.resolveNamedType(&ast.TypeRef{Name: name}, expression.Pos, 0)
 		return
 	}
-	a.checkTypeTestValue(expression.Subject, subject, scope)
+	a.checkTypeTestValue(expression.Subject, subject)
 	a.resolveTypeTestName(name, expression.Pos)
-}
-
-// Normal type registration also defines the root-scope symbol; child scopes retain that root.
-// Keep the missing-symbol fallback for inconsistent analyzer state.
-func (a *Analyzer) isBareTypeTestSubject(expr ast.Expr, scope *Scope) bool {
-	name, ok := expr.(*ast.Ident)
-	if !ok {
-		return false
-	}
-	symbol := scope.Lookup(name.Name)
-	if symbol == nil {
-		return a.types[name.Name] != nil
-	}
-	switch symbol.Kind {
-	case SymModel, SymType, SymInterface, SymSealed:
-		return true
-	default:
-		return false
-	}
 }
 
 // ========== Pass 2: Resolve Inheritance ==========

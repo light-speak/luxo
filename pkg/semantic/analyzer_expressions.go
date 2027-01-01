@@ -156,7 +156,7 @@ func (a *Analyzer) checkListExpr(e *ast.ListExpr, scope *Scope) *ResolvedType {
 			a.addError(item.GetPos(), "list elements cannot be null / 列表元素不能为 null")
 			continue
 		}
-		if !a.checkListElement(item, actual, scope) {
+		if !a.checkListElement(item, actual) {
 			continue
 		}
 		if elementType == nil {
@@ -182,7 +182,7 @@ func (a *Analyzer) checkListExpr(e *ast.ListExpr, scope *Scope) *ResolvedType {
 	return result
 }
 
-func (a *Analyzer) checkListElement(value ast.Expr, typ *ResolvedType, scope *Scope) bool {
+func (a *Analyzer) checkListElement(value ast.Expr, typ *ResolvedType) bool {
 	if typ.Kind != TypeModel {
 		if typ.Nullable || typ.IsList {
 			a.addError(value.GetPos(), "list elements must be non-null single values, got '%[1]s' / 列表元素必须是单个非空值，得到 '%[1]s'", formatResolvedType(typ))
@@ -192,10 +192,6 @@ func (a *Analyzer) checkListElement(value ast.Expr, typ *ResolvedType, scope *Sc
 	}
 	if typ.Nullable || typ.IsList {
 		a.addError(value.GetPos(), "model list elements must be non-null model values, got '%s' / 模型列表元素必须是非空模型值，得到 '%s'", formatResolvedType(typ), formatResolvedType(typ))
-		return false
-	}
-	if modelDeclaration(value, scope) != nil {
-		a.addError(value.GetPos(), "model list elements require model values / 模型列表元素必须使用模型值")
 		return false
 	}
 	return true
@@ -268,7 +264,7 @@ func sameResolvedTypeIgnoringNullability(left, right *ResolvedType) bool {
 		typeArgsMatch(left.TypeArgs, right.TypeArgs)
 }
 
-func (a *Analyzer) inferForExprType(body *ast.Block, scope *Scope, required bool) *ResolvedType {
+func (a *Analyzer) inferForExprType(body *ast.Block, required bool) *ResolvedType {
 	var yieldType *ResolvedType
 	hasYield := false
 	ast.WalkYields(body, func(yieldExpr *ast.YieldExpr) {
@@ -303,7 +299,7 @@ func (a *Analyzer) inferForExprType(body *ast.Block, scope *Scope, required bool
 	}
 	value := blockResultExpr(body)
 	actual := a.resolvedExprType(value)
-	if actual == nil || a.rejectQueryBuilderResult(value.GetPos(), actual) || !a.checkListElement(value, actual, scope) {
+	if actual == nil || a.rejectQueryBuilderResult(value.GetPos(), actual) || !a.checkListElement(value, actual) {
 		return nil
 	}
 	result := cloneResolvedType(actual)
@@ -387,6 +383,11 @@ func (a *Analyzer) checkObjectExpr(e *ast.ObjectExpr, scope *Scope) *ResolvedTyp
 	}
 	if typ.Kind == TypeSealed {
 		a.rejectSealedConstructor(e, e.TypeName, e.Fields, scope)
+		return nil
+	}
+	if typ.Kind != TypeModel && typ.Kind != TypeCustom {
+		a.addError(e.Pos, "type '%[1]s' cannot be constructed with an object literal / 类型 '%[1]s' 不能使用对象字面量构造", e.TypeName)
+		a.checkObjectExprValues(e.Fields, scope)
 		return nil
 	}
 	if a.moduleMap != nil && a.currentFile != nil {
@@ -593,10 +594,8 @@ func (a *Analyzer) checkIdentExpr(e *ast.Ident, scope *Scope, use identifierUse)
 				a.addError(e.Pos, "'%s' must be called directly; callable values are not supported / '%s' 必须直接调用，不能作为函数值使用", e.Name, e.Name)
 				return nil
 			}
-		case SymType:
-			if resolved, handled := a.checkBuiltinTypeIdentifier(e, sym.Type, use); handled {
-				return resolved
-			}
+		case SymType, SymModel, SymInterface:
+			return a.checkTypeIdentifier(e, sym.Type, use)
 		}
 	}
 	// Preserve lexical shadowing and null narrowing without treating a function's
@@ -611,8 +610,10 @@ func (a *Analyzer) checkIdentExpr(e *ast.Ident, scope *Scope, use identifierUse)
 		}
 		return a.checkQueryBuilderCapture(e, scope, sym.Type)
 	}
+	// Normal type registration also defines the root-scope symbol; child scopes retain that root.
+	// Keep the missing-symbol fallback for inconsistent analyzer state.
 	if typ, ok := a.types[e.Name]; ok {
-		return typ
+		return a.checkTypeIdentifier(e, typ, use)
 	}
 	if e.Name == "_" {
 		a.addError(e.Pos, "discard binding '_' cannot be read / 丢弃绑定 '_' 不能被读取")
@@ -635,17 +636,20 @@ func (a *Analyzer) checkIdentExpr(e *ast.Ident, scope *Scope, use identifierUse)
 	return nil
 }
 
-func (a *Analyzer) checkBuiltinTypeIdentifier(e *ast.Ident, typ *ResolvedType, use identifierUse) (*ResolvedType, bool) {
+func (a *Analyzer) checkTypeIdentifier(e *ast.Ident, typ *ResolvedType, use identifierUse) *ResolvedType {
 	if a.isBuiltinIdentityDataType(typ) {
 		a.reportIdentityDataType(e.Pos)
-		return nil, true
+		return nil
 	}
-	if use == valueUse && typ != nil && typ.Kind != TypeGeneric && IsBuiltinTypeName(typ.Name) {
-		a.addError(e.Pos, "type '%[1]s' cannot be used as a value / 类型 '%[1]s' 不能作为值使用", e.Name)
-		// Retain the checked type so contextual diagnostics can recover.
-		return typ, true
+	if use == valueUse {
+		if a.callTarget() == e && (typ.Kind == TypeModel || typ.Kind == TypeCustom) {
+			a.addError(e.Pos, "type '%[1]s' cannot be used as a value; construct it with %[1]s { ... } / 类型 '%[1]s' 不能作为值使用，请用 %[1]s { ... } 构造实例", e.Name)
+		} else {
+			a.addError(e.Pos, "type '%[1]s' cannot be used as a value / 类型 '%[1]s' 不能作为值使用", e.Name)
+		}
 	}
-	return nil, false
+	// Retain the checked type so contextual diagnostics can recover.
+	return typ
 }
 
 func isEnumDeclarationMember(expression *ast.MemberExpr, resolved *ResolvedType, scope *Scope) bool {
@@ -782,7 +786,11 @@ func isDebugNamespace(member *ast.MemberExpr, receiver *ResolvedType, scope *Sco
 	if name.Name == "my" && receiver.Name == "Identity" {
 		return receiver.LookupField(member.Field) == nil
 	}
-	symbol := scope.Lookup(name.Name)
+	return isTypeDeclaration(name, scope)
+}
+
+func isTypeDeclaration(name *ast.Ident, scope *Scope) bool {
+	symbol := scope.LookupReadOnly(name.Name)
 	if symbol == nil {
 		return false
 	}
@@ -848,6 +856,13 @@ func (a *Analyzer) resolveMemberMethod(e *ast.MemberExpr, objType, binding *Reso
 	// query builder chain methods — Model.where(...).sum(...) etc.
 	if (objType.Kind == TypeModel || objType.Kind == TypeQueryBuilder) && isQueryMethod(e.Field) {
 		return a.resolveModelQueryMember(e, objType, scope), true
+	}
+	// Model queries were handled above. Ordinary fields need a runtime receiver.
+	if name, ok := e.Object.(*ast.Ident); ok && name.Name == objType.Name && isTypeDeclaration(name, scope) {
+		if field := objType.LookupField(e.Field); field != nil {
+			a.addError(e.Pos, "field '%[1]s.%[2]s' requires an instance / 字段 '%[1]s.%[2]s' 需要实例", name.Name, e.Field)
+			return field.Type, true
+		}
 	}
 	return nil, false
 }
@@ -1118,6 +1133,14 @@ func (a *Analyzer) checkCallArguments(e *ast.CallExpr, scope, callScope *Scope, 
 		setterMethod = mutationSetterMethod(e)
 	}
 	for i, arg := range e.Args {
+		if isCRUD && i == 0 && arg.Name == "" && queryModel != nil {
+			if _, functionStyle := e.Func.(*ast.Ident); functionStyle {
+				// injectCRUDScope has resolved the model in the caller's scope.
+				a.setExprResolvedType(arg.Value, queryModel)
+				argTypes[i] = queryModel
+				continue
+			}
+		}
 		// Setters with names such as order or limit are ordinary caller values.
 		if isCRUD && setterMethod == "" && isQueryModifierArg(arg.Name) {
 			a.checkCRUDOrderArgument(arg, callScope, scope)
@@ -2275,7 +2298,7 @@ func isAggregateFieldRefCall(e *ast.CallExpr) bool {
 func (a *Analyzer) checkBinaryExpr(e *ast.BinaryExpr, scope *Scope) *ResolvedType {
 	left := a.checkExpr(e.Left, scope)
 	if e.Op == "is" {
-		return a.checkTypeTestExpr(e, left, scope)
+		return a.checkTypeTestExpr(e, left)
 	}
 	var right *ResolvedType
 	if e.Op == "&&" || e.Op == "||" {
@@ -2469,7 +2492,7 @@ func (a *Analyzer) checkWhenBranches(e *ast.WhenExpr, scope *Scope, usage whenRe
 				a.addError(e.Pos, "duplicate when branch 'is %s' / 重复的 when 分支 'is %s'", b.IsType, b.IsType)
 			}
 			seenBranches[b.IsType] = true
-			a.checkWhenTypePattern(e, b.IsType, subjectType, scope)
+			a.checkWhenTypePattern(e, b.IsType, subjectType)
 		}
 		if b.Condition != nil {
 			a.checkWhenCondition(b.Condition, e.Subject, subjectType, scope)

@@ -967,8 +967,8 @@ func TestIsQueryMethod(t *testing.T) {
 }
 
 func TestQueryBuilderFieldAccessStillWorks(t *testing.T) {
-	// Order.total should still resolve as a field access, not a query method
-	result := Analyze([]*ast.File{queryBuilderFile(t, `Order.total`)})
+	// A model instance's total still resolves as a field access.
+	result := Analyze([]*ast.File{queryBuilderFile(t, `val order = Order { total: 1.0, status: "PAID" } order.total`)})
 	expectNoErrors(t, result)
 }
 

@@ -286,13 +286,13 @@ func TestAnalyzerCollectionExpressionEdgeCases(t *testing.T) {
 		&ast.ExprStmt{Expr: &ast.YieldExpr{Value: intValue}},
 		&ast.ExprStmt{Expr: &ast.YieldExpr{Value: stringValue}},
 	}}
-	if result := analyzer.inferForExprType(body, analyzer.scope, true); result == nil || result.Name != "Int" || !result.Nullable {
+	if result := analyzer.inferForExprType(body, true); result == nil || result.Name != "Int" || !result.Nullable {
 		t.Fatalf("for expression type = %#v", result)
 	}
 	onlyUntypedYield := &ast.Block{Stmts: []ast.Stmt{
 		&ast.ExprStmt{Expr: &ast.YieldExpr{Value: &ast.Literal{Kind: token.Int, Value: "1"}}},
 	}}
-	if result := analyzer.inferForExprType(onlyUntypedYield, analyzer.scope, true); result != nil {
+	if result := analyzer.inferForExprType(onlyUntypedYield, true); result != nil {
 		t.Fatalf("untyped yield result = %#v", result)
 	}
 	if len(analyzer.errors) < 2 {
@@ -1416,7 +1416,14 @@ func TestOrdinaryIsRequiresValueSubject(t *testing.T) {
 		t.Run(value, func(t *testing.T) {
 			result := analyze(t, `model User @noTime { id: Int @id }
 fn test(): Boolean { return `+value+` is User }`)
-			expectError(t, result, "value before 'is'")
+			want := "type '" + value + "' cannot be used as a value"
+			if value == "User.where(id: 1)" {
+				want = "expected a value before 'is'"
+			}
+			if len(result.Errors) != 1 {
+				t.Fatalf("expected one subject error, got %v", result.Errors)
+			}
+			expectError(t, result, want)
 		})
 	}
 }
@@ -3762,7 +3769,7 @@ func TestOrdinaryWhenTypePatternRequiresAValueAndKnownType(t *testing.T) {
 		{`fn selectValue(): Int { return when { is Int -> 1 else -> 0 } }`, "an 'is' pattern requires a when subject"},
 		{`fn selectValue(value: Int?): Int { return when (value) { is Missing -> 1 else -> 0 } }`, "unknown type after 'is'"},
 		{`model Item @noTime { id: Int @id }
-fn selectValue(): Int { return when (Item) { is Item -> 1 else -> 0 } }`, "expected a value before 'is'"},
+fn selectValue(): Int { return when (Item) { is Item -> 1 else -> 0 } }`, "type 'Item' cannot be used as a value"},
 	} {
 		t.Run(sample.source, func(t *testing.T) {
 			expectError(t, analyze(t, sample.source), sample.diagnostic)
