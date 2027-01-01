@@ -108,7 +108,7 @@ func (r *Request) ParamRawJSON(name string) (json.RawMessage, error) {
 // ParamFloatArray reads finite Float values without accepting null elements.
 func (r *Request) ParamFloatArray(name string) ([]float64, error) {
 	if r.Params == nil {
-		return floatsColumn.read(r, r.namedSlot(name), name)
+		return floatsColumn.read(r, r.namedSlot(name)).checked(name)
 	}
 	return readJSONParamValue(r.Params, name, func(raw []byte) ([]float64, error) {
 		return jsonutil.ParseFloat64ArrayLimit(raw, codec.MaxArrayElements)
@@ -118,7 +118,7 @@ func (r *Request) ParamFloatArray(name string) ([]float64, error) {
 // ParamBoolArray reads Boolean values without coercion.
 func (r *Request) ParamBoolArray(name string) ([]bool, error) {
 	if r.Params == nil {
-		return flagsColumn.read(r, r.namedSlot(name), name)
+		return flagsColumn.read(r, r.namedSlot(name)).checked(name)
 	}
 	return readJSONParamValue(r.Params, name, parseBoolArrayParam)
 }
@@ -130,7 +130,7 @@ func parseBoolArrayParam(raw []byte) ([]bool, error) {
 // ParamDateTimeArray retains seconds and nanoseconds at the protocol boundary.
 func (r *Request) ParamDateTimeArray(name string) ([]time.Time, error) {
 	if r.Params == nil {
-		return timesColumn.read(r, r.namedSlot(name), name)
+		return timesColumn.read(r, r.namedSlot(name)).checked(name)
 	}
 	return readJSONParamArray(r.Params, name, jsonutil.ParseDateTime)
 }
@@ -138,7 +138,7 @@ func (r *Request) ParamDateTimeArray(name string) ([]time.Time, error) {
 // ParamDurationArray reads signed nanosecond values.
 func (r *Request) ParamDurationArray(name string) ([]time.Duration, error) {
 	if r.Params == nil {
-		return durationsColumn.read(r, r.namedSlot(name), name)
+		return durationsColumn.read(r, r.namedSlot(name)).checked(name)
 	}
 	return readJSONParamArray(r.Params, name, parseDurationParam)
 }
@@ -146,7 +146,7 @@ func (r *Request) ParamDurationArray(name string) ([]time.Duration, error) {
 // ParamDecimalArray reads exact decimal strings.
 func (r *Request) ParamDecimalArray(name string) ([]decimal.Decimal, error) {
 	if r.Params == nil {
-		return decimalsColumn.read(r, r.namedSlot(name), name)
+		return decimalsColumn.read(r, r.namedSlot(name)).checked(name)
 	}
 	return readJSONParamArray(r.Params, name, parseDecimalArrayValue)
 }
@@ -154,7 +154,7 @@ func (r *Request) ParamDecimalArray(name string) ([]decimal.Decimal, error) {
 // ParamBytesArray reads Base64 strings or borrows native binary byte slices.
 func (r *Request) ParamBytesArray(name string) ([][]byte, error) {
 	if r.Params == nil {
-		return blobsColumn.read(r, r.namedSlot(name), name)
+		return blobsColumn.read(r, r.namedSlot(name)).checked(name)
 	}
 	return readJSONParamValue(r.Params, name, func(raw []byte) ([][]byte, error) {
 		return jsonutil.ParseBase64Array(raw, codec.MaxArrayElements)
@@ -165,7 +165,7 @@ func (r *Request) ParamBytesArray(name string) ([][]byte, error) {
 // elements are valid documents; a null outer list is not an array.
 func (r *Request) ParamRawJSONArray(name string) ([]json.RawMessage, error) {
 	if r.Params == nil {
-		return documentsColumn.read(r, r.namedSlot(name), name)
+		return documentsColumn.read(r, r.namedSlot(name)).checked(name)
 	}
 	return readJSONParamValue(r.Params, name, func(raw []byte) ([]json.RawMessage, error) {
 		return jsonutil.ParseRawArray(raw, codec.MaxArrayElements)

@@ -254,6 +254,21 @@ func decimalListColumnType(f *ast.FieldDecl, dialect lux.Dialect) (string, error
 	return typed.DecimalArrayColumnType(precision, scale), nil
 }
 
+// Index types have a fixed output order regardless of directive order.
+func fieldIndexDirectives(directives []*ast.Directive) (btree, search, brin bool) {
+	for _, d := range directives {
+		switch d.Name {
+		case "index", "filterable":
+			btree = true
+		case "search":
+			search = true
+		case "brin":
+			brin = true
+		}
+	}
+	return
+}
+
 // collectIndexes extracts all index definitions from a model.
 func collectIndexes(m *ast.ModelDecl, table string, dialect lux.Dialect) []lux.IndexInfo {
 	var indexes []lux.IndexInfo
@@ -273,22 +288,26 @@ func collectIndexes(m *ast.ModelDecl, table string, dialect lux.Dialect) []lux.I
 
 	// Field-level directives
 	for _, f := range m.Fields {
-		if f.Computed != nil {
+		if f.Computed != nil || len(f.Directives) == 0 {
+			continue
+		}
+		btree, search, brin := fieldIndexDirectives(f.Directives)
+		if !btree && !search && !brin {
 			continue
 		}
 		col := str.ToSnakeCase(f.Name)
 
-		if hasDirective(f.Directives, "index") || hasDirective(f.Directives, "filterable") {
+		if btree {
 			indexes = append(indexes, lux.IndexInfo{
 				Name: "idx_" + table + "_" + col, Kind: lux.BTreeIndex, Columns: []string{col},
 			})
 		}
-		if hasDirective(f.Directives, "search") {
+		if search {
 			indexes = append(indexes, lux.IndexInfo{
 				Name: "idx_" + table + "_" + col + "_search", Kind: lux.SearchIndex, Columns: []string{col},
 			})
 		}
-		if hasDirective(f.Directives, "brin") {
+		if brin {
 			indexes = append(indexes, lux.IndexInfo{
 				Name: "idx_" + table + "_" + col + "_brin", Kind: lux.BrinIndex, Columns: []string{col},
 			})

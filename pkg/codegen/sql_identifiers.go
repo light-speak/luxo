@@ -84,7 +84,7 @@ func (v *sqlNameValidation) validateModel(model *ast.ModelDecl, enums map[string
 	}
 	table := modelTableName(model.Name)
 	for _, field := range model.Fields {
-		if field.Type == nil || field.Type.IsList || field.Computed != nil || isRelationField(field, enums) {
+		if len(field.Directives) == 0 || field.Type == nil || field.Type.IsList || field.Computed != nil || isRelationField(field, enums) {
 			continue
 		}
 		primary, _, _ := inferred.ColumnKeyDirectives(field.Directives)

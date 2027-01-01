@@ -83,6 +83,32 @@ func TestBinaryGetterNativeSlotsAcrossReuse(t *testing.T) {
 	}
 }
 
+func TestBinaryGetterManualSlicesKeepCallerStorage(t *testing.T) {
+	names := make([]string, inlineParams+1)
+	for i := range names {
+		names[i] = strconv.Itoa(i)
+	}
+	var req Request
+	req.SetBinaryParams(names, len(names))
+	for _, index := range []int{0, inlineParams - 1, inlineParams} {
+		values := make([]float64, 1, 4)
+		values[0] = float64(index) + 0.5
+		req.SetParamSlot(index, values)
+		name := names[index]
+		got, err := req.ParamFloatArray(name)
+		if err != nil || len(got) != len(values) || cap(got) != cap(values) || &got[0] != &values[0] {
+			t.Fatalf("slot %d: got %v (cap %d), err %v", index, got, cap(got), err)
+		}
+		assertBinaryGetterFailure(t, &req, name, "invalid binary parameter type", (*Request).ParamBoolArray)
+		allocations := testing.AllocsPerRun(50, func() {
+			got, err = req.ParamFloatArray(name)
+		})
+		if allocations != 0 || err != nil || len(got) != 1 || got[0] != values[0] {
+			t.Fatalf("slot %d: got %v, err %v, %g allocs", index, got, err, allocations)
+		}
+	}
+}
+
 func TestBinaryGetterManualSlotsPreserveTypedNil(t *testing.T) {
 	names := make([]string, inlineParams+2)
 	for i := range names {
