@@ -312,9 +312,17 @@ type binaryParamDecoder struct {
 
 func (d *binaryParamDecoder) decode(req *Request) error {
 	for d.off < len(d.buf) {
-		fieldID, err := d.readFieldID()
-		if err != nil {
-			return err
+		// A one-byte ID is already fully decoded. Keep the same terminator
+		// and duplicate checks for both short and extended encodings.
+		fieldID := uint64(d.buf[d.off])
+		if fieldID < 0x80 {
+			d.off++
+		} else {
+			var err error
+			fieldID, err = d.readFieldID()
+			if err != nil {
+				return err
+			}
 		}
 		if fieldID == 0 {
 			if d.off != len(d.buf) {

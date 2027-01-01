@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/light-speak/luxo/pkg/lux/codec"
 	"github.com/light-speak/luxo/pkg/lux/errors"
 )
 
@@ -209,6 +210,53 @@ func TestBinaryGetterStreamValuesAndRepeatedSlots(t *testing.T) {
 		want := []int64{int64(256 + i), int64(500 + i)}
 		if err != nil || !slices.Equal(got, want) {
 			t.Fatalf("slot %d: got %v, %v; want %v", index, got, err, want)
+		}
+	}
+}
+
+// Mix single- and multi-byte IDs independently of the inline storage boundary.
+func TestBinaryGetterIntegerBoundaries(t *testing.T) {
+	meta, _ := binaryIDParameters(inlineParams+3, false)
+	meta[0].FieldID = 127
+	meta[inlineParams].FieldID = 128
+	meta[inlineParams+1].FieldID = codec.MaxParameterID
+	meta[inlineParams+2].Nullable = true
+	reg := slotRegistry(t, meta...)
+	body := []byte{1, 0}
+	for _, i := range []int{inlineParams, 0, inlineParams + 1} {
+		body = codec.AppendVarint(body, uint64(meta[i].FieldID))
+		body = codec.AppendSvarint(body, int64(i)-1_000_000)
+	}
+	body = append(body, byte(meta[inlineParams+2].FieldID), 0)
+	var req Request
+	for _, tail := range [][]byte{{0}, {0x80, 0}} {
+		if err := reg.ParseBinaryRequestInto(append(body, tail...), &req); err != nil {
+			t.Fatal(err)
+		}
+		for _, i := range []int{0, inlineParams, inlineParams + 1} {
+			if got, err := req.ParamInt(strings.Clone(meta[i].Name)); err != nil || got != int64(i)-1_000_000 {
+				t.Fatal(i, got, err)
+			}
+		}
+		for _, key := range []string{"absent", meta[1].Name, meta[inlineParams+2].Name} {
+			if _, err := req.ParamInt(key); err == nil {
+				t.Fatalf("unexpected integer for %s", key)
+			}
+		}
+	}
+	for _, tail := range [][]byte{nil, {0, 1}, {0x80}, {127, 2, 0}, {0xff, 0, 2, 0}} {
+		if err := reg.ParseBinaryRequestInto(append(body, tail...), &req); err == nil {
+			t.Fatalf("accepted malformed or duplicate field: %x", tail)
+		}
+	}
+	req.SetBinaryParams(reg.ParamNames("read"), len(meta))
+	for _, i := range []int{0, 1, inlineParams} {
+		req.SetParamSlot(i, int64(1_000_000+i))
+		if got, err := req.ParamInt(meta[i].Name); err != nil || got != int64(1_000_000+i) {
+			t.Fatal(i, got, err)
+		}
+		if values, err := req.ParamIntArray(meta[i].Name); err != nil || !slices.Equal(values, []int64{int64(1_000_000 + i)}) {
+			t.Fatal(i, values, err)
 		}
 	}
 }

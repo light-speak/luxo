@@ -182,15 +182,7 @@ func (r *Request) paramIndex(name string) int {
 	return -1
 }
 
-func (r *Request) intAt(index int) (int64, bool) {
-	if index < inlineParams && r.paramKinds[index] == paramInt {
-		return int64(r.paramWords[index]), true
-	}
-	return r.intFallback(index)
-}
-
-func (r *Request) intFallback(index int) (int64, bool) {
-	slot := r.native(index)
+func (slot binarySlot) integer(r *Request) (int64, bool) {
 	if slot.kind == paramInt {
 		return int64(slot.word), true
 	}
