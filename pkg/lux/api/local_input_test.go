@@ -80,7 +80,7 @@ func TestLocalInputRegistrationAndReset(t *testing.T) {
 	if err := router.Validate(); err == nil {
 		t.Fatal("local route without schema passed startup validation")
 	}
-	request := &Request{API: "read", Params: map[string]json.RawMessage{}, binaryParams: []byte{1}, binaryRequest: []byte{2}}
+	request := &Request{API: "read", Params: map[string]json.RawMessage{}, paramOffset: 1, binaryRequest: []byte{2, 1}}
 	if err := router.Registry.prepareLocalJSONRequest(request); err == nil || request.BinaryParams() != nil || request.BinaryRequest() != nil {
 		t.Fatal("missing schema accepted or previous wire data retained")
 	}

@@ -27,7 +27,7 @@ func TestCompactFixturesMatchBoundProjectionsInBothArms(t *testing.T) {
 		{"pkg/lux/api", "api-static-value-params", map[string]string{
 			"request_value_bench_test.go":      "e18ce1b22bd7037e8d987cd61f82310f52c9fa583e85b04752c5bea3c67486c3",
 			"request_value_test.go":            "5e977cca9dd55aff5c1c5a02a6a862c5b6c8ac21d275dd055c23cd893394f769",
-			"request_legacy_reference_test.go": "7b9c4f7403501466b38d166e0c52b986c214a0c6e1ee3b26c6efe7a49d6251e5",
+			"request_legacy_reference_test.go": "4fd8f45179c83eab3733354a6ca96c843c8583c2eba86fc3f8ef236adc965fea",
 		}},
 		{"pkg/lux/api", "api-static-param-slot", map[string]string{
 			"request_value_bench_test.go":     "21c8c795c292baf7ef5447f4db33fb9d2df71e0732e7256b13b8560a29463320",
@@ -67,6 +67,39 @@ func TestCompactFixturesMatchBoundProjectionsInBothArms(t *testing.T) {
 		t.Run(tc.profile, func(t *testing.T) {
 			for _, baseline := range []bool{true, false} {
 				verifyCompactFixtureOverlay(t, root, tc.pkg, tc.profile, tc.fixtures, baseline)
+			}
+		})
+	}
+}
+
+func TestStaticValueLegacyFixturePreservesBothRevisions(t *testing.T) {
+	current, err := os.ReadFile(filepath.Join("..", "..", benchlayout.APIPackage, staticLegacyFixtureName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior, _, ok := strings.Cut(string(current), "\n// Test-only inspection also serves the legacy decoder reference.")
+	if !ok {
+		t.Fatal("fixture is missing the legacy decoder's lookup helper")
+	}
+	if got := fmt.Sprintf("%x", sha256.Sum256([]byte(prior))); got != staticLegacyFixtureSHA {
+		t.Fatalf("original frozen reference changed: %s", got)
+	}
+	fixture := compactBenchmarkFixtures[benchlayout.APIStaticValueParamsProfile][2]
+	for _, sample := range []struct{ name, source string }{
+		{"prior", prior},
+		{"current", string(current)},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			root := newBenchmarkRunTree(t)
+			writeBenchmarkRunFixture(t, root, staticLegacyFixtureName, sample.source)
+			path := filepath.Join(root, staticLegacyFixtureName)
+			output, err := fixture.writeProjection(path, t.TempDir(), projectCompactBenchmark)
+			if err != nil {
+				t.Fatal(err)
+			}
+			projected, err := os.ReadFile(output)
+			if err != nil || string(projected) != sample.source {
+				t.Fatalf("projection changed frozen reference: %v", err)
 			}
 		})
 	}

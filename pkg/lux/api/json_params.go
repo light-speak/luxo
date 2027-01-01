@@ -60,7 +60,7 @@ func (r *APIRegistry) prepareJSONRequestWithMask(req *Request, wire []byte) erro
 	copy(request[len(prefix):paramOffset], mask)
 	copy(request, prefix)
 	req.binaryRequest = request
-	req.binaryParams = request[paramOffset:]
+	req.paramOffset = paramOffset
 	req.maskExpanded = wire != nil
 	return nil
 }
@@ -80,7 +80,7 @@ func prepareJSONControls(req *Request, definition *schema.API) error {
 }
 
 func (r *APIRegistry) encodeJSONRequestParams(req *Request, definition *schema.API) ([]byte, error) {
-	meta := r.paramOrder[req.API]
+	meta := r.ParamOrder(req.API)
 
 	if err := validateKnownJSONParams(req, meta); err != nil {
 		return nil, err
@@ -99,12 +99,17 @@ func (r *APIRegistry) encodeJSONRequestParams(req *Request, definition *schema.A
 		}
 		if meta[i].Type == "Model" {
 			if req.paramNames == nil {
-				req.paramNames = r.paramNames[req.API]
-				req.paramCount = len(meta)
+				req.paramNames = r.ParamNames(req.API)
 				req.allocateParamOverflow(len(meta))
 			}
-			*req.paramSlot(i) = value
-			req.markParamPresent(i)
+			switch v := value.(type) {
+			case BinaryMessage:
+				req.storeNative(i, messageView.bind(v))
+			case BinaryMessages:
+				req.storeNative(i, messagesColumn.bind(v))
+			default:
+				req.markParamNull(i)
+			}
 		}
 	}
 	if len(req.Filters) > 0 {

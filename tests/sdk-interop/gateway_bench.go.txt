@@ -38,8 +38,8 @@ func benchmarkProxyCase(b *testing.B, list bool, branches int, shared bool) {
 		name   string
 		handle api.HandlerFunc
 	}{
-		{"canonical-without-child-validation", proxyHandlerBenchmark(client, s, "parent", clients)},
-		{"canonical-checked", proxyHandler(client, s, "parent", clients)},
+		{"canonical-without-child-validation", proxyHandlerBenchmark(client, s, "parent", clients).Handle},
+		{"canonical-checked", proxyHandler(client, s, "parent", clients).Handle},
 	}
 	if os.Getenv("LUXO_PROXY_BENCH_REVERSE") == "1" {
 		implementations[0], implementations[1] = implementations[1], implementations[0]

@@ -20,9 +20,10 @@ error PrivateRejected(detail: String) { code: 409 message: "error.private" inter
 api publicFailure(asString: Boolean): Int @native
 api privateFailure(): Int @native
 api success(): Int { return 7 }
+api echoIds(ids: [Int]): [Int] { return ids }
 `, localizedGatewayErrorAssertions+proxy.String(), StableIDs{
-		APIs:      map[string]int{"publicFailure": 1, "privateFailure": 2, "success": 3},
-		APIParams: map[string]map[string]int{"publicFailure": {"asString": 1}},
+		APIs:      map[string]int{"publicFailure": 1, "privateFailure": 2, "success": 3, "echoIds": 4},
+		APIParams: map[string]map[string]int{"publicFailure": {"asString": 1}, "echoIds": {"ids": 1}},
 	})
 }
 
@@ -56,8 +57,70 @@ func localizedErrorGateway(t *testing.T,backend *api.Router)(*api.Router,*rpc.Cl
  t.Cleanup(func(){client.Close();server.Close();if err:=<-done;err!=nil{t.Error(err)}})
  router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)}
  if err:=router.Registry.RegisterSchemaAPIs(router.Schema);err!=nil{t.Fatal(err)}
- for _,name:=range []string{"publicFailure","privateFailure","success"}{router.Handle(name,proxyHandler(client,router.Schema,name,nil))}
+ for name:=range router.Schema.APIs{router.HandleForward(name,proxyHandler(client,router.Schema,name,nil))}
  if err:=router.Prepare();err!=nil{t.Fatal(err)};return router,client,listener
+}
+func TestGatewayForwardsMixedWidthIDs(t *testing.T) {
+	backend := localizedErrorRouter(t, &localizedErrorResolver{})
+	gateway, _, listener := localizedErrorGateway(t, backend)
+	server := httptest.NewServer(gateway)
+	defer server.Close()
+	client := server.Client()
+	client.Timeout = 5*time.Second
+	send := func(body []byte, status int) []byte {
+		t.Helper()
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL, bytes.NewReader(body))
+		if err != nil { t.Fatal(err) }
+		request.Header.Set("X-Luxo-Mode", "binary")
+		response, err := client.Do(request)
+		if err != nil { t.Fatal(err) }
+		defer response.Body.Close()
+		data, err := io.ReadAll(response.Body)
+		if err != nil || response.StatusCode != status { t.Fatal(response.StatusCode, err) }
+		return data
+	}
+	ids := []int64{-1, 0, 127, 128, 255, 256, 1<<32, 1<<62, -1<<63, 1<<63-1}
+	values, err := codec.AppendArrayHeader(nil, 4096)
+	if err != nil { t.Fatal(err) }
+	for i:= range 4096 { values = codec.AppendSvarint(values, ids[i%len(ids)]) }
+	frame := append([]byte{4, 0, 1}, values...)
+	send(frame[:len(frame)-1], http.StatusBadRequest)
+	if listener.accepted.Load() != 0 { t.Fatal("malformed list reached the backend") }
+	for range 2 {
+		if !bytes.Equal(send(append(frame, 0), http.StatusOK), values) { t.Fatal("gateway changed list values") }
+	}
+	if listener.accepted.Load() != 1 { t.Fatal("backend connection was not reused") }
+}
+
+func TestGatewayPreservesPrefixUntilNullableRootIsValid(t *testing.T) {
+	for _, data := range [][]byte{{0}, {1, 14}, {1}, {0, 14}, {2}} {
+		service:=api.NewRouter()
+		if err:=RegisterSchema(service.Schema);err!=nil {t.Fatal(err)}
+		if err:=service.Registry.RegisterSchemaAPIs(service.Schema);err!=nil {t.Fatal(err)}
+		for _,name:=range []string{"publicFailure","privateFailure","echoIds"} {
+			service.Handle(name,func(context.Context,*api.Request) error { return errors.New("unexpected failure API") })
+		}
+		service.Handle("success",func(_ context.Context, r *api.Request) error {
+			r.Buf.B=append(r.Buf.B,data...)
+			return nil
+		})
+		if err:=service.Prepare();err!=nil {t.Fatal(err)}
+		gateway,client,_:=localizedErrorGateway(t,service)
+		meta:=gateway.Schema.APIs["success"]
+		meta.ReturnNullable=true
+		handler:=proxyHandler(client,gateway.Schema,"success",nil)
+		prefix:=[]byte{4,3,2,1,0}
+		buf:=&api.ResponseBuf{B:append(make([]byte,0,16),prefix...)}
+		req:=api.Request{Buf:buf}
+		first:=&buf.B[0]
+		err:=handler.Handle(t.Context(),&req)
+		_,_,invalid:=codec.UnwrapNullableRoot(data)
+		want:=prefix
+		if invalid==nil {want=append(want,data...)}
+		if !errors.Is(err,invalid) || !bytes.Equal(buf.B,want) || &buf.B[0]!=first {
+			t.Fatalf("response %x returned %x, %v, want %x, %v",data,buf.B,err,want,invalid)
+		}
+	}
 }
 func localizedErrorTranslator(t *testing.T)*i18n.Translator{
  t.Helper();cwd,err:=os.Getwd();if err!=nil{t.Fatal(err)};dir:=filepath.Join(cwd,"localized-error-catalog")

@@ -321,7 +321,7 @@ func TestBareCrossModuleProjection(t *testing.T) {
 				t.Fatal("test requires email in the owning schema")
 			}
 			if err := gateway.Registry.RegisterSchemaAPIs(gateway.Schema); err != nil { t.Fatal(err) }
-			gateway.Handle(sample.endpoint, proxyHandler(client, gateway.Schema, sample.endpoint, nil))
+			gateway.HandleForward(sample.endpoint, proxyHandler(client, gateway.Schema, sample.endpoint, nil))
 			if err := gateway.Prepare(); err != nil { t.Fatal(err) }
 			for _, target := range []struct { name string; router *api.Router }{{"direct", service}, {"gateway", gateway}} {
 				for _, binary := range []bool{false, true} {
@@ -437,7 +437,7 @@ func setupSparseRemoteProjection(t *testing.T, provider *api.Router) (*api.Route
 	gateway := api.NewRouter()
 	if err := owner.RegisterSchema(gateway.Schema); err != nil { t.Fatal(err) }
 	if err := reader.RegisterSchema(gateway.Schema); err != nil { t.Fatal(err) }
-	gateway.Handle("readSparseReport", proxyHandler(serviceClient, gateway.Schema, "readSparseReport", nil))
+	gateway.HandleForward("readSparseReport", proxyHandler(serviceClient, gateway.Schema, "readSparseReport", nil))
 	prepareProjectionRouter(t, gateway)
 
 	return service, gateway
@@ -1023,7 +1023,7 @@ func TestSparseBareRelationsThroughGateway(t *testing.T) {
 		{ID:6, Name:"addon", Type:schema.FieldModel, TypeName:"WideChild", Relation:true, Nullable:true, Module:"addon", ForeignKey:"parentId"},
 	}}); err != nil { t.Fatal(err) }
 	if err := gateway.Registry.RegisterSchemaAPIs(gateway.Schema); err != nil { t.Fatal(err) }
-	gateway.Handle("readWide", proxyHandler(client, gateway.Schema, "readWide", map[string]*rpc.Client{"addon":client}))
+	gateway.HandleForward("readWide", proxyHandler(client, gateway.Schema, "readWide", map[string]*rpc.Client{"addon":client}))
 	if err := gateway.Prepare(); err != nil { t.Fatal(err) }
 	if !sparseFieldIDs {
 		// A longer encoding of the root bitmap length can equal or exceed

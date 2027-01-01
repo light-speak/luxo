@@ -163,7 +163,7 @@ func subjectStreamGateway(t *testing.T,backend *api.Router)*api.Router{
  gateway:=luvia.New().Router
  if err:=RegisterSchema(gateway.Schema);err!=nil{t.Fatal(err)}
  if err:=gateway.Registry.RegisterSchemaAPIs(gateway.Schema);err!=nil{t.Fatal(err)}
- for _,name:=range []string{"user","admin","record"}{gateway.Handle(name,proxyHandler(client,gateway.Schema,name,map[string]*rpc.Client{"backend":client}))}
+ for _,name:=range []string{"user","admin","record"}{gateway.HandleForward(name,proxyHandler(client,gateway.Schema,name,map[string]*rpc.Client{"backend":client}))}
  for _,name:=range []string{"userEvents","adminEvents"}{gateway.HandleRPCStreamForwarded(name,rpcStreamProxy(client,gateway,name))}
  if err:=gateway.Prepare();err!=nil{t.Fatal(err)}
  return gateway

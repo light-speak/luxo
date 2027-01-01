@@ -1025,7 +1025,7 @@ func writeGatewayUnaryRouting(b *bytes.Buffer, routeOrder []string, routeMap map
 	b.WriteString("\t\t\tcontinue\n")
 	b.WriteString("\t\t}\n")
 	b.WriteString("\t\thandler := proxyHandler(client, gw.Router.Schema, apiName, rpcClients)\n")
-	b.WriteString("\t\tgw.Router.Handle(apiName, handler)\n")
+	b.WriteString("\t\tgw.Router.HandleForward(apiName, handler)\n")
 	b.WriteString("\t}\n\n")
 }
 

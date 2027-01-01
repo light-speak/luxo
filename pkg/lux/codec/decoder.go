@@ -272,14 +272,7 @@ func (d *Decoder) ReadIntArray() []int64 {
 	if !d.CheckElementBytes(count, 1) {
 		return nil
 	}
-	result := make([]int64, 0, count)
-	for i := 0; i < count; i++ {
-		result = append(result, d.ReadInt())
-		if d.err != nil {
-			return nil
-		}
-	}
-	return result
+	return readSignedArray[int64](d, count)
 }
 
 // ReadStringArray reads a count-prefixed string array.
@@ -384,12 +377,27 @@ func (d *Decoder) ReadUUIDArray() [][16]byte {
 	if !d.CheckElementBytes(count, 16) {
 		return nil
 	}
-	result := make([][16]byte, 0, count)
-	for i := 0; i < count; i++ {
-		var u [16]byte
-		copy(u[:], d.buf[d.off:d.off+16])
+	return readUUIDArray[[16]byte](d, count)
+}
+
+// ReadUUIDArrayAs reads directly into the caller's UUID representation.
+// Each result owns its bytes, including when the input is a pooled buffer.
+func ReadUUIDArrayAs[T ~[16]byte](d *Decoder) []T {
+	count := d.ReadArrayLength()
+	if !d.CheckElementBytes(count, 16) {
+		return nil
+	}
+	return readUUIDArray[T](d, count)
+}
+
+func readUUIDArray[T ~[16]byte](d *Decoder, count int) []T {
+	if count == 0 {
+		return []T{}
+	}
+	result := make([]T, count)
+	for i := range result {
+		result[i] = T(d.buf[d.off:])
 		d.off += 16
-		result = append(result, u)
 	}
 	return result
 }

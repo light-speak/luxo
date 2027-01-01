@@ -244,3 +244,11 @@ func legacyAssignBinarySliceParam(v any, target any) bool {
 	}
 	return false
 }
+
+// Test-only inspection also serves the legacy decoder reference.
+func (r *Request) findParam(name string) (any, bool) {
+	if index := r.paramIndex(name); index >= 0 {
+		return r.paramValue(index), true
+	}
+	return nil, false
+}

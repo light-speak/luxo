@@ -194,7 +194,7 @@ func TestBinaryRequestRoundTrip(t *testing.T) {
 	})
 
 	// Encode binary request
-	body := mustEncodeBinaryRequest(t, 1, nil, map[string]any{"id": 42}, reg.paramOrder["getUser"])
+	body := mustEncodeBinaryRequest(t, 1, nil, map[string]any{"id": 42}, reg.ParamOrder("getUser"))
 
 	// Decode
 	req, err := reg.ParseBinaryRequest(body)
@@ -226,7 +226,7 @@ func TestBinaryRequestMultipleParams(t *testing.T) {
 		"title":     "Test task",
 		"projectId": 1,
 		"priority":  3,
-	}, reg.paramOrder["createTask"])
+	}, reg.ParamOrder("createTask"))
 
 	req, err := reg.ParseBinaryRequest(body)
 	if err != nil {
@@ -651,11 +651,11 @@ func TestEncodeBinaryRequestPreservesMaskBytesAndBinaryTypes(t *testing.T) {
 	if !bytes.Equal(req.FieldMask, selectionMask) {
 		t.Fatalf("FieldMask = %x", req.FieldMask)
 	}
-	chunks, ok := req.paramSlots[0].([][]byte)
-	if !ok || len(chunks) != 2 || !bytes.Equal(chunks[0], []byte{0xde, 0xad}) {
-		t.Fatalf("chunks = %#v", req.paramSlots[0])
+	chunks, err := req.ParamBytesArray("chunks")
+	if err != nil || len(chunks) != 2 || !bytes.Equal(chunks[0], []byte{0xde, 0xad}) {
+		t.Fatalf("chunks = %#v, err=%v", chunks, err)
 	}
-	if got := req.paramSlots[1].(json.RawMessage); string(got) != `{"ok":true}` {
+	if got := req.paramValue(1).(json.RawMessage); string(got) != `{"ok":true}` {
 		t.Fatalf("metadata = %s", got)
 	}
 }
@@ -747,7 +747,7 @@ func TestBinaryRequestEmpty(t *testing.T) {
 }
 
 func TestTypedParamsInt(t *testing.T) {
-	req := &Request{paramNames: []string{"id"}, paramCount: 1, paramSlots: [16]any{int64(42)}}
+	req := manualParamRequest("id", int64(42))
 	v, err := req.ParamInt("id")
 	if err != nil || v != 42 {
 		t.Fatalf("got %d, err=%v", v, err)
@@ -759,7 +759,7 @@ func TestTypedParamsInt(t *testing.T) {
 }
 
 func TestTypedParamsString(t *testing.T) {
-	req := &Request{paramNames: []string{"name"}, paramCount: 1, paramSlots: [16]any{"alice"}}
+	req := manualParamRequest("name", "alice")
 	v, err := req.ParamString("name")
 	if err != nil || v != "alice" {
 		t.Fatalf("got %q, err=%v", v, err)
@@ -767,7 +767,7 @@ func TestTypedParamsString(t *testing.T) {
 }
 
 func TestTypedParamsFloat(t *testing.T) {
-	req := &Request{paramNames: []string{"amount"}, paramCount: 1, paramSlots: [16]any{99.5}}
+	req := manualParamRequest("amount", 99.5)
 	v, err := req.ParamFloat("amount")
 	if err != nil || v != 99.5 {
 		t.Fatalf("got %f, err=%v", v, err)
@@ -775,7 +775,7 @@ func TestTypedParamsFloat(t *testing.T) {
 }
 
 func TestTypedParamsBool(t *testing.T) {
-	req := &Request{paramNames: []string{"active"}, paramCount: 1, paramSlots: [16]any{true}}
+	req := manualParamRequest("active", true)
 	v, err := req.ParamBool("active")
 	if err != nil || !v {
 		t.Fatalf("got %v, err=%v", v, err)
@@ -783,7 +783,7 @@ func TestTypedParamsBool(t *testing.T) {
 }
 
 func TestTypedParamsHasParam(t *testing.T) {
-	req := &Request{paramNames: []string{"id"}, paramCount: 1, paramSlots: [16]any{int64(1)}}
+	req := manualParamRequest("id", int64(1))
 	if !req.HasParam("id") {
 		t.Error("should have id")
 	}
@@ -793,7 +793,7 @@ func TestTypedParamsHasParam(t *testing.T) {
 }
 
 func TestTypedParamsDateTime(t *testing.T) {
-	req := &Request{paramNames: []string{"date"}, paramCount: 1, paramSlots: [16]any{time.Date(2026, 4, 17, 12, 0, 0, 0, time.UTC)}}
+	req := manualParamRequest("date", time.Date(2026, 4, 17, 12, 0, 0, 0, time.UTC))
 	v, err := req.ParamDateTime("date")
 	if err != nil {
 		t.Fatal(err)
@@ -804,7 +804,7 @@ func TestTypedParamsDateTime(t *testing.T) {
 }
 
 func TestTypedParamsMissing(t *testing.T) {
-	req := &Request{paramNames: []string{}, paramCount: 0}
+	req := &Request{paramNames: []string{}}
 	_, err := req.ParamFloat("x")
 	if err == nil {
 		t.Fatal("should error")
@@ -959,10 +959,8 @@ func TestParseBinaryRequestIntoResetsReusedRequest(t *testing.T) {
 		ClientKey:   "stale",
 		Internal:    true,
 		pageSizeSet: true,
-		paramSlots:  [16]any{"stale"},
-		paramCount:  1,
-		paramSet:    1,
-		paramNull:   1,
+		paramSlots:  [inlineObjects]any{"stale"},
+		paramKinds:  [inlineParams]paramKind{paramNull},
 	}
 	if err := reg.ParseBinaryRequestInto([]byte{1, 0, 0}, req); err != nil {
 		t.Fatalf("parse binary request: %v", err)
@@ -980,8 +978,8 @@ func TestParseBinaryRequestIntoResetsReusedRequest(t *testing.T) {
 	if req.ClientKey != "" || req.Internal || req.pageSizeSet {
 		t.Fatalf("stale transport state survived reuse: client=%q internal=%v pageSizeSet=%v", req.ClientKey, req.Internal, req.pageSizeSet)
 	}
-	if req.paramCount != 0 || req.paramSet != 0 || req.paramNull != 0 || req.paramSlots[0] != nil {
-		t.Fatalf("stale binary params survived reuse: count=%d set=%d null=%d slot=%v", req.paramCount, req.paramSet, req.paramNull, req.paramSlots[0])
+	if len(req.paramNames) != 0 || req.paramKinds != [inlineParams]paramKind{} || req.paramOverflow != nil || req.paramSlots[0] != nil {
+		t.Fatalf("stale binary params survived reuse: count=%d kinds=%v overflow=%v slot=%v", len(req.paramNames), req.paramKinds, req.paramOverflow, req.paramSlots[0])
 	}
 }
 
@@ -1171,11 +1169,7 @@ func TestSetParamSlotOutOfRange(t *testing.T) {
 // --- ParamIntArray/StringArray with paramSlots ---
 
 func TestParamIntArrayBinary(t *testing.T) {
-	req := &Request{
-		paramNames: []string{"ids"},
-		paramCount: 1,
-		paramSlots: [16]any{[]int64{1, 2, 3}},
-	}
+	req := manualParamRequest("ids", []int64{1, 2, 3})
 	ids, err := req.ParamIntArray("ids")
 	if err != nil || len(ids) != 3 {
 		t.Fatalf("ids = %v, err = %v", ids, err)
@@ -1186,11 +1180,7 @@ func TestParamIntArrayBinary(t *testing.T) {
 		t.Fatal("should error on missing")
 	}
 	// Wrong type
-	req2 := &Request{
-		paramNames: []string{"ids"},
-		paramCount: 1,
-		paramSlots: [16]any{"not-array"},
-	}
+	req2 := manualParamRequest("ids", "not-array")
 	_, err = req2.ParamIntArray("ids")
 	if err == nil {
 		t.Fatal("should error on wrong type")
@@ -1198,11 +1188,7 @@ func TestParamIntArrayBinary(t *testing.T) {
 }
 
 func TestParamStringArrayBinary(t *testing.T) {
-	req := &Request{
-		paramNames: []string{"tags"},
-		paramCount: 1,
-		paramSlots: [16]any{[]string{"a", "b"}},
-	}
+	req := manualParamRequest("tags", []string{"a", "b"})
 	tags, err := req.ParamStringArray("tags")
 	if err != nil || len(tags) != 2 {
 		t.Fatalf("tags = %v, err = %v", tags, err)
@@ -1217,11 +1203,7 @@ func TestParamStringArrayBinary(t *testing.T) {
 // --- ParamJSON with paramSlots ---
 
 func TestLegacyParamJSONBinary(t *testing.T) {
-	req := &Request{
-		paramNames: []string{"data"},
-		paramCount: 1,
-		paramSlots: [16]any{"some-value"},
-	}
+	req := manualParamRequest("data", "some-value")
 	var v any
 	err := req.LegacyParamJSON("data", &v)
 	if err != nil {
@@ -1254,11 +1236,7 @@ func TestLegacyParamJSONBinary(t *testing.T) {
 // --- ParamDateTime edge cases ---
 
 func TestParamDateTimeBinaryRejectsStringRepresentation(t *testing.T) {
-	req := &Request{
-		paramNames: []string{"date"},
-		paramCount: 1,
-		paramSlots: [16]any{"not-a-date"},
-	}
+	req := manualParamRequest("date", "not-a-date")
 	_, err := req.ParamDateTime("date")
 	if err == nil {
 		t.Fatal("should reject non-native DateTime representation")
@@ -1266,13 +1244,8 @@ func TestParamDateTimeBinaryRejectsStringRepresentation(t *testing.T) {
 }
 
 func TestParamDateTimeBinaryNotString(t *testing.T) {
-	req := &Request{
-		paramNames: []string{"date"},
-		paramCount: 1,
-		// int64 is now the binary-mode raw form (svarint unix seconds) — valid.
-		// Use a type the binary path doesn't accept (bool) to provoke the error.
-		paramSlots: [16]any{true},
-	}
+	// Use a type the binary path doesn't accept (bool) to provoke the error.
+	req := manualParamRequest("date", true)
 	_, err := req.ParamDateTime("date")
 	if err == nil {
 		t.Fatal("should error when value is not time.Time")
@@ -2775,8 +2748,8 @@ func TestEncodeBinaryRequestAllScalarTypesRoundTrip(t *testing.T) {
 		decimal.RequireFromString("12.5"), []byte{0, 255}, "ADMIN", json.RawMessage(`{"ok":true}`),
 	}
 	for i, want := range wants {
-		if !reflect.DeepEqual(req.paramSlots[i], want) {
-			t.Errorf("param %s = %#v, want %#v", meta[i].Name, req.paramSlots[i], want)
+		if !reflect.DeepEqual(req.paramValue(i), want) {
+			t.Errorf("param %s = %#v, want %#v", meta[i].Name, req.paramValue(i), want)
 		}
 	}
 }
@@ -2819,8 +2792,8 @@ func TestEncodeBinaryRequestAllListTypesRoundTrip(t *testing.T) {
 		[]string{"ADMIN"}, []json.RawMessage{json.RawMessage(`{"ok":true}`)},
 	}
 	for i, want := range wants {
-		if !reflect.DeepEqual(req.paramSlots[i], want) {
-			t.Errorf("param %s = %#v, want %#v", meta[i].Name, req.paramSlots[i], want)
+		if !reflect.DeepEqual(req.paramValue(i), want) {
+			t.Errorf("param %s = %#v, want %#v", meta[i].Name, req.paramValue(i), want)
 		}
 	}
 }
@@ -3088,4 +3061,85 @@ func TestStaticDecimalExponentCompatibility(t *testing.T) {
 	expected := decimal.New(1, -16383)
 	testStaticParam(t, "scalar", `"1e-16383"`, expected, (*Request).ParamDecimal, `"1.2e-2147483648"`, `".-1e10001"`)
 	testStaticParam(t, "array", `["1e-16383","\u0031e-16383"]`, []decimal.Decimal{expected, expected}, (*Request).ParamDecimalArray, `["1e99999999999"]`)
+}
+
+// Inspect the actual decoder's result through the dynamic stream boundary.
+func readBinaryParam(buf []byte, off int, meta ParamMeta) (any, int, error) {
+	r := Request{binaryRequest: buf}
+	d := binaryParamDecoder{buf: buf, off: off}
+	n, err := d.readParam(&r, 0, &meta)
+	return r.paramValue(0), n, err
+}
+
+// The frozen payload fixture measures one list, returning a heterogeneous
+// result without building a Request. Use the production preflight and typed
+// readers. BenchmarkBinaryTypedLists covers the full request and its storage.
+func readBinaryListParam(buf []byte, off int, meta ParamMeta) (any, int, error) {
+	start := off
+	count, off, err := binaryListHeader(buf, off, &meta)
+	if err != nil {
+		return nil, 0, err
+	}
+	var value any
+	var end int
+	switch meta.Type {
+	case "Int":
+		value, end, err = readBinarySignedArray[int64](buf, off, count, meta.Name, "int")
+	case "Duration":
+		value, end, err = readBinarySignedArray[time.Duration](buf, off, count, meta.Name, "duration")
+	case "Float":
+		value, end, err = readBinaryFloatArray(buf, off, count, meta)
+	case "DateTime":
+		value, end, err = readBinaryDateTimeArray(buf, off, count, meta)
+	case "String", "Enum":
+		value, end, err = readBinaryTextArray(buf, off, count, meta)
+	case "Decimal":
+		value, end, err = readBinaryDecimalArray(buf, off, count, meta)
+	case "Boolean":
+		value, end, err = readBinaryBoolArray(buf, off, count, meta)
+	case "UUID":
+		value, end, err = readBinaryUUIDArray(buf, off, count)
+	case "Bytes":
+		value, end, err = readBinaryBlobArray(buf, off, count, meta)
+	case "JSON":
+		value, end, err = readBinaryJSONArray(buf, off, count, meta)
+	case "Model", "Sealed":
+		value, end, err = readBinaryMessageArray(buf, off, count, meta)
+	default:
+		return nil, 0, fmt.Errorf("param %s: unknown list type %s", meta.Name, meta.Type)
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	return value, end - start, nil
+}
+
+// These three adapters let the frozen list benchmark use its old signatures.
+func readBinaryIntArray(buf []byte, off, count int, meta ParamMeta, duration bool) (any, int, error) {
+	if duration {
+		return readBinarySignedArray[time.Duration](buf, off, count, meta.Name, "duration")
+	}
+	return readBinarySignedArray[int64](buf, off, count, meta.Name, "int")
+}
+
+func readBinaryStringArray(buf []byte, off, count int, meta ParamMeta, decimalType bool) (any, int, error) {
+	if decimalType {
+		return readBinaryDecimalArray(buf, off, count, meta)
+	}
+	return readBinaryTextArray(buf, off, count, meta)
+}
+
+func readBinaryBytesArray(buf []byte, off, count int, meta ParamMeta, jsonType bool) (any, int, error) {
+	if jsonType {
+		return readBinaryJSONArray(buf, off, count, meta)
+	}
+	return readBinaryBlobArray(buf, off, count, meta)
+}
+
+// Exercise the public setter independently of the Binary parser.
+func manualParamRequest(name string, value any) *Request {
+	req := new(Request)
+	req.SetBinaryParams([]string{name}, 1)
+	req.SetParamSlot(0, value)
+	return req
 }

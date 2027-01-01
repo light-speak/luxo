@@ -99,10 +99,13 @@ func serveGateway(address string) error {
 	}
 	// The gateway has schema and generated proxies only, never local handlers.
 	for name, definition := range router.Schema.APIs {
+		if definition.Internal {
+			continue
+		}
 		if definition.Stream {
 			router.HandleRPCStreamForwarded(name, rpcStreamProxy(client, router, name))
 		} else {
-			router.Handle(name, proxyHandler(client, router.Schema, name, clients))
+			router.HandleForward(name, proxyHandler(client, router.Schema, name, clients))
 		}
 	}
 	return serveHTTP(router)

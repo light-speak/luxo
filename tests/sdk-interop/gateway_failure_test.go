@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -150,6 +151,36 @@ func reportGatewayProxy(ctx context.Context, scratch string) error {
 	return runOwnedFixtureCommand(ctx, command)
 }
 
+func TestGatewayValidationBenchmarkSharesDeclarations(t *testing.T) {
+	const source = `package main
+import "example.com/luvia"
+type proxyState struct{}
+const maxFields = 2
+var resolver proxyState
+func (proxyState) resolverCall() bool { return true }
+func proxyHandler() bool { return resolver.resolverCall() && resolverCall(maxFields) }
+func resolverCall(n int) bool { return n > 0 && luvia.ValidateResolvedFields() }
+`
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "gateway_proxy.gen.go"), []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	baseline, err := gatewayValidationBenchmarkSource(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fragment := range []string{"type proxyState", "const maxFields", "var resolver", "func (proxyState)"} {
+		if strings.Contains(string(baseline), fragment) {
+			t.Errorf("benchmark redeclared %q", fragment)
+		}
+	}
+	for _, fragment := range []string{"resolver.resolverCall() && resolverCallBenchmark(maxFields)", "n > 0 && benchmarkAcceptResolvedFields()"} {
+		if !strings.Contains(string(baseline), fragment) {
+			t.Errorf("benchmark did not preserve %q", fragment)
+		}
+	}
+}
+
 func TestGeneratedGatewayBenchmark(t *testing.T) {
 	if os.Getenv("LUXO_PROXY_BENCHMARK") != "1" {
 		t.Skip("opt-in isolated gateway benchmark")
@@ -190,16 +221,28 @@ func gatewayValidationBenchmarkSource(scratch string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	names := make(map[string]string)
+	names := make(map[*ast.Object]string)
+	declarations := file.Decls[:0]
 	for _, decl := range file.Decls {
-		if fn, ok := decl.(*ast.FuncDecl); ok {
-			names[fn.Name.Name] = fn.Name.Name + "Benchmark"
+		switch decl := decl.(type) {
+		case *ast.GenDecl:
+			if decl.Tok != token.IMPORT {
+				continue
+			}
+		case *ast.FuncDecl:
+			if decl.Recv != nil || decl.Name.Obj == nil {
+				continue
+			}
+			names[decl.Name.Obj] = decl.Name.Name + "Benchmark"
 		}
+		declarations = append(declarations, decl)
 	}
+	// Share types, values, and methods with the generated gateway.
+	file.Decls = declarations
 	replacements := 0
 	ast.Inspect(file, func(node ast.Node) bool {
-		if id, ok := node.(*ast.Ident); ok && names[id.Name] != "" {
-			id.Name = names[id.Name]
+		if id, ok := node.(*ast.Ident); ok && names[id.Obj] != "" {
+			id.Name = names[id.Obj]
 		}
 		if call, ok := node.(*ast.CallExpr); ok {
 			if selector, ok := call.Fun.(*ast.SelectorExpr); ok && selector.Sel.Name == "ValidateResolvedFields" {

@@ -115,7 +115,7 @@ func verifyGatewayNestedProtocol(t *testing.T, list bool, fieldName string, coun
 	}
 	client := proxyTestRPC(t, s, map[string]api.HandlerFunc{"extensionFixture": primary, "svc:resolve:Precision:value": gatewayNestedResolver(count)})
 	request := &api.Request{FieldMask: mask, Buf: &api.ResponseBuf{}}
-	if err := proxyHandler(client, s, "extensionFixture", map[string]*rpc.Client{"child": client})(t.Context(), request); err != nil {
+	if err := proxyHandler(client, s, "extensionFixture", map[string]*rpc.Client{"child": client}).Handle(t.Context(), request); err != nil {
 		t.Fatal(err)
 	}
 	var expected api.ResponseBuf

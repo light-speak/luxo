@@ -35,37 +35,47 @@ func (r *APIRegistry) register(name string, id int, prepare bool) error {
 	return nil
 }
 
+// The ownership and lifetime of these three views are identical. The name
+// index built during validation pays for itself only on wider APIs.
+type registeredParams struct {
+	params []ParamMeta
+	names  []string
+	byName map[string]int
+}
+
 // RegisterParams owns the ordered parameter metadata and builds static names.
 // Registration happens only at startup, never concurrently with requests.
 func (r *APIRegistry) RegisterParams(name string, params []ParamMeta) error {
-	if exists, err := r.checkParams(name, params); exists || err != nil {
+	byName, exists, err := r.checkParams(name, params)
+	if exists || err != nil {
 		return err
 	}
-	r.installParams(name, slices.Clone(params), true)
+	r.installParams(name, slices.Clone(params), byName, true)
 	return nil
 }
 
-func (r *APIRegistry) checkParams(name string, params []ParamMeta) (bool, error) {
+func (r *APIRegistry) checkParams(name string, params []ParamMeta) (map[string]int, bool, error) {
 	if name == "" {
-		return false, fmt.Errorf("registry: parameter owner must have a nonempty API name")
+		return nil, false, fmt.Errorf("registry: parameter owner must have a nonempty API name")
 	}
-	if previous, ok := r.paramOrder[name]; ok {
-		if sameRegisteredParams(previous, params) {
-			return true, nil
+	if previous, ok := r.parameters[name]; ok {
+		if sameRegisteredParams(previous.params, params) {
+			return nil, true, nil
 		}
-		return false, fmt.Errorf("registry: conflicting parameters for API %q", name)
+		return nil, false, fmt.Errorf("registry: conflicting parameters for API %q", name)
 	}
-	return false, validateRegistryParams(name, params)
+	index, err := validateRegistryParams(name, params)
+	return index, false, err
 }
 
 // Only accept a newly allocated, registry-owned slice here. Public registration
 // clones caller input; schema conversion already supplies an independent slice.
-func (r *APIRegistry) installParams(name string, owned []ParamMeta, prepare bool) {
+func (r *APIRegistry) installParams(name string, owned []ParamMeta, byName map[string]int, prepare bool) {
 	names := make([]string, len(owned))
 	for i, param := range owned {
 		names[i] = param.Name
 	}
-	r.paramOrder[name], r.paramNames[name] = owned, names
+	r.parameters[name] = registeredParams{params: owned, names: names, byName: byName}
 	if prepare {
 		r.refreshBinaryPlan(name)
 	}
@@ -111,21 +121,42 @@ func sameRegisteredParam(a, b ParamMeta) bool {
 	return a == b
 }
 
-func validateRegistryParams(api string, params []ParamMeta) error {
-	ids := make(map[int]struct{}, len(params))
-	names := make(map[string]struct{}, len(params))
-	for _, param := range params {
-		if param.Name == "" || param.FieldID <= 0 || param.FieldID > codec.MaxParameterID {
-			return fmt.Errorf("registry: API %q parameter %q ID %d must be in 1..%d with a nonempty name", api, param.Name, param.FieldID, codec.MaxParameterID)
-		}
-		_, duplicateID := ids[param.FieldID]
-		_, duplicateName := names[param.Name]
-		if duplicateID || duplicateName {
-			return fmt.Errorf("registry: API %q has duplicate parameter name or ID: %q/%d", api, param.Name, param.FieldID)
-		}
-		ids[param.FieldID], names[param.Name] = struct{}{}, struct{}{}
+func validateRegistryParams(api string, params []ParamMeta) (map[string]int, error) {
+	var names map[string]int
+	var ids map[int]struct{}
+	if len(params) > inlineParams {
+		names = make(map[string]int, len(params))
+		ids = make(map[int]struct{}, len(params))
 	}
-	return nil
+	for i := range params {
+		param := &params[i]
+		if param.Name == "" || param.FieldID <= 0 || param.FieldID > codec.MaxParameterID {
+			return nil, fmt.Errorf("registry: API %q parameter %q ID %d must be in 1..%d with a nonempty name", api, param.Name, param.FieldID, codec.MaxParameterID)
+		}
+		if names == nil {
+			if !duplicateSmallParam(params[:i], param) {
+				continue
+			}
+		} else {
+			_, duplicateID := ids[param.FieldID]
+			_, duplicateName := names[param.Name]
+			if !duplicateID && !duplicateName {
+				ids[param.FieldID], names[param.Name] = struct{}{}, i+1
+				continue
+			}
+		}
+		return nil, fmt.Errorf("registry: API %q has duplicate parameter name or ID: %q/%d", api, param.Name, param.FieldID)
+	}
+	return names, nil
+}
+
+func duplicateSmallParam(previous []ParamMeta, param *ParamMeta) bool {
+	for i := range previous {
+		if previous[i].FieldID == param.FieldID || previous[i].Name == param.Name {
+			return true
+		}
+	}
+	return false
 }
 
 // RegisterSchemaAPIs validates and installs a complete set of routing metadata.
@@ -136,7 +167,7 @@ func (r *APIRegistry) RegisterSchemaAPIs(s *schema.Schema) error {
 	}
 	candidate := &APIRegistry{
 		idToName: maps.Clone(r.idToName), nameToID: maps.Clone(r.nameToID),
-		paramOrder: maps.Clone(r.paramOrder), paramNames: maps.Clone(r.paramNames), schema: s,
+		parameters: maps.Clone(r.parameters), schema: s,
 	}
 	for name, definition := range s.APIs {
 		if definition == nil || definition.Name != name {
@@ -146,12 +177,12 @@ func (r *APIRegistry) RegisterSchemaAPIs(s *schema.Schema) error {
 			return err
 		}
 		params := schemaParamMetadata(definition.Params)
-		exists, err := candidate.checkParams(name, params)
+		byName, exists, err := candidate.checkParams(name, params)
 		if err != nil {
 			return err
 		}
 		if !exists {
-			candidate.installParams(name, params, false)
+			candidate.installParams(name, params, byName, false)
 		}
 	}
 	if err := s.Prepare(); err != nil {

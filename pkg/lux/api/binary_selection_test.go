@@ -582,7 +582,7 @@ func TestBareForwardingDoesNotExposeParameterStorage(t *testing.T) {
 	}
 	frame := req.binaryRequest
 	before := bytes.Clone(frame)
-	if !req.HasSeparateWireMask() || len(req.binaryParams) == 0 {
+	if !req.HasSeparateWireMask() || len(req.BinaryParams()) == 0 {
 		t.Fatalf("missing bare frame or parameters: %x", frame)
 	}
 	extended := append(req.WireFieldMask(), 0xfe)

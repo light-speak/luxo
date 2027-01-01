@@ -220,7 +220,7 @@ func setupMixedServices(t *testing.T, db *pg.DB, ownerApp *owner.App) (*api.Rout
 		t.Fatal(err)
 	}
 	for _, name := range []string{"readMixedAuthor", "readMixedNamed", "readMixedArticle"} {
-		gateway.Handle(name, proxyHandler(readerClient, gateway.Schema, name, nil))
+		gateway.HandleForward(name, proxyHandler(readerClient, gateway.Schema, name, nil))
 	}
 	prepareProjectionRouter(t, gateway)
 

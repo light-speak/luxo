@@ -43,6 +43,9 @@ func configureFixtureAuth() error {
 }
 
 func serveHTTP(router *api.Router) error {
+	if err := router.Prepare(); err != nil {
+		return err
+	}
 	cfg, err := auth.LoadConfig()
 	if err != nil {
 		return err

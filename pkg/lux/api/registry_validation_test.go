@@ -133,7 +133,7 @@ func TestRegistrySchemaRegistrationIsAtomic(t *testing.T) {
 		if err := r.RegisterSchemaAPIs(invalid); err == nil {
 			t.Fatal("accepted invalid schema")
 		}
-		if r.schema != old || len(r.nameToID) != 1 || r.nameToID["read"] != 1 || len(r.paramOrder) != 1 {
+		if r.schema != old || len(r.nameToID) != 1 || r.nameToID["read"] != 1 || len(r.parameters) != 1 {
 			t.Fatal("failed schema registration changed state")
 		}
 	}
@@ -165,7 +165,7 @@ func TestRegistryRejectsInvalidFreshParameterLayouts(t *testing.T) {
 		{{Name: "id", FieldID: 1}, {Name: "other", FieldID: 1}},
 	} {
 		r := NewAPIRegistry()
-		if err := r.RegisterParams("read", params); err == nil || len(r.paramOrder) != 0 || len(r.paramNames) != 0 {
+		if err := r.RegisterParams("read", params); err == nil || len(r.parameters) != 0 {
 			t.Fatalf("accepted invalid layout or partially installed it: %+v / %v", params, err)
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"io"
 	"math/bits"
 	"net"
+	"sync"
 
 	"github.com/light-speak/luxo/pkg/lux/codec"
 )
@@ -80,10 +81,26 @@ func (r callRequest) prepareScatterPrefix(tracked *poolConn, frameSize int) []by
 	return header
 }
 
+// WriteTo consumes its slice header and may change the descriptors, even
+// after a short write. Pool both together without retaining borrowed bytes.
+type scatterVectors struct {
+	parts   [2][]byte
+	buffers net.Buffers
+}
+
+var scatterPool sync.Pool
+
 func writeScatterRequest(w io.Writer, header, params []byte) error {
 	length := int64(len(header) + len(params))
-	buffers := net.Buffers{header, params}
-	n, err := buffers.WriteTo(w)
+	v, _ := scatterPool.Get().(*scatterVectors)
+	if v == nil {
+		v = new(scatterVectors)
+	}
+	v.parts[0], v.parts[1] = header, params
+	v.buffers = v.parts[:]
+	n, err := v.buffers.WriteTo(w)
+	*v = scatterVectors{}
+	scatterPool.Put(v)
 	if err == nil && n != length {
 		return io.ErrShortWrite
 	}

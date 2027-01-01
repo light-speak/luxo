@@ -140,7 +140,7 @@ func TestPreparedJSONClearsCacheOnLaterFailures(t *testing.T) {
 			if strings.HasPrefix(failure, "unsupported") && !strings.Contains(err.Error(), "does not accept") {
 				t.Fatalf("undeclared control reached the encoder: %v", err)
 			}
-			if req.BinaryRequest() != nil || req.BinaryParams() != nil || req.paramNames != nil || req.paramCount != 0 || req.paramSet != 0 || req.paramNull != 0 {
+			if req.BinaryRequest() != nil || req.BinaryParams() != nil || req.paramNames != nil || req.paramKinds != [inlineParams]paramKind{} || req.paramOverflow != nil {
 				t.Fatal("preparation retained canonical state")
 			}
 			for _, value := range req.paramSlots {

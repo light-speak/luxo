@@ -289,7 +289,8 @@ func newProxyHTTPTransportFixture(t testing.TB, rows, branches, columns int, bin
 	router := api.NewRouter()
 	router.Schema = s
 	proxyTestRequire(t, router.Registry.RegisterSchemaAPIs(s))
-	router.Handle("parent", proxyHandler(primary, s, "parent", clients))
+	router.HandleForward("parent", proxyHandler(primary, s, "parent", clients))
+	proxyTestRequire(t, router.Prepare())
 	endpoint, client, httpConnections := proxyHTTPServer(t, router, useHTTP2)
 	connections = append(connections, httpConnections)
 	body := []byte(`{"$api":"parent","$select":`)
@@ -500,4 +501,12 @@ func proxyHTTPJSON(rows, branches, columns int) []byte {
 		body = append(body, ']')
 	}
 	return append(body, '}')
+}
+
+func TestProxyHTTPFixturePreparesRoutesBeforeServing(t *testing.T) {
+	router := api.NewRouter()
+	router.HandleForward("missingProxy", nil)
+	if err := serveHTTP(router); err == nil || !strings.Contains(err.Error(), "missingProxy") {
+		t.Fatalf("fixture served an unprepared router: %v", err)
+	}
 }

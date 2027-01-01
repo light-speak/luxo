@@ -17,17 +17,17 @@ func writeGatewayProxy(b io.StringWriter) {
 const gatewayProxyHandler = `
 // proxyHandler forwards requests to a backend service via Luxo RPC.
 // Cross-service fields are resolved completely before publishing a response.
-func proxyHandler(client *rpc.Client, s *schema.Schema, apiName string, rpcClients map[string]*rpc.Client) api.HandlerFunc {
+func proxyHandler(client *rpc.Client, s *schema.Schema, apiName string, rpcClients map[string]*rpc.Client) api.ForwardHandlerFunc {
 	apiMeta := s.APIs[apiName]
 	var model *schema.Model
 	if apiMeta != nil { model = s.Models[apiMeta.ReturnType] }
 	resolvers := proxyResolverBindings(s, model)
-	return func(ctx context.Context, req *api.Request) error {
+	return func(ctx context.Context, req api.ForwardRequest) error {
 		if client == nil || apiMeta == nil { return fmt.Errorf("gateway: missing primary service or API %s", apiName) }
 		bearerToken := luvia.BearerToken(ctx)
 		// Parameters were validated and encoded once at the protocol edge.
-		params := req.BinaryParams()
-		wireMask := req.WireFieldMask()
+		params := req.Params
+		wireMask := req.Mask
 		trace := api.DebugTrace(ctx)
 		_, planSpan := trace.StartSpan(ctx, api.DebugSpanMeta{Name: "query.plan", Category: "gateway", Service: "gateway", Operation: apiName})
 		plan, err := luvia.Plan(model, wireMask, apiMeta.Module)
@@ -36,20 +36,32 @@ func proxyHandler(client *rpc.Client, s *schema.Schema, apiName string, rpcClien
 		mask := wireMask
 		if plan != nil {
 			if err := proxyPreflight(resolvers, plan, rpcClients); err != nil { return err }
-			if req.HasSeparateWireMask() {
+			if req.ExpandedMask != nil {
 				// Extension RPCs receive the child directly. A bare extension
 				// needs its own default mask, while the primary keeps the wire form.
 				for i := range plan.Extends {
 					if len(plan.Extends[i].Mask) == 0 {
-						plan.Extends[i].Mask, _ = codec.SelectionMaskNested(req.FieldMask, plan.Extends[i].FieldID)
+						plan.Extends[i].Mask, _ = codec.SelectionMaskNested(req.ExpandedMask, plan.Extends[i].FieldID)
 					}
 				}
 			}
 			mask = plan.Primary.Mask
 		}
-		resp, err := client.CallWithMaskTargetContext(ctx, bearerToken, apiMeta.ID, mask, params, rpc.TraceTarget{Operation: apiName, Dependency: api.TraceDependencySequential})
-		if err != nil { return err }
+		target := rpc.TraceTarget{Operation: apiName, Dependency: api.TraceDependencySequential}
 		dst := req.Buf.B
+		if plan == nil {
+			// Validate the envelope in place before publishing the new length.
+			out, err := client.AppendCall(ctx, dst, bearerToken, apiMeta.ID, mask, params, target)
+			if err != nil { return err }
+			if apiMeta.ReturnNullable {
+				if _, _, err := codec.UnwrapNullableRoot(out[len(dst):]); err != nil { return err }
+			}
+			req.Buf.B = out
+			return nil
+		}
+		// A merge needs its input to stay independent from its output.
+		resp, err := client.CallWithMaskTargetContext(ctx, bearerToken, apiMeta.ID, mask, params, target)
+		if err != nil { return err }
 		if apiMeta.ReturnNullable {
 			value, null, err := codec.UnwrapNullableRoot(resp)
 			if err != nil { return err }
@@ -57,13 +69,9 @@ func proxyHandler(client *rpc.Client, s *schema.Schema, apiName string, rpcClien
 			resp = value
 			dst = codec.AppendPresent(dst)
 		}
-		if plan != nil {
-			merged, err := proxyMerge(ctx, s, model, apiMeta, plan, dst, resp, rpcClients, resolvers)
-			if err != nil { return err }
-			req.Buf.B = merged
-			return nil
-		}
-		req.Buf.B = append(dst, resp...)
+		merged, err := proxyMerge(ctx, s, model, apiMeta, plan, dst, resp, rpcClients, resolvers)
+		if err != nil { return err }
+		req.Buf.B = merged
 		return nil
 	}
 }

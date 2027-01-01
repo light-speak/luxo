@@ -279,7 +279,7 @@ func writeReadNullableConversion(b *strings.Builder, read, convert, goField stri
 
 // writeReadLuxoListValue writes the decode case for a scalar array field ([T]),
 // the inverse of writeListScalarField. Types that aren't a direct Go slice
-// Duration/UUID/Decimal/Enum decode into a temp slice and convert.
+// such as Decimal and Enum decode into a temp slice and convert.
 func writeReadLuxoListValue(b *strings.Builder, f *ast.FieldDecl, goField string, enums map[string]bool) {
 	if f.Type.Nullable {
 		fmt.Fprintf(b, "\n\t\t\tif !dec.ReadBool() { %s = nil; break }\n\t\t\t", goField)
@@ -297,7 +297,7 @@ func writeReadScalarArrayValue(b *strings.Builder, elemType, goField string, isE
 		return
 	}
 	switch elemType {
-	case "Int", "Float", "String":
+	case "Int", "Duration", "Float", "String":
 		fmt.Fprintf(b, "%s = dec.Read%sArray()", goField, elemType)
 	case "Boolean":
 		fmt.Fprintf(b, "%s = dec.ReadBoolArray()", goField)
@@ -307,10 +307,8 @@ func writeReadScalarArrayValue(b *strings.Builder, elemType, goField string, isE
 		fmt.Fprintf(b, "{ _n := dec.ReadArrayLength(); if dec.CheckElementBytes(_n, 1) { %s = make([]json.RawMessage, _n); for _index := range %s { if dec.Err() != nil { break }; %s[_index] = dec.ReadJSON() } } }", goField, goField, goField)
 	case "DateTime":
 		fmt.Fprintf(b, "%s = dec.ReadDateTimeArray()", goField)
-	case "Duration":
-		fmt.Fprintf(b, "{ _a := dec.ReadIntArray(); %s = make([]time.Duration, len(_a)); for _index, _item := range _a { %s[_index] = time.Duration(_item) } }", goField, goField)
 	case "UUID":
-		fmt.Fprintf(b, "{ _a := dec.ReadUUIDArray(); %s = make([]uuid.UUID, len(_a)); for _index, _item := range _a { %s[_index] = uuid.UUID(_item) } }", goField, goField)
+		fmt.Fprintf(b, "%s = codec.ReadUUIDArrayAs[uuid.UUID](dec)", goField)
 	case "Decimal":
 		fmt.Fprintf(b, "{ _a := dec.ReadStringArray(); %s = make([]decimal.Decimal, len(_a)); for _index, _item := range _a { value, err := lux.ParseDecimal(_item); if err != nil { dec.Fail(err); break }; %s[_index] = value } }", goField, goField)
 	}

@@ -212,7 +212,7 @@ func sqlGatewayRouter(backend *api.Router, client *rpc.Client) (*api.Router, err
 	}
 	for name, definition := range router.Schema.APIs {
 		if !definition.Internal {
-			router.Handle(name, proxyHandler(client, router.Schema, name, clients))
+			router.HandleForward(name, proxyHandler(client, router.Schema, name, clients))
 		}
 	}
 	if err := router.Prepare(); err != nil {

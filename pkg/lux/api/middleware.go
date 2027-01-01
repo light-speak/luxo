@@ -63,7 +63,7 @@ func cacheKey(req *Request, identity string) (string, error) {
 }
 
 func cacheKeyInNamespace(req *Request, identity, prefix string) (string, error) {
-	if req.Params == nil && (req.BinaryMode || req.paramCount > 0) && len(req.binaryParams) == 0 {
+	if req.Params == nil && (req.BinaryMode || len(req.paramNames) > 0) && len(req.BinaryParams()) == 0 {
 		return "", errUnpreparedCacheRequest
 	}
 	h := sha256.New()
@@ -96,9 +96,9 @@ func cacheKeyInNamespace(req *Request, identity, prefix string) (string, error) 
 	if len(req.FieldMask) == 0 {
 		part([]byte(selection.Format(req.Select)))
 	}
-	if req.Params == nil && (req.BinaryMode || req.paramCount > 0) {
+	if req.Params == nil && (req.BinaryMode || len(req.paramNames) > 0) {
 		integer(1)
-		part(req.binaryParams)
+		part(req.BinaryParams())
 	} else {
 		integer(0)
 		var small [16]string

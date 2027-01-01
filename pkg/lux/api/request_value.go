@@ -17,28 +17,49 @@ import (
 // Preparation can be retried on the same Request. Never expose a previous
 // canonical body or partially prepared messages after a failed attempt.
 func (r *Request) clearPreparedJSON() {
-	if r.paramNames != nil {
-		clear(r.paramSlots[:])
+	if r.paramNames != nil || r.paramKinds != [inlineParams]paramKind{} {
+		r.paramSlots[0] = nil
+		clear(r.paramKinds[:])
+		clear(r.paramWords[:])
+		r.ownedOverflow = false
+		r.paramRefs = [inlineParams]payloadRef{}
+		r.decimal = decimal.Decimal{}
 		r.paramOverflow = nil
 		r.paramNames = nil
-		r.paramCount = 0
-		r.paramSet = 0
-		r.paramNull = 0
 	}
+	r.binaryPlan = nil
 	r.binaryRequest = nil
-	r.binaryParams = nil
+	r.paramOffset = 0
 	r.maskExpanded = false
 }
 
 // ParamDuration reads signed nanoseconds without a float64 intermediate.
 func (r *Request) ParamDuration(name string) (time.Duration, error) {
-	return readParamValue(r, name, parseDurationParam)
+	if r.Params == nil {
+		i := r.paramIndex(name)
+		if i >= 0 {
+			if slot := r.native(i); slot.kind == paramDuration {
+				return time.Duration(slot.word), nil
+			}
+		}
+		return readParamObject[time.Duration](r, i, name)
+	}
+	return readJSONParamValue(r.Params, name, parseDurationParam)
 }
 
 // ParamUUID reads a UUID from JSON text or its native binary slot.
 func (r *Request) ParamUUID(name string) (uuid.UUID, error) {
+	if r.Params == nil {
+		i := r.paramIndex(name)
+		if i >= 0 {
+			if slot := r.native(i); slot.kind == paramUUID {
+				return uuid.UUID(r.BinaryParams()[slot.word:]), nil
+			}
+		}
+		return readParamObject[uuid.UUID](r, i, name)
+	}
 	var reader jsonUUIDArrayReader
-	return readParamValue(r, name, func(raw []byte) (uuid.UUID, error) {
+	return readJSONParamValue(r.Params, name, func(raw []byte) (uuid.UUID, error) {
 		if !jsonutil.ValidUTF8JSON(raw) {
 			return uuid.Nil, fmt.Errorf("invalid JSON UUID")
 		}
@@ -48,18 +69,45 @@ func (r *Request) ParamUUID(name string) (uuid.UUID, error) {
 
 // ParamDecimal reads decimal text without rounding through float64.
 func (r *Request) ParamDecimal(name string) (decimal.Decimal, error) {
-	return readParamValue(r, name, parseDecimalParam)
+	if r.Params == nil {
+		index := r.paramIndex(name)
+		if index >= 0 {
+			if slot := r.native(index); slot.kind == paramDecimal {
+				return slot.decimalValue(r), nil
+			}
+		}
+		return readParamObject[decimal.Decimal](r, index, name)
+	}
+	return readJSONParamValue(r.Params, name, parseDecimalParam)
 }
 
 // ParamBytes reads Base64 JSON text or bytes borrowed from a binary request.
 func (r *Request) ParamBytes(name string) ([]byte, error) {
-	return readParamValue(r, name, jsonutil.ParseBase64)
+	if r.Params == nil {
+		i := r.paramIndex(name)
+		if i >= 0 {
+			if slot := r.native(i); slot.kind == paramBytes {
+				return byteView.get(slot), nil
+			}
+		}
+		return readParamObject[[]byte](r, i, name)
+	}
+	return readJSONParamValue(r.Params, name, jsonutil.ParseBase64)
 }
 
 // ParamRawJSON returns a validated document borrowed from the request. Numeric
 // tokens retain their exact spelling; no arbitrary Go destination is accepted.
 func (r *Request) ParamRawJSON(name string) (json.RawMessage, error) {
-	return readParamValue(r, name, func(raw []byte) (json.RawMessage, error) {
+	if r.Params == nil {
+		i := r.paramIndex(name)
+		if i >= 0 {
+			if slot := r.native(i); slot.kind == paramJSON {
+				return json.RawMessage(jsonView.get(slot)), nil
+			}
+		}
+		return readParamObject[json.RawMessage](r, i, name)
+	}
+	return readJSONParamValue(r.Params, name, func(raw []byte) (json.RawMessage, error) {
 		if !jsonutil.ValidUTF8JSON(raw) || isJSONNull(raw) {
 			return nil, fmt.Errorf("expected a non-null JSON value")
 		}
@@ -69,14 +117,20 @@ func (r *Request) ParamRawJSON(name string) (json.RawMessage, error) {
 
 // ParamFloatArray reads finite Float values without accepting null elements.
 func (r *Request) ParamFloatArray(name string) ([]float64, error) {
-	return readParamValue(r, name, func(raw []byte) ([]float64, error) {
+	if r.Params == nil {
+		return floatsColumn.read(r, name)
+	}
+	return readJSONParamValue(r.Params, name, func(raw []byte) ([]float64, error) {
 		return jsonutil.ParseFloat64ArrayLimit(raw, codec.MaxArrayElements)
 	})
 }
 
 // ParamBoolArray reads Boolean values without coercion.
 func (r *Request) ParamBoolArray(name string) ([]bool, error) {
-	return readParamValue(r, name, parseBoolArrayParam)
+	if r.Params == nil {
+		return flagsColumn.read(r, name)
+	}
+	return readJSONParamValue(r.Params, name, parseBoolArrayParam)
 }
 
 func parseBoolArrayParam(raw []byte) ([]bool, error) {
@@ -85,22 +139,34 @@ func parseBoolArrayParam(raw []byte) ([]bool, error) {
 
 // ParamDateTimeArray retains seconds and nanoseconds at the protocol boundary.
 func (r *Request) ParamDateTimeArray(name string) ([]time.Time, error) {
-	return readParamArray(r, name, jsonutil.ParseDateTime)
+	if r.Params == nil {
+		return timesColumn.read(r, name)
+	}
+	return readJSONParamArray(r.Params, name, jsonutil.ParseDateTime)
 }
 
 // ParamDurationArray reads signed nanosecond values.
 func (r *Request) ParamDurationArray(name string) ([]time.Duration, error) {
-	return readParamArray(r, name, parseDurationParam)
+	if r.Params == nil {
+		return durationsColumn.read(r, name)
+	}
+	return readJSONParamArray(r.Params, name, parseDurationParam)
 }
 
 // ParamDecimalArray reads exact decimal strings.
 func (r *Request) ParamDecimalArray(name string) ([]decimal.Decimal, error) {
-	return readParamArray(r, name, parseDecimalArrayValue)
+	if r.Params == nil {
+		return decimalsColumn.read(r, name)
+	}
+	return readJSONParamArray(r.Params, name, parseDecimalArrayValue)
 }
 
 // ParamBytesArray reads Base64 strings or borrows native binary byte slices.
 func (r *Request) ParamBytesArray(name string) ([][]byte, error) {
-	return readParamValue(r, name, func(raw []byte) ([][]byte, error) {
+	if r.Params == nil {
+		return blobsColumn.read(r, name)
+	}
+	return readJSONParamValue(r.Params, name, func(raw []byte) ([][]byte, error) {
 		return jsonutil.ParseBase64Array(raw, codec.MaxArrayElements)
 	})
 }
@@ -108,7 +174,10 @@ func (r *Request) ParamBytesArray(name string) ([][]byte, error) {
 // ParamRawJSONArray borrows exact JSON documents from the request. JSON null
 // elements are valid documents; a null outer list is not an array.
 func (r *Request) ParamRawJSONArray(name string) ([]json.RawMessage, error) {
-	return readParamValue(r, name, func(raw []byte) ([]json.RawMessage, error) {
+	if r.Params == nil {
+		return documentsColumn.read(r, name)
+	}
+	return readJSONParamValue(r.Params, name, func(raw []byte) ([]json.RawMessage, error) {
 		return jsonutil.ParseRawArray(raw, codec.MaxArrayElements)
 	})
 }
@@ -138,19 +207,20 @@ func ParamEnumArray[T ~string](r *Request, name string) ([]T, error) {
 	return values, nil
 }
 
-func readParamValue[T any](r *Request, name string, parse func([]byte) (T, error)) (T, error) {
+func readParamObject[T any](r *Request, index int, name string) (T, error) {
 	var zero T
-	if r.Params == nil {
-		value, present := r.findParam(name)
-		if !present {
-			return zero, errors.BadRequest.WithData(errors.ParamError{Param: name, Error: "missing"})
-		}
-		if typed, ok := value.(T); ok {
-			return typed, nil
-		}
-		return zero, errors.BadRequest.WithData(errors.ParamError{Param: name, Error: "invalid binary parameter type"})
+	if index < 0 {
+		return zero, errors.BadRequest.WithData(errors.ParamError{Param: name, Error: "missing"})
 	}
-	raw, present := r.Params[name]
+	if typed, ok := r.objectAt(index).(T); ok {
+		return typed, nil
+	}
+	return zero, errors.BadRequest.WithData(errors.ParamError{Param: name, Error: "invalid binary parameter type"})
+}
+
+func readJSONParamValue[T any](params map[string]json.RawMessage, name string, parse func([]byte) (T, error)) (T, error) {
+	var zero T
+	raw, present := params[name]
 	if !present {
 		return zero, errors.BadRequest.WithData(errors.ParamError{Param: name, Error: "missing"})
 	}
@@ -161,8 +231,8 @@ func readParamValue[T any](r *Request, name string, parse func([]byte) (T, error
 	return value, nil
 }
 
-func readParamArray[T any](r *Request, name string, parse func([]byte) (T, error)) ([]T, error) {
-	return readParamValue(r, name, func(raw []byte) ([]T, error) {
+func readJSONParamArray[T any](params map[string]json.RawMessage, name string, parse func([]byte) (T, error)) ([]T, error) {
+	return readJSONParamValue(params, name, func(raw []byte) ([]T, error) {
 		return parseParamArray(raw, codec.MaxArrayElements, parse)
 	})
 }

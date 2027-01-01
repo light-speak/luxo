@@ -463,15 +463,24 @@ func (r *ColumnarReader) ReadColumnInt() []int64 {
 	if !r.checkElements(1) {
 		return nil
 	}
-	result := make([]int64, 0, r.count)
-	for i := 0; i < r.count; i++ {
-		v, n := ReadSvarint(r.buf, r.off)
-		if n <= 0 {
-			r.err = fmt.Errorf("codec: truncated int column at record %d", i)
+	switch r.count {
+	case 0:
+		return []int64{}
+	case 1:
+		value, n := ReadSvarint(r.buf, r.off)
+		if n == 0 {
+			r.err = fmt.Errorf("codec: truncated int column at record %d", 0)
 			return nil
 		}
 		r.off += n
-		result = append(result, v)
+		return []int64{value}
+	}
+	result := make([]int64, r.count)
+	var n int
+	r.off, n = ReadSignedValues(r.buf, r.off, result)
+	if n != r.count {
+		r.err = fmt.Errorf("codec: truncated int column at record %d", n)
+		return nil
 	}
 	return result
 }

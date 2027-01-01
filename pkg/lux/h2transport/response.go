@@ -2,11 +2,11 @@ package h2transport
 
 import (
 	"errors"
-	"github.com/light-speak/luxo/pkg/lux/api"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"github.com/light-speak/luxo/pkg/lux/api"
 	"golang.org/x/net/http/httpguts"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/hpack"
@@ -17,6 +17,14 @@ var errResponse = errors.New("invalid or oversized experimental unary HTTP respo
 // An untouched committed header is distinct from an uncommitted response.
 // This empty snapshot is read only and is never returned by Header.
 var emptyResponseHeader = http.Header{}
+
+// This snapshot never escapes through Header. HPACK derives Content-Length
+// directly from the owned body, as it does for ordinary HTTP responses.
+var binaryResponseHeader = http.Header{
+	"Cache-Control": {"no-store"},
+	"Content-Type":  {"application/x-luxo"},
+	"X-Luxo-Mode":   {"binary"},
+}
 
 // The compatibility bridge intentionally captures one bounded unary response.
 // It does not implement Hijacker, Flusher, server push or WebSocket Upgrade.
@@ -33,8 +41,23 @@ type response struct {
 	headBytes int
 }
 
+func (r *response) canTake(buf *api.ResponseBuf) bool {
+	return buf != nil && r.err == nil && r.owner == nil && cap(r.body) == 0 && len(buf.B) <= r.limit && r.headBytes == 0
+}
+
+// TakeDefaultBinaryResponse is only valid on an untouched response. If
+// middleware requested a mutable header, use the normal snapshot path.
+func (r *response) TakeDefaultBinaryResponse(buf *api.ResponseBuf) bool {
+	if r.header != nil || r.status != 0 || !r.canTake(buf) || !r.budget.take(cap(buf.B)) {
+		return false
+	}
+	r.status, r.committed = http.StatusOK, binaryResponseHeader
+	r.owner, r.body = buf, buf.B
+	return true
+}
+
 func (r *response) TakeBinaryResponse(buf *api.ResponseBuf) bool {
-	if buf == nil || r.err != nil || r.owner != nil || cap(r.body) != 0 || len(buf.B) > r.limit || r.headBytes != 0 {
+	if !r.canTake(buf) {
 		return false
 	}
 	if r.status == 0 {
@@ -64,7 +87,13 @@ func (r *response) release() {
 
 func (r *response) Header() http.Header {
 	if r.header == nil {
-		r.header = make(http.Header)
+		if len(r.committed) > 0 {
+			// Post-commit middleware may read or change its own map.
+			r.header = r.committed.Clone()
+			r.header.Set("Content-Length", strconv.Itoa(len(r.body)))
+		} else {
+			r.header = make(http.Header)
+		}
 	}
 	return r.header
 }

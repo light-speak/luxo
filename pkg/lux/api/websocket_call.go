@@ -77,7 +77,7 @@ func (c *wsUnaryCall) handleJSON(raw map[string]json.RawMessage) {
 func (c *wsUnaryCall) handleBinary(data []byte) {
 	req := GetRequest()
 	defer PutRequest(req)
-	if err := c.router.Registry.ParseBinaryRequestInto(data, req); err != nil {
+	if err := c.router.parseUnaryBinary(data, req); err != nil {
 		c.sendError(errors.New("BadRequest", http.StatusBadRequest, err.Error()))
 		return
 	}

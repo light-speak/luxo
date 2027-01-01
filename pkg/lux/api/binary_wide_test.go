@@ -130,3 +130,84 @@ func TestWideRequestFieldErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestDenseBinaryPlanUsesNoSearchTable(t *testing.T) {
+	for _, width := range []int{17, 33, 256} {
+		params := wideParameters(width, codec.MaxParameterID-width+1, 1)
+		if n := testing.AllocsPerRun(25, func() {
+			p := newBinaryParamLookup(params)
+			if p.find(params[width-1].FieldID) != width-1 {
+				t.Fatal("bad dense tail")
+			}
+		}); n != 0 {
+			t.Fatalf("width=%d: %.0f allocations for a contiguous range", width, n)
+		}
+	}
+}
+
+func TestPermutedDenseInterior(t *testing.T) {
+	params := wideParameters(64, 100, 1)
+	params[1], params[42] = params[42], params[1]
+	p := newBinaryParamLookup(params)
+	if p.find(99) != -1 || p.find(164) != -1 {
+		t.Fatal("permuted table exceeded declared range")
+	}
+
+	for i, f := range params {
+		if got := p.find(f.FieldID); got != i {
+			t.Fatal(i, got)
+		}
+	}
+}
+
+func TestWideRegularPlanDoesNotMaterializeAnIndex(t *testing.T) {
+	for _, count := range []int{17, 256} {
+		for _, step := range []int{1, 2, 29, (codec.MaxParameterID - 1) / (count - 1)} {
+			last := codec.MaxParameterID
+			first := last - step*(count-1)
+			params := wideParameters(count, first, step)
+			for range 2 {
+				n := testing.AllocsPerRun(20, func() {
+					plan := newBinaryParamLookup(params)
+					for i, field := range params {
+						if got := plan.find(field.FieldID); got != i {
+							t.Fatalf("wrong position %d for %d at %d", got, field.FieldID, i)
+						}
+					}
+					for _, id := range [4]int{-1, 0, first - 1, last + 1} {
+						if plan.find(id) != -1 {
+							t.Fatalf("accepted %d", id)
+						}
+					}
+				})
+				if n != 0 {
+					t.Errorf("%d IDs from %d to %d by %d: allocated %v times", count, params[0].FieldID, params[count-1].FieldID, step, n)
+				}
+				slices.Reverse(params)
+			}
+		}
+	}
+}
+
+func TestWideSpacingRejectsMissingAndPermutedIDs(t *testing.T) {
+	for _, step := range []int{2, 127, 8192} {
+		params := wideParameters(65, 1, step)
+		for range 2 {
+			plan := newBinaryParamLookup(params)
+			for _, id := range []int{2, 1 + step*24 - 1, 1 + step*32 + 1, 1 + step*65} {
+				if plan.find(id) != -1 {
+					t.Fatal("found unregistered ID", id)
+				}
+			}
+			params[3], params[53] = params[53], params[3]
+			plan = newBinaryParamLookup(params)
+			for i, f := range params {
+				if got := plan.find(f.FieldID); got != i {
+					t.Fatalf("id %d: got %d, want %d", f.FieldID, got, i)
+				}
+			}
+			params[3], params[53] = params[53], params[3]
+			slices.Reverse(params)
+		}
+	}
+}

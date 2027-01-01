@@ -10,6 +10,7 @@ import (
 
 type incomingRequest struct {
 	payload  []byte
+	large    *[]byte
 	envelope requestEnvelope
 	err      error
 }
@@ -41,7 +42,6 @@ type connectionReader struct {
 	busy        bool
 	queued      bool
 	bufferCount uint8
-	header      [4]byte // The read token protects the header and input.
 	pending     incomingRequest
 	observation socketObservation
 	input       frameInput
@@ -115,9 +115,70 @@ func (r *connectionReader) takeBufferLocked() []byte {
 	return buffer
 }
 
+// Large requests use temporary, GC-reclaimable size classes shared across
+// connections. Do not retain these buffers on idle connections or lend a
+// large backing array to a smaller class. Very large frames remain one-shot.
+const (
+	frameBucketSize      = 8 << 10
+	maxPooledRequestSize = 256 << 10
+)
+
+var requestFrames [(maxPooledRequestSize - maxRetainedFrameSize) / frameBucketSize]sync.Pool
+
+func borrowRequestFrame(size int) *[]byte {
+	index := (size - maxRetainedFrameSize - 1) / frameBucketSize
+	if b, _ := requestFrames[index].Get().(*[]byte); b != nil {
+		return b
+	}
+	buf := make([]byte, maxRetainedFrameSize+(index+1)*frameBucketSize)
+	return &buf
+}
+
+func returnRequestFrame(buf *[]byte) {
+	index := (len(*buf)-maxRetainedFrameSize)/frameBucketSize - 1
+	requestFrames[index].Put(buf)
+}
+
+func (r *connectionReader) readRequest(buffer []byte) (incomingRequest, error) {
+	size, err := readFrameSize(&r.input, &r.input.header)
+	if err != nil {
+		return incomingRequest{}, err
+	}
+	var req incomingRequest
+	if size > maxRetainedFrameSize {
+		// We reserved a connection buffer before the header arrived. Return
+		// it unused so alternating frame sizes keep their small storage.
+		if cap(buffer) > 0 {
+			r.mu.Lock()
+			r.keepBufferLocked(buffer)
+			r.mu.Unlock()
+			buffer = nil
+		}
+		if size <= maxPooledRequestSize {
+			req.large = borrowRequestFrame(size)
+			// The handler must never see spare bytes belonging to a previous call.
+			buffer = (*req.large)[:size:size]
+		}
+	}
+	req.payload, err = readFrameBody(&r.input, buffer, size)
+	if err != nil && req.large != nil {
+		returnRequestFrame(req.large)
+		return incomingRequest{}, err
+	}
+	return req, err
+}
+
 // The dispatcher holds mu; buffers are published only after business returns.
-func (r *connectionReader) recycleLocked(payload []byte) {
-	payload = retainReadFrame(payload)
+func (r *connectionReader) recycleLocked(request incomingRequest) {
+	if request.large != nil {
+		returnRequestFrame(request.large)
+		return
+	}
+	r.keepBufferLocked(request.payload)
+}
+
+func (r *connectionReader) keepBufferLocked(buf []byte) {
+	payload := retainReadFrame(buf)
 	if payload != nil && int(r.bufferCount) < len(r.buffers) {
 		r.buffers[r.bufferCount] = payload
 		r.bufferCount++
@@ -159,18 +220,17 @@ func (r *connectionReader) waitForRead() (connectionReadMode, []byte) {
 }
 
 func (r *connectionReader) probe() {
-	r.input.Read(r.header[:1])
+	r.input.Read(r.input.header[:1])
 }
 
 func (r *connectionReader) readRequests(buffer []byte) bool {
 	for {
-		payload, err := readFrame(&r.input, buffer, &r.header)
+		request, err := r.readRequest(buffer)
 		if err != nil {
 			return false
 		}
-		envelope, err := decodeRequestEnvelope(payload)
-		request := incomingRequest{payload: payload, envelope: envelope, err: err}
-		stream := err == nil && envelope.kind == requestKindStream
+		request.envelope, request.err = decodeRequestEnvelope(request.payload[:len(request.payload):len(request.payload)])
+		stream := request.err == nil && request.envelope.kind == requestKindStream
 		readAhead := r.hasBufferedInput()
 		dispatch, ok := r.claim(request, stream)
 		if !ok {
@@ -200,17 +260,17 @@ func (r *connectionReader) readRequests(buffer []byte) bool {
 // with frameInput.Read, bytes from the last read precede its deferred error.
 func (r *connectionReader) waitForQueuedHeader() bool {
 	input := &r.input
-	if int(input.end-input.start) >= len(r.header) {
+	if int(input.end-input.start) >= len(input.header) {
 		return true
 	}
 	n := copy(input.window[:], input.window[input.start:input.end])
-	for n < len(r.header) && input.pending == nil {
+	for n < len(input.header) && input.pending == nil {
 		got, err := input.source.Read(input.window[n:])
 		n += got
 		input.pending = err
 	}
 	input.start, input.end = 0, uint8(n)
-	return n >= len(r.header)
+	return n >= len(input.header)
 }
 
 func (r *connectionReader) claim(request incomingRequest, stream bool) (bool, bool) {
@@ -266,7 +326,7 @@ func (r *connectionReader) dispatch(request incomingRequest) bool {
 		}
 		r.noteExchange()
 		r.mu.Lock()
-		r.recycleLocked(request.payload)
+		r.recycleLocked(request)
 		if !r.queued {
 			// Do not let the peer claim another frame between the final
 			// response and the deferred close.
