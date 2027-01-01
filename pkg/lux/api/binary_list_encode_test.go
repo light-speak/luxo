@@ -291,6 +291,7 @@ func TestBinarySignedListCapacity(t *testing.T) {
 		{"empty", 0, 1},
 		{"below count width", 1, 1},
 		{"below minimum", len(values) + 2, 1},
+		{"half capacity", len(want) / 2, 1},
 		{"one below actual", len(want) - 1, 1},
 		{"exact fit", len(want), 0},
 		{"above worst case", 1 + binary.MaxVarintLen64*(len(values)+1), 0},
@@ -355,6 +356,7 @@ func BenchmarkBinarySignedListCapacity(b *testing.B) {
 	}{
 		{"cold", 0, false},
 		{"insufficient", len(values) + 2, false},
+		{"partial", len(want) / 2, false},
 		{"exact", len(want), true},
 		{"ample", binary.MaxVarintLen64*(len(values)+1) + 1, true},
 	} {
@@ -457,7 +459,7 @@ func TestBinaryFixedWidthListReservation(t *testing.T) {
 		{"UUID", ids, append(wantUUID, 0)},
 	} {
 		meta := ParamMeta{Name: "values", Type: c.kind, FieldID: 7, IsList: true}
-		for _, capacity := range []int{1, 8, len(c.want) - 1, len(c.want)} {
+		for _, capacity := range []int{1, 8, len(c.want) / 2, len(c.want) - 1, len(c.want)} {
 			initial := make([]byte, 1, capacity)
 			initial[0] = 7
 			var got []byte
@@ -507,6 +509,27 @@ func BenchmarkBinaryFixedWidthList(b *testing.B) {
 					}
 				})
 			}
+		}
+	}
+}
+
+// Growing the encoder may retain the live prefix, never the unrelated
+// contents of a previously used backing array.
+func TestBinaryListGrowthCopiesOnlyWrittenBytes(t *testing.T) {
+	const count = 128
+	initial := bytes.Repeat([]byte{0xbd}, 80)
+	initial[0] = 7
+	enc := codec.NewEncoder(initial[:1])
+	if err := writeFixedListHeader(&enc, count, 1); err != nil {
+		t.Fatal(err)
+	}
+	buf := enc.Bytes()
+	if !bytes.Equal(buf, binary.AppendUvarint([]byte{7}, count)) || cap(buf) < len(buf)+count+1 {
+		t.Fatalf("bad list header or insufficient capacity: %x/%d", buf, cap(buf))
+	}
+	for _, b := range buf[len(buf):cap(buf)] {
+		if b != 0 {
+			t.Fatal("reservation copied unused source capacity")
 		}
 	}
 }

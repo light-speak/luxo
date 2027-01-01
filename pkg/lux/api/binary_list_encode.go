@@ -1,9 +1,9 @@
 package api
 
 import (
+	"encoding/binary"
 	"fmt"
 	"math/bits"
-	"slices"
 	"time"
 
 	"github.com/light-speak/luxo/pkg/lux"
@@ -45,18 +45,37 @@ func encodeSignedList[T int | int64 | time.Duration](enc *codec.Encoder, values 
 	if count >= minSignedListReservation && count <= codec.MaxArrayElements {
 		buf := enc.Bytes()
 		overhead := listOverhead(count)
-		if cap(buf)-len(buf) < overhead+count {
-			// Keep growth amortized when further fields are appended.
-			*enc = codec.NewEncoder(slices.Grow(buf, overhead+signedListSize(values)))
+		available := cap(buf) - len(buf)
+		if available < overhead+count*binary.MaxVarintLen64 {
+			if need := overhead + signedListSize(values); need > available {
+				*enc = codec.NewEncoder(growListBuffer(buf, need))
+			}
 		}
 	}
 	if err := enc.WriteArrayHeader(count); err != nil {
 		return err
 	}
+	buf := enc.Bytes()
 	for _, value := range values {
-		enc.WriteInt(int64(value))
+		buf = codec.AppendSvarint(buf, int64(value))
 	}
+	*enc = codec.NewEncoder(buf)
 	return nil
+}
+
+// Both callers have already checked that the list cannot fit. Copy just
+// the live prefix. Appending a temporary slice to buf[:cap(buf)] also
+// copies unused bytes and materializes the temporary in race builds.
+func growListBuffer(buf []byte, additional int) []byte {
+	// Keep growth geometric across multiple list parameters, even when
+	// the next field only misses the current capacity by a few bytes.
+	growth := cap(buf) / 4
+	if cap(buf) < 256 {
+		growth = cap(buf)
+	}
+	dst := make([]byte, len(buf), max(len(buf)+additional, cap(buf)+growth))
+	copy(dst, buf)
+	return dst
 }
 
 func listOverhead(count int) int {
@@ -70,7 +89,7 @@ func writeFixedListHeader(enc *codec.Encoder, count, width int) error {
 	if count <= codec.MaxArrayElements {
 		buf := enc.Bytes()
 		if need := listOverhead(count) + count*width; need > cap(buf)-len(buf) {
-			*enc = codec.NewEncoder(slices.Grow(buf, need))
+			*enc = codec.NewEncoder(growListBuffer(buf, need))
 		}
 	}
 	return enc.WriteArrayHeader(count)
