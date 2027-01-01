@@ -297,15 +297,15 @@ func numericRangeGeneratedDigest(files map[string]string) string {
 // including the CRUD list handler's pagination.
 func TestNumericRangeGeneratedSource(t *testing.T) {
 	expected := map[string]string{
-		"none":               "76f6be8e732732db4641cdf440551a42fe52ddcb04a64895e8b82937c064a36e",
-		"positive":           "8149216ee22a4874080b2a097122675ad59e6c6b5cf44928a4f417f5beee4061",
-		"signed_int":         "f89acd1076cec2645ef3a891de27ae9b2aa029fbdfa4e3953decc88a66f4941e",
-		"negative_int":       "d90e2dafeffdbfcb15833ed7109be8384b469bd689c3adbb183a7d0029988b2c",
-		"nested_sign":        "8c3fa1c30dca8b66f37badca95c4d0d914501f17f663a0d59ef2ccf79f7c33b1",
-		"positive_float":     "bb98cd500ac9653a979e2baf555c3766c841adde91045d7520472dbde00560a7",
-		"signed_float":       "e84d3fd9fa17385e17f37f4815c3be345c08f302c05a59d120c29dcbb3948475",
-		"negative_zero":      "b6d5315c056cfed346aa2b90963bbb9174c2424d6c65e9a022ef75ebd95f53f7",
-		"leading_zero_float": "3651285bd017a0d710873544aa115ff9a80d31f3719072284bbfbda87b24dc6a",
+		"none":               "2e9f8f666e997926d12abc73f2a2f80097a041da65d6cf29b5601a213debdbf7",
+		"positive":           "e3e96f48cb9e732000e79cc7c9c30a75393c240842bc16db437161f9c5526563",
+		"signed_int":         "7b89ea97dadf8465b64ff8a7ca825109e4fccb2b6d5a7277ebc7f676d12bc5b0",
+		"negative_int":       "16a2cde2b9863cc67411e58447ed2c42436f29459843231d94ee4a1fb49550b5",
+		"nested_sign":        "5127dd1e871aa448c854bc8ad86a6e8a25cfcbf8143a4bae381c836b9f09177f",
+		"positive_float":     "f67a15631b12d26c004de5128db79a5fa5cd3f723953af890a2e84328b85ab34",
+		"signed_float":       "7d2be04bd1f299e60f025d5e9062164fc2cb193fbcabb5aa844d6bdd2509287c",
+		"negative_zero":      "5e28a9510fe65589aefaa1dfbfc91a0a619b25ad23e3cbfae38c5303989d2d49",
+		"leading_zero_float": "e0b20a0f6f04944e8050ec9253d68e050332986e874ba11b11bceb48da2fdf7f",
 	}
 	for _, sample := range numericRangeEmissionCases() {
 		t.Run(sample.name, func(t *testing.T) {

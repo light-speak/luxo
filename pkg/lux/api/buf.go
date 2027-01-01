@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json/jsontext"
+	"iter"
 	"strconv"
 	"sync"
 	"time"
@@ -85,6 +86,25 @@ func (r *ResponseBuf) AppendTime(t time.Time, layout string) {
 
 // WriteLuxoInt appends a binary Int without a field header.
 func (r *ResponseBuf) WriteLuxoInt(value int64) { r.B = codec.AppendSvarint(r.B, value) }
+
+// SignedColumn yields one writer per selected non-null Int or Duration
+// cell. Generated loops call write once per row and never retain it.
+// Keep the slice header local, publishing it once after the whole column.
+func (r *ResponseBuf) SignedColumn(mask []byte, field, count int) iter.Seq2[int, func(int64)] {
+	return func(yield func(int, func(int64)) bool) {
+		if count <= 0 || !codec.FieldMaskHas(mask, field) {
+			return
+		}
+		dst := codec.AppendVarint(r.B, uint64(field))
+		write := func(value int64) { dst = codec.AppendSvarint(dst, value) }
+		for i := range count {
+			if !yield(i, write) {
+				return
+			}
+		}
+		r.B = dst
+	}
+}
 
 // WriteLuxoBool appends a binary Bool without a field header.
 func (r *ResponseBuf) WriteLuxoBool(value bool) { r.B = codec.AppendBool(r.B, value) }

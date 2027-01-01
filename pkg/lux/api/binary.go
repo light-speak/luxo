@@ -894,9 +894,17 @@ func binaryInt(value any) (int64, bool) {
 	case int64:
 		return v, true
 	case float64:
-		return int64(v), v == float64(int64(v))
+		return binaryIntFromFloat(v)
 	}
 	return 0, false
+}
+
+func binaryIntFromFloat(v float64) (int64, bool) {
+	if !(v >= -0x1p63 && v < 0x1p63) {
+		return 0, false
+	}
+	converted := int64(v)
+	return converted, v == float64(converted)
 }
 
 func binaryFloat(value any) (float64, bool) {
@@ -930,11 +938,16 @@ func binaryDecimal(value any) (string, bool) {
 	case decimal.Decimal:
 		return lux.FormatDecimal(v), true
 	case string:
-		if _, err := lux.ParseDecimal(v); err == nil {
-			return v, true
-		}
+		return binaryDecimalText(v)
 	}
 	return "", false
+}
+
+func binaryDecimalText(text string) (string, bool) {
+	if _, err := lux.ParseDecimal(text); err != nil {
+		return "", false
+	}
+	return text, true
 }
 
 func binaryJSON(value any) ([]byte, bool) {
@@ -947,12 +960,12 @@ func isJSONNull(raw []byte) bool {
 }
 
 func encodeBinaryListValue(enc *codec.Encoder, meta ParamMeta, value any) error {
-	if flags, ok := value.([]bool); ok && meta.Type == "Boolean" {
-		return encodeTypedBoolList(enc, flags)
-	}
 	if meta.Type == "JSON" {
-		if documents, ok := value.([]json.RawMessage); ok {
+		switch documents := value.(type) {
+		case []json.RawMessage:
 			return encodeJSONDocuments(enc, meta, documents)
+		case json.RawMessage:
+			return encodeRawJSONArray(enc, meta, documents)
 		}
 	}
 	if meta.Type == "Model" || meta.Type == "Sealed" {
@@ -960,21 +973,56 @@ func encodeBinaryListValue(enc *codec.Encoder, meta ParamMeta, value any) error 
 		if !ok {
 			return fmt.Errorf("param %s: expected list of %s, got %T", meta.Name, meta.TypeName, value)
 		}
-		if err := enc.WriteArrayHeader(len(messages)); err != nil {
-			return err
-		}
-		for _, message := range messages {
-			enc.WriteBytes(message)
-		}
-		return nil
+		return encodeTypedBytesList(enc, messages)
 	}
-	values, ok := binaryListValues(value)
-	if !ok {
-		if raw, isRaw := value.(json.RawMessage); isRaw && meta.Type == "JSON" {
-			return encodeRawJSONArray(enc, meta, raw)
+	switch values := value.(type) {
+	case []any:
+		return encodeBinaryDynamicList(enc, meta, values)
+	case []int:
+		return encodeTypedIntegerList(enc, meta, values)
+	case []int64:
+		if meta.Type == "DateTime" {
+			return encodeTypedDateTimeList(enc, meta, values, binaryDateTimeFromSeconds)
 		}
-		return fmt.Errorf("param %s: expected list of %s, got %T", meta.Name, meta.Type, value)
+		return encodeTypedIntegerList(enc, meta, values)
+	case []float64:
+		return encodeTypedFloatList(enc, meta, values)
+	case []string:
+		return encodeTypedStringList(enc, meta, values)
+	case []bool:
+		if meta.Type == "Boolean" {
+			return encodeTypedBoolList(enc, values)
+		}
+		return rejectTypedList(enc, meta, values)
+	case [][]byte:
+		if meta.Type == "Bytes" {
+			return encodeTypedBytesList(enc, values)
+		}
+		return rejectTypedList(enc, meta, values)
+	case []time.Time:
+		if meta.Type == "DateTime" {
+			return encodeTypedDateTimeList(enc, meta, values, checkedBinaryDateTime)
+		}
+		return rejectTypedList(enc, meta, values)
+	case []time.Duration:
+		if meta.Type == "Duration" {
+			return encodeSignedList(enc, values)
+		}
+		return rejectTypedList(enc, meta, values)
+	case []uuid.UUID:
+		return encodeTypedUUIDList(enc, meta, values)
+	case [][16]byte:
+		return encodeTypedUUIDList(enc, meta, values)
+	case []decimal.Decimal:
+		if meta.Type == "Decimal" {
+			return encodeTypedTextList(enc, meta, values, formatBinaryDecimal)
+		}
+		return rejectTypedList(enc, meta, values)
 	}
+	return fmt.Errorf("param %s: expected list of %s, got %T", meta.Name, meta.Type, value)
+}
+
+func encodeBinaryDynamicList(enc *codec.Encoder, meta ParamMeta, values []any) error {
 	if err := enc.WriteArrayHeader(len(values)); err != nil {
 		return err
 	}
@@ -992,7 +1040,7 @@ func encodeBinaryListValue(enc *codec.Encoder, meta ParamMeta, value any) error 
 	case "Boolean":
 		return encodeBinaryBoolList(enc, meta, values)
 	case "DateTime":
-		return encodeBinaryDateTimeList(enc, meta, values)
+		return encodeBinaryDateTimeList(enc, meta, values, binaryDateTime)
 	case "UUID":
 		return encodeBinaryUUIDList(enc, meta, values)
 	case "Bytes", "JSON":
@@ -1051,12 +1099,20 @@ func encodeBinaryStringList(enc *codec.Encoder, meta ParamMeta, values []any, de
 }
 
 func encodeTypedBoolList(enc *codec.Encoder, flags []bool) error {
-	if err := enc.WriteArrayHeader(len(flags)); err != nil {
-		return err
+	buf := enc.Bytes()
+	// A single-byte count and one byte per value, plus the request terminator.
+	if len(flags) < 1<<7 && cap(buf)-len(buf) >= len(flags)+2 {
+		buf = append(buf, byte(len(flags)))
+	} else {
+		if err := writeFixedListHeader(enc, len(flags), 1); err != nil {
+			return err
+		}
+		buf = enc.Bytes()
 	}
 	for _, flag := range flags {
-		enc.WriteBool(flag)
+		buf = codec.AppendBool(buf, flag)
 	}
+	*enc = codec.NewEncoder(buf)
 	return nil
 }
 
@@ -1071,9 +1127,9 @@ func encodeBinaryBoolList(enc *codec.Encoder, meta ParamMeta, values []any) erro
 	return nil
 }
 
-func encodeBinaryDateTimeList(enc *codec.Encoder, meta ParamMeta, values []any) error {
+func encodeBinaryDateTimeList[T any](enc *codec.Encoder, meta ParamMeta, values []T, parse func(T) (time.Time, bool)) error {
 	for i, value := range values {
-		parsed, valid := binaryDateTime(value)
+		parsed, valid := parse(value)
 		if !valid {
 			return binaryListElementError(meta, i, value)
 		}
@@ -1117,80 +1173,6 @@ func binaryListElementError(meta ParamMeta, index int, value any) error {
 	return fmt.Errorf("param %s[%d]: expected %s, got %T", meta.Name, index, meta.Type, value)
 }
 
-func binaryListValues(value any) ([]any, bool) {
-	switch values := value.(type) {
-	case []any:
-		return values, true
-	case []int:
-		out := make([]any, len(values))
-		for i := range values {
-			out[i] = values[i]
-		}
-		return out, true
-	case []int64:
-		out := make([]any, len(values))
-		for i := range values {
-			out[i] = values[i]
-		}
-		return out, true
-	case []float64:
-		out := make([]any, len(values))
-		for i := range values {
-			out[i] = values[i]
-		}
-		return out, true
-	case []string:
-		out := make([]any, len(values))
-		for i := range values {
-			out[i] = values[i]
-		}
-		return out, true
-	case []bool:
-		out := make([]any, len(values))
-		for i := range values {
-			out[i] = values[i]
-		}
-		return out, true
-	case [][]byte:
-		out := make([]any, len(values))
-		for i := range values {
-			out[i] = values[i]
-		}
-		return out, true
-	case []time.Time:
-		out := make([]any, len(values))
-		for i := range values {
-			out[i] = values[i]
-		}
-		return out, true
-	case []time.Duration:
-		out := make([]any, len(values))
-		for i := range values {
-			out[i] = values[i]
-		}
-		return out, true
-	case []uuid.UUID:
-		out := make([]any, len(values))
-		for i := range values {
-			out[i] = values[i]
-		}
-		return out, true
-	case []decimal.Decimal:
-		out := make([]any, len(values))
-		for i := range values {
-			out[i] = values[i]
-		}
-		return out, true
-	case [][16]byte:
-		out := make([]any, len(values))
-		for i := range values {
-			out[i] = values[i]
-		}
-		return out, true
-	}
-	return nil, false
-}
-
 // encodeDateTimeValue encodes floor Unix seconds and unsigned nanoseconds.
 // Accepts time.Time, int64, float64, or RFC3339 string. Skips on parse failure
 // rather than silently encoding epoch 0.
@@ -1202,17 +1184,33 @@ func encodeDateTimeValue(enc *codec.Encoder, v any) bool {
 func binaryDateTime(v any) (time.Time, bool) {
 	switch tv := v.(type) {
 	case time.Time:
-		return tv, datetime.ValidSeconds(tv.Unix())
+		return checkedBinaryDateTime(tv)
 	case int64:
-		return time.Unix(tv, 0).UTC(), datetime.ValidSeconds(tv)
+		return binaryDateTimeFromSeconds(tv)
 	case float64:
-		return time.Unix(int64(tv), 0).UTC(), tv == float64(int64(tv)) && datetime.ValidSeconds(int64(tv))
+		return binaryDateTimeFromFloat(tv)
 	case string:
-		if t, err := datetime.ParseRFC3339(tv); err == nil {
-			return t, true
-		}
+		return binaryDateTimeFromText(tv)
 	}
 	return time.Time{}, false
+}
+
+func checkedBinaryDateTime(v time.Time) (time.Time, bool) {
+	return v, datetime.ValidSeconds(v.Unix())
+}
+
+func binaryDateTimeFromSeconds(seconds int64) (time.Time, bool) {
+	return time.Unix(seconds, 0).UTC(), datetime.ValidSeconds(seconds)
+}
+
+func binaryDateTimeFromFloat(v float64) (time.Time, bool) {
+	seconds, integral := binaryIntFromFloat(v)
+	return time.Unix(seconds, 0).UTC(), integral && datetime.ValidSeconds(seconds)
+}
+
+func binaryDateTimeFromText(text string) (time.Time, bool) {
+	t, err := datetime.ParseRFC3339(text)
+	return t, err == nil
 }
 
 // encodeUUIDParam encodes a UUID param as 16-byte fixed.
@@ -1229,15 +1227,18 @@ func encodeUUIDValue(enc *codec.Encoder, v any) bool {
 func binaryUUID(v any) ([16]byte, bool) {
 	switch tv := v.(type) {
 	case string:
-		if parsed, err := uuid.Parse(tv); err == nil {
-			return [16]byte(parsed), true
-		}
+		return binaryUUIDFromText(tv)
 	case uuid.UUID:
 		return [16]byte(tv), true
 	case [16]byte:
 		return tv, true
 	}
 	return [16]byte{}, false
+}
+
+func binaryUUIDFromText(text string) ([16]byte, bool) {
+	parsed, err := uuid.Parse(text)
+	return parsed, err == nil
 }
 
 // Decode once into the request. The wire buffer remains intact for forwarding.

@@ -2890,12 +2890,6 @@ func TestBinaryScalarCoercionVariants(t *testing.T) {
 	if value, ok := binaryUUID(uuidValue); !ok || value != uuidValue {
 		t.Fatalf("fixed UUID coercion = %v, %v", value, ok)
 	}
-	if values, ok := binaryListValues([]int64{1, 2}); !ok || !reflect.DeepEqual(values, []any{int64(1), int64(2)}) {
-		t.Fatalf("int64 list coercion = %#v, %v", values, ok)
-	}
-	if values, ok := binaryListValues([][16]byte{uuidValue}); !ok || !reflect.DeepEqual(values, []any{uuidValue}) {
-		t.Fatalf("fixed UUID list coercion = %#v, %v", values, ok)
-	}
 }
 
 func TestReadBinaryParamRejectsMalformedWireValues(t *testing.T) {

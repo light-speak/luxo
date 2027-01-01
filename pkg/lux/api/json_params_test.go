@@ -404,8 +404,14 @@ func TestJSONTypedListCountBoundary(t *testing.T) {
 					t.Fatalf("oversized %s list: %v", meta.Type, err)
 				}
 			} else {
-				items, ok := binaryListValues(value)
-				if err != nil || !present || !ok || len(items) != count {
+				var length int
+				switch items := value.(type) {
+				case []string:
+					length = len(items)
+				case []bool:
+					length = len(items)
+				}
+				if err != nil || !present || length != count {
 					t.Fatalf("inclusive %s list limit: %v", meta.Type, err)
 				}
 			}
