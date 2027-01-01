@@ -320,7 +320,10 @@ complete protocol-freeze performance gate.
 The same fixture also checks HTTP/2 h2c using the gateway's existing `h2c`
 handler and an explicit HTTP/2 client. Every response must have `ProtoMajor == 2`;
 a negative control rejects an HTTP/1.1 response even when its status, media type
-and payload are correct. The default race test includes all 24 h2c shapes.
+and payload are correct. The default race test covers the 24 shared h2c cases
+and four Binary requests with a single resolver (1, 127, 128 and 4,096 rows).
+The resolver reuses a fixed scratch buffer for each child. Use the same fixture
+on both sides when comparing allocation counts.
 Set `LUXO_PROXY_HTTP2_BENCHMARK=1` for `BenchmarkProxyHTTP2`, with the same
 32-call warmup, 300ms per case and exact payload checks. Run HTTP/1 and HTTP/2
 benchmark switches separately. These are serial loopback HTTP/2-to-TCP-RPC

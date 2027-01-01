@@ -159,12 +159,23 @@ func TestProxyPaginationExtensions(t *testing.T) {
             primary = codec.AppendSvarint(primary, 44)
             primary = codec.AppendSvarint(primary, 3)
             primary = codec.AppendSvarint(primary, 10)
+            var calls atomic.Int32
             client := proxyTestRPC(t, s, map[string]api.HandlerFunc{
                 "parent": proxyTestResponse(primary),
-                "svc:resolve:Child:parentId": proxyTestResponse(proxyEmptyResolvedList()),
+                "svc:resolve:Child:parentId": func(_ context.Context, req *api.Request) error {
+                    calls.Add(1)
+                    req.Buf.B = append(req.Buf.B, proxyEmptyResolvedList()...)
+                    return nil
+                },
             })
             request := &api.Request{FieldMask: proxyTestMask(t, 1), Buf: &api.ResponseBuf{}}
             if err := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client}).Handle(t.Context(), request); err != nil { t.Fatal(err) }
+            if empty && (calls.Load() != 0 || !bytes.Equal(primary, request.Buf.B)) {
+                t.Fatalf("empty page changed: calls=%d body=%x", calls.Load(), request.Buf.B)
+            }
+            if !empty && (calls.Load() != 1 || !bytes.HasSuffix(request.Buf.B, primary[len(primary)-3:])) {
+                t.Fatalf("changed page trailer: calls=%d body=%x", calls.Load(), request.Buf.B)
+            }
             router := api.NewRouter(); router.Schema = s
             body, err := router.StreamPayloadJSON("parent", request.Buf.B)
             if err != nil { t.Fatal(err) }
@@ -216,6 +227,43 @@ func TestProxyNullableRoots(t *testing.T) {
 					}
 				})
 			}
+		}
+	}
+}
+
+func TestProxyTracedOwnedPage(t *testing.T) {
+	s := proxyTestSchema(t, true, 1)
+	s.APIs["parent"].Paginated = true
+	s.APIs["parent"].ReturnNullable = true
+	trailer := []byte{0x80, 0, 6, 20}
+	primary := append([]byte{1}, proxyTestPrimary(true, true)...)
+	client := proxyTestRPC(t, s, map[string]api.HandlerFunc{
+		"parent":                     proxyTestResponse(append(primary, trailer...)),
+		"svc:resolve:Child:parentId": proxyTestResponse(proxyEmptyResolvedList()),
+	})
+	child := testutil.Bytes(t)(codec.AppendSelectionMask(nil, []byte{1}, nil))
+	mask := testutil.Bytes(t)(codec.AppendSelectionMask(nil, []byte{2}, []codec.SelectionMaskChild{{FieldID: 2, Mask: child}}))
+	storage := make([]byte, 2, 256)
+	copy(storage, []byte{0x77, 0x88})
+	request := &api.Request{FieldMask: mask, Buf: &api.ResponseBuf{B: storage}}
+	ctx, trace := api.WithDebugTrace(t.Context(), "owned-page")
+	if err := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client}).Handle(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	want := append([]byte{0x77, 0x88, 1, 1, 0, 2, 3, 0, 0, 0, 0}, trailer...)
+	if got := request.Buf.B; !bytes.Equal(got, want) || &got[0] != &storage[0] {
+		t.Fatalf("merged page = %x, want %x in the original buffer", got, want)
+	}
+	spans := trace.Snapshot().Spans
+	for _, meta := range []api.DebugSpanMeta{
+		{Name: "service.call", Operation: "parent"},
+		{Name: "service.call", Operation: "svc:resolve:Child:parentId", Field: "children"},
+		{Name: "response.merge", Operation: "parent"},
+	} {
+		if !slices.ContainsFunc(spans, func(span api.DebugSpan) bool {
+			return span.Name == meta.Name && span.Operation == meta.Operation && span.Field == meta.Field
+		}) {
+			t.Fatalf("missing trace stage %s/%s/%s", meta.Name, meta.Operation, meta.Field)
 		}
 	}
 }
@@ -303,13 +351,15 @@ func verifyProxyFailure(t *testing.T, list bool, branches int, failure string) {
 	if failure == "schema" {
 		delete(s.APIs, "svc:resolve:Child:parentId")
 	}
-	buffer := &api.ResponseBuf{B: []byte{0x77}}
+	storage := make([]byte, 1, 256)
+	storage[0] = 0x77
+	buffer := &api.ResponseBuf{B: storage}
 	request := &api.Request{FieldMask: proxyTestMask(t, branches), Buf: buffer}
 	err := proxyHandler(client, s, "parent", clients).Handle(t.Context(), request)
 	if err == nil {
 		t.Fatal("extension failure was returned as success")
 	}
-	if !bytes.Equal(buffer.B, []byte{0x77}) {
+	if !bytes.Equal(buffer.B, []byte{0x77}) || &buffer.B[0] != &storage[0] {
 		t.Fatalf("published partial response: %x", buffer.B)
 	}
 	if failure != "primary-key" && !strings.Contains(err.Error(), "children") {
@@ -438,16 +488,22 @@ func TestProxyMixedSharedTargets(t *testing.T) {
 	alias.ID, alias.Name = 4, "alias"
 	s.Models["Parent"].Fields = append(s.Models["Parent"].Fields, alias)
 	var childCalls, otherCalls atomic.Int32
+	otherDone := make(chan struct{})
 	client := proxyTestRPC(t, s, map[string]api.HandlerFunc{
 		"parent": proxyTestResponse(proxyTestPrimary(false, true)),
 		"svc:resolve:Child:parentId": func(_ context.Context, request *api.Request) error {
 			childCalls.Add(1)
-			request.Buf.B = append(request.Buf.B, proxyEmptyResolvedList()...)
+			select {
+			case <-otherDone:
+			case <-time.After(5*time.Second):
+				return fmt.Errorf("other target did not run concurrently")
+			}
+			request.Buf.B = append(request.Buf.B, 1, 5, 1, 0, 1, 14, 0)
 			return nil
 		},
 		"svc:resolve:Other:parentId": func(_ context.Context, request *api.Request) error {
-			otherCalls.Add(1)
-			request.Buf.B = append(request.Buf.B, proxyEmptyResolvedList()...)
+			request.Buf.B = append(request.Buf.B, 1, 5, 1, 0, 1, 42, 0)
+			if otherCalls.Add(1) == 1 { close(otherDone) }
 			return nil
 		},
 	})
@@ -458,7 +514,7 @@ func TestProxyMixedSharedTargets(t *testing.T) {
 	if childCalls.Load() != 1 || otherCalls.Load() != 1 {
 		t.Fatalf("duplicate RPC: %d/%d", childCalls.Load(), otherCalls.Load())
 	}
-	if !bytes.HasSuffix(request.Buf.B, []byte{2, 3, 0, 0, 0, 3, 3, 0, 0, 0, 4, 3, 0, 0, 0, 0}) {
+	if !bytes.HasSuffix(request.Buf.B, []byte{2, 5, 1, 0, 1, 14, 0, 3, 5, 1, 0, 1, 42, 0, 4, 5, 1, 0, 1, 14, 0, 0}) {
 		t.Fatalf("lost shared fields: %x", request.Buf.B)
 	}
 }
@@ -557,9 +613,11 @@ func TestProxyAcceptsNonMinimalPrimaryEndMarker(t *testing.T) {
 			child := []byte{0, 0, 0}
 			client := proxyTestRPC(t, s, map[string]api.HandlerFunc{
 				"parent": proxyTestResponse(primary),
-				"svc:resolve:Child:parentId": proxyTestResponse(codec.AppendBytes([]byte{1}, child)),
+				"svc:resolve:Child:parentId": proxyTestResponse(codec.AppendBytes([]byte{0x81, 0}, child)),
 			})
-			request := &api.Request{FieldMask: proxyTestMask(t, 1), Buf: &api.ResponseBuf{}}
+			prefix := []byte{0x77, 0x88}
+			storage := append(make([]byte, 0, 64), prefix...)
+			request := &api.Request{FieldMask: proxyTestMask(t, 1), Buf: &api.ResponseBuf{B: storage}}
 			if err := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client}).Handle(t.Context(), request); err != nil {
 				t.Fatal(err)
 			}
@@ -568,6 +626,7 @@ func TestProxyAcceptsNonMinimalPrimaryEndMarker(t *testing.T) {
 				want = append(codec.AppendBytes(append(body, 2), child), 0)
 				want = append(want, trailer...)
 			}
+			want = append(bytes.Clone(prefix), want...)
 			if !bytes.Equal(request.Buf.B, want) {
 				t.Fatalf("merged response: got %x, want %x", request.Buf.B, want)
 			}

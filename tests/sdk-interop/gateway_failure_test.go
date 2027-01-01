@@ -159,7 +159,7 @@ const maxFields = 2
 var resolver proxyState
 func (proxyState) resolverCall() bool { return true }
 func proxyHandler() bool { return resolver.resolverCall() && resolverCall(maxFields) }
-func resolverCall(n int) bool { return n > 0 && luvia.ValidateResolvedFields() }
+func resolverCall(n int) bool { return n > 0 && luvia.ReadResolvedColumn() }
 `
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "gateway_proxy.gen.go"), []byte(source), 0o600); err != nil {
@@ -174,7 +174,7 @@ func resolverCall(n int) bool { return n > 0 && luvia.ValidateResolvedFields() }
 			t.Errorf("benchmark redeclared %q", fragment)
 		}
 	}
-	for _, fragment := range []string{"resolver.resolverCall() && resolverCallBenchmark(maxFields)", "n > 0 && benchmarkAcceptResolvedFields()"} {
+	for _, fragment := range []string{"resolver.resolverCall() && resolverCallBenchmark(maxFields)", "n > 0 && benchmarkReadResolvedColumn()"} {
 		if !strings.Contains(string(baseline), fragment) {
 			t.Errorf("benchmark did not preserve %q", fragment)
 		}
@@ -245,8 +245,8 @@ func gatewayValidationBenchmarkSource(scratch string) ([]byte, error) {
 			id.Name = names[id.Obj]
 		}
 		if call, ok := node.(*ast.CallExpr); ok {
-			if selector, ok := call.Fun.(*ast.SelectorExpr); ok && selector.Sel.Name == "ValidateResolvedFields" {
-				call.Fun = ast.NewIdent("benchmarkAcceptResolvedFields")
+			if selector, ok := call.Fun.(*ast.SelectorExpr); ok && selector.Sel.Name == "ReadResolvedColumn" {
+				call.Fun = ast.NewIdent("benchmarkReadResolvedColumn")
 				replacements++
 			}
 		}
@@ -259,7 +259,6 @@ func gatewayValidationBenchmarkSource(scratch string) ([]byte, error) {
 	if err := format.Node(&output, positions, file); err != nil {
 		return nil, err
 	}
-	output.WriteString("\nfunc benchmarkAcceptResolvedFields(_ [][]byte, _ luvia.ExtendStep, _ *schema.Schema) bool { return true }\n")
 	return output.Bytes(), nil
 }
 

@@ -13,6 +13,27 @@ import (
 	"github.com/light-speak/luxo/pkg/token"
 )
 
+func TestGeneratedGatewayMergesValidatedColumns(t *testing.T) {
+	var proxy strings.Builder
+	writeGatewayProxy(&proxy)
+	src := proxy.String()
+	for _, step := range []string{
+		"frame, err := client.AppendCall(ctx, dst, bearerToken, apiMeta.ID, mask, params, target)",
+		"var single [1]luvia.ExtendResult",
+		"luvia.ReadResolvedColumn(response[len(dst):], keyCount, ext, s)",
+		"luvia.ExtendResult{FieldID: ext.FieldID, Data: data}",
+		"luvia.MergeResolvedField(frame, start, end, keys, includeKey, ext.FieldID",
+		"luvia.MergeResolved(frame, start, end, columns, keys, includeKey)",
+	} {
+		if !strings.Contains(src, step) {
+			t.Errorf("proxy lacks %s", step)
+		}
+	}
+	if strings.Contains(src, "luvia.ParseGroupedResponse(") {
+		t.Error("proxy materializes a per-row slice table")
+	}
+}
+
 func TestGeneratedGatewayForwardsSparseBareRelations(t *testing.T) {
 	for _, tc := range []struct {
 		name, sparse string

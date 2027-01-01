@@ -49,29 +49,21 @@ func proxyHandler(client *rpc.Client, s *schema.Schema, apiName string, rpcClien
 		}
 		target := rpc.TraceTarget{Operation: apiName, Dependency: api.TraceDependencySequential}
 		dst := req.Buf.B
-		if plan == nil {
-			// Validate the envelope in place before publishing the new length.
-			out, err := client.AppendCall(ctx, dst, bearerToken, apiMeta.ID, mask, params, target)
-			if err != nil { return err }
-			if apiMeta.ReturnNullable {
-				if _, _, err := codec.UnwrapNullableRoot(out[len(dst):]); err != nil { return err }
-			}
-			req.Buf.B = out
-			return nil
-		}
-		// A merge needs its input to stay independent from its output.
-		resp, err := client.CallWithMaskTargetContext(ctx, bearerToken, apiMeta.ID, mask, params, target)
+		// Keep the existing response length until validation and any merge finish.
+		frame, err := client.AppendCall(ctx, dst, bearerToken, apiMeta.ID, mask, params, target)
 		if err != nil { return err }
+		start := len(dst)
 		if apiMeta.ReturnNullable {
-			value, null, err := codec.UnwrapNullableRoot(resp)
+			value, null, err := codec.UnwrapNullableRoot(frame[start:])
 			if err != nil { return err }
-			if null { req.Buf.B = codec.AppendNull(dst); return nil }
-			resp = value
-			dst = codec.AppendPresent(dst)
+			if null { req.Buf.B = frame; return nil }
+			start = len(frame) - len(value)
 		}
-		merged, err := proxyMerge(ctx, s, model, apiMeta, plan, dst, resp, rpcClients, resolvers)
-		if err != nil { return err }
-		req.Buf.B = merged
+		if plan != nil {
+			frame, err = proxyMerge(ctx, s, model, apiMeta, plan, frame, start, rpcClients, resolvers)
+			if err != nil { return err }
+		}
+		req.Buf.B = frame
 		return nil
 	}
 }
@@ -125,29 +117,40 @@ func proxyPreflight(resolvers map[string]proxyResolverBinding, plan *luvia.Query
 `
 
 const gatewayProxyMerge = `
-func proxyMerge(ctx context.Context, s *schema.Schema, model *schema.Model, apiMeta *schema.API, plan *luvia.QueryPlan, dst, primary []byte, clients map[string]*rpc.Client, resolvers map[string]proxyResolverBinding) ([]byte, error) {
+func proxyMerge(ctx context.Context, s *schema.Schema, model *schema.Model, apiMeta *schema.API, plan *luvia.QueryPlan, frame []byte, start int, clients map[string]*rpc.Client, resolvers map[string]proxyResolverBinding) ([]byte, error) {
 	var keys luvia.BinaryKeys
-	var trailer []byte
+	primary := frame[start:]
+	end := len(frame)
 	if apiMeta.Paginated {
-		var end int
+		var pageEnd int
 		var ok bool
-		keys, end, ok = luvia.ExtractPrimaryKeyPage(primary, plan.PrimaryKeyField, model)
+		keys, pageEnd, ok = luvia.ExtractPrimaryKeyPage(primary, plan.PrimaryKeyField, model)
 		if !ok { return nil, fmt.Errorf("gateway: invalid paginated primary response for %s", model.Name) }
-		primary, trailer = primary[:end], primary[end:]
+		end = start + pageEnd
 	} else {
 		var err error
 		keys, err = proxyPrimaryKeys(primary, apiMeta.ReturnList, plan, model, s)
 		if err != nil { return nil, err }
 	}
-	if keys.Len() == 0 { return append(append(dst, primary...), trailer...), nil }
-	columns, err := proxyResolve(ctx, s, plan.Extends, keys, clients, resolvers)
-	if err != nil { return nil, err }
+	if keys.Len() == 0 { return frame, nil }
 	trace := api.DebugTrace(ctx)
+	includeKey := codec.FieldMaskHas(codec.SelectionMaskFields(plan.OriginalMask), plan.PrimaryKeyField.ID)
+	if len(plan.Extends) == 1 && trace == nil {
+		ext := plan.Extends[0]
+		binding := resolvers[ext.SvcName]
+		params := keys.EncodeResolveParams(ext.Shape(), binding.keysID, binding.shapeID)
+		return luvia.MergeResolvedField(frame, start, end, keys, includeKey, ext.FieldID, func(dst []byte) ([]byte, []byte, error) {
+			return proxyAppendResolvedField(ctx, s, ext, keys.Len(), params, binding.apiID, clients, api.TraceDependencySequential, dst)
+		})
+	}
+	// The common single extension never needs a heap-backed result list.
+	var single [1]luvia.ExtendResult
+	columns, err := proxyResolve(ctx, s, plan.Extends, keys, clients, resolvers, &single)
+	if err != nil { return nil, err }
 	_, mergeSpan := trace.StartSpan(ctx, api.DebugSpanMeta{Name: "response.merge", Category: "gateway", Service: "gateway", Operation: apiMeta.Name})
 	defer trace.FinishSpan(mergeSpan)
-	// A single row has one blob per field; the canonical field bytes are identical.
-	includeKey := codec.FieldMaskHas(codec.SelectionMaskFields(plan.OriginalMask), plan.PrimaryKeyField.ID)
-	return append(luvia.AppendMergedSelected(dst, primary, columns, keys, includeKey), trailer...), nil
+	// A resolver returns the exact field bytes after its group count.
+	return luvia.MergeResolved(frame, start, end, columns, keys, includeKey), nil
 }
 `
 
@@ -186,19 +189,24 @@ func proxyResolveParams(cache *proxyParamsCache, keys luvia.BinaryKeys, shape in
 `
 
 const gatewayProxyResolve = `
-func proxyResolve(ctx context.Context, s *schema.Schema, steps []luvia.ExtendStep, keys luvia.BinaryKeys, clients map[string]*rpc.Client, resolvers map[string]proxyResolverBinding) ([]luvia.ExtendColumnResult, error) {
-	columns := make([]luvia.ExtendColumnResult, len(steps))
+func proxyResolve(ctx context.Context, s *schema.Schema, steps []luvia.ExtendStep, keys luvia.BinaryKeys, clients map[string]*rpc.Client, resolvers map[string]proxyResolverBinding, single *[1]luvia.ExtendResult) ([]luvia.ExtendResult, error) {
 	if proxySingleTarget(steps) {
 		binding := resolvers[steps[0].SvcName]
 		params := keys.EncodeResolveParams(steps[0].Shape(), binding.keysID, binding.shapeID)
 		column, err := proxyResolveField(ctx, s, steps[0], keys.Len(), params, binding.apiID, clients, api.TraceDependencySequential)
 		if err != nil { return nil, err }
+		if len(steps) == 1 {
+			single[0] = column
+			return single[:], nil
+		}
+		columns := make([]luvia.ExtendResult, len(steps))
 		for i, step := range steps {
 			columns[i] = column
 			columns[i].FieldID = step.FieldID
 		}
 		return columns, nil
 	}
+	columns := make([]luvia.ExtendResult, len(steps))
 	if err := proxyResolveParallel(ctx, s, steps, keys, clients, columns, resolvers); err != nil { return nil, err }
 	// Identical endpoint, cardinality and selection may reuse the same RPC.
 	// Different masks must never silently inherit the first field's selection.
@@ -211,7 +219,7 @@ func proxyResolve(ctx context.Context, s *schema.Schema, steps []luvia.ExtendSte
 `
 
 const gatewayProxyParallel = `
-func proxyResolveParallel(ctx context.Context, s *schema.Schema, steps []luvia.ExtendStep, keys luvia.BinaryKeys, clients map[string]*rpc.Client, columns []luvia.ExtendColumnResult, resolvers map[string]proxyResolverBinding) error {
+func proxyResolveParallel(ctx context.Context, s *schema.Schema, steps []luvia.ExtendStep, keys luvia.BinaryKeys, clients map[string]*rpc.Client, columns []luvia.ExtendResult, resolvers map[string]proxyResolverBinding) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	var pending sync.WaitGroup
@@ -237,15 +245,21 @@ func proxyResolveParallel(ctx context.Context, s *schema.Schema, steps []luvia.E
 `
 
 const gatewayProxyField = `
-func proxyResolveField(ctx context.Context, s *schema.Schema, ext luvia.ExtendStep, keyCount int, params []byte, apiID int, clients map[string]*rpc.Client, dependency api.TraceDependency) (luvia.ExtendColumnResult, error) {
+func proxyResolveField(ctx context.Context, s *schema.Schema, ext luvia.ExtendStep, keyCount int, params []byte, apiID int, clients map[string]*rpc.Client, dependency api.TraceDependency) (luvia.ExtendResult, error) {
+	_, data, err := proxyAppendResolvedField(ctx, s, ext, keyCount, params, apiID, clients, dependency, nil)
+	if err != nil { return luvia.ExtendResult{}, err }
+	return luvia.ExtendResult{FieldID: ext.FieldID, Data: data}, nil
+}
+
+func proxyAppendResolvedField(ctx context.Context, s *schema.Schema, ext luvia.ExtendStep, keyCount int, params []byte, apiID int, clients map[string]*rpc.Client, dependency api.TraceDependency, dst []byte) ([]byte, []byte, error) {
 	svcName := ext.SvcName
-	response, err := clients[ext.Module].CallWithMaskTargetContext(ctx, luvia.BearerToken(ctx), apiID, ext.Mask, params, rpc.TraceTarget{Operation: svcName, Field: ext.FieldName, Dependency: dependency})
-	if err != nil { return luvia.ExtendColumnResult{}, fmt.Errorf("gateway: field %s via %s/%s: %w", ext.FieldName, ext.Module, svcName, err) }
-	blobs := luvia.ParseGroupedResponse(response, ext.Nullable)
-	if blobs == nil || len(blobs) != keyCount || !luvia.ValidateResolvedFields(blobs, ext, s) {
-		return luvia.ExtendColumnResult{}, fmt.Errorf("gateway: invalid grouped response for field %s via %s/%s (expected %d keys)", ext.FieldName, ext.Module, svcName, keyCount)
+	response, err := clients[ext.Module].AppendCall(ctx, dst, luvia.BearerToken(ctx), apiID, ext.Mask, params, rpc.TraceTarget{Operation: svcName, Field: ext.FieldName, Dependency: dependency})
+	if err != nil { return nil, nil, fmt.Errorf("gateway: field %s via %s/%s: %w", ext.FieldName, ext.Module, svcName, err) }
+	data, ok := luvia.ReadResolvedColumn(response[len(dst):], keyCount, ext, s)
+	if !ok {
+		return nil, nil, fmt.Errorf("gateway: invalid grouped response for field %s via %s/%s (expected %d keys)", ext.FieldName, ext.Module, svcName, keyCount)
 	}
-	return luvia.ExtendColumnResult{FieldID: ext.FieldID, Blobs: blobs}, nil
+	return response, data, nil
 }
 `
 
