@@ -60,36 +60,20 @@ func (c column[T]) get(slot binarySlot) []T {
 	if slot.kind != paramKind(c) {
 		return nil
 	}
-	return c.slice(slot)
-}
-
-// slice is called only after the native type has been checked.
-func (c column[T]) slice(slot binarySlot) []T {
 	return unsafe.Slice((*T)(slot.ref.data), int(slot.word))
 }
 
-// A native column always has storage, even for an empty list.
-// Only the manual setter can supply a typed nil slice. Keep the success
-// flag separate so it cannot be confused with an absent or mistyped slot.
-type columnRead[T columnElement] struct {
-	value []T
-	kind  paramKind
-	ok    bool
-}
-
-func (c column[T]) read(r *Request, slot binarySlot) columnRead[T] {
+func (c column[T]) read(r *Request, slot binarySlot, name string) ([]T, error) {
+	// A native column always has storage, even for an empty list.
+	// Only the manual setter can supply a typed nil slice.
 	if slot.kind == paramKind(c) && slot.ref.data != nil {
-		return columnRead[T]{value: c.slice(slot), ok: true}
+		return c.get(slot), nil
 	}
-	values, ok := slot.manual(r).value.([]T)
-	return columnRead[T]{value: values, kind: slot.kind, ok: ok}
-}
-
-func (v columnRead[T]) checked(name string) ([]T, error) {
-	if !v.ok {
-		return nil, binaryValueError(name, v.kind)
+	v, ok := slot.manual(r).value.([]T)
+	if ok {
+		return v, nil
 	}
-	return v.value, nil
+	return nil, binaryValueError(name, slot.kind)
 }
 
 // StringData is paired only with String. Never hand a text pointer to a
