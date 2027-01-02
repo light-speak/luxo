@@ -738,23 +738,82 @@ func (r *ColumnarReader) ReadColumnBoolPtr() []*bool {
 
 // SkipColumnInt skips count int64 values without allocating.
 func (r *ColumnarReader) SkipColumnInt() {
+	// A single terminal byte needs no value decoding. Longer values share
+	// the batched reader's truncation and uint64 overflow checks.
 	buf, off := r.buf, r.off
 	for i := 0; i < r.count; i++ {
-		// A single terminal byte needs no value decoding. Longer values still
-		// use the shared reader's truncation and uint64 overflow checks.
-		if off < len(buf) && buf[off] < 0x80 {
-			off++
-			continue
+		var width int
+		if uint(off) < uint(len(buf)) {
+			if buf[off] < 0x80 {
+				off++
+				continue
+			}
+			data := buf[off:]
+			// Inspect bytes 2 through 5 together. If all four continue,
+			// skip the individual probes and use the wide decoder.
+			const continuationMask = uint32(0x8080_8080)
+			if len(data) >= 5 && binary.LittleEndian.Uint32(data[1:])&continuationMask != continuationMask {
+				if data[1] < 0x80 {
+					off += 2
+					continue
+				}
+				if data[2] < 0x80 {
+					off += 3
+					continue
+				}
+				if data[3] < 0x80 {
+					off += 4
+					continue
+				}
+				off += 5
+				continue
+			}
+			if len(data) >= 8 {
+				continuations := binary.LittleEndian.Uint64(data) & intColumnContinuationBits
+				width = intColumnVarintWidth8(data, continuations)
+			} else {
+				width = intColumnVarintTailWidth(data)
+			}
 		}
-		_, n := ReadVarint(buf, off)
-		if n <= 0 {
+		if width == 0 {
 			r.off = off
 			r.err = fmt.Errorf("codec: truncated int column at record %d", i)
 			return
 		}
-		off += n
+		off += width
 	}
 	r.off = off
+}
+
+const (
+	intColumnContinuationBits = 0x8080_8080_8080_8080
+	// Little-endian bytes 9 and 10: the ninth continuation bit and
+	// the seven bits above the last uint64 payload bit must be checked.
+	intColumnLastTwoMask = 0xfe80
+)
+
+// intColumnVarintTailWidth checks a suffix shorter than eight bytes.
+func intColumnVarintTailWidth(data []byte) int {
+	for i, b := range data {
+		if b < 0x80 {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+func intColumnVarintWidth8(data []byte, continuations uint64) int {
+	if ends := continuations ^ intColumnContinuationBits; ends != 0 {
+		return bits.TrailingZeros64(ends)/8 + 1
+	}
+	if len(data) > 8 && data[8] < 0x80 {
+		return 9
+	}
+	// The tenth byte may use only bit 63 and must terminate.
+	if len(data) > 9 && data[9] <= 1 {
+		return 10
+	}
+	return 0
 }
 
 // SkipColumnIntBatched skips an int64 column, consuming consecutive short
@@ -767,12 +826,11 @@ func (r *ColumnarReader) SkipColumnIntBatched() {
 		r.SkipColumnInt()
 		return
 	}
-	const continuationBits = 0x8080_8080_8080_8080
 	data := r.buf[r.off:]
 	for index := 0; index < r.count; index++ {
 		var width int
 		if len(data) >= 8 {
-			continuations := binary.LittleEndian.Uint64(data) & continuationBits
+			continuations := binary.LittleEndian.Uint64(data) & intColumnContinuationBits
 			if r.count-index >= 8 && continuations&0x80 == 0 {
 				// With no continuation, TrailingZeros64 returns 64 and
 				// all eight one-byte values can be consumed together.
@@ -781,18 +839,19 @@ func (r *ColumnarReader) SkipColumnIntBatched() {
 				index += short - 1
 				continue
 			}
-			if ends := continuations ^ continuationBits; ends != 0 {
-				width = bits.TrailingZeros64(ends)/8 + 1
-			} else if len(data) > 8 && data[8] < 0x80 {
-				width = 9
-			} else if len(data) > 9 && data[9] <= 1 {
-				// The tenth byte may use only bit 63 and must terminate.
-				width = 10
+			// For a ten-byte varint, byte nine continues and byte ten
+			// contains at most one payload bit. Step straight to the next
+			// value instead of calculating a variable slice offset.
+			if continuations == intColumnContinuationBits && len(data) >= 10 &&
+				binary.LittleEndian.Uint16(data[8:])&intColumnLastTwoMask == 0x80 {
+				data = data[10:]
+				continue
 			}
+			width = intColumnVarintWidth8(data, continuations)
 		} else {
-			_, width = ReadVarint(data, 0)
+			width = intColumnVarintTailWidth(data)
 		}
-		if width <= 0 {
+		if width == 0 {
 			r.off = len(r.buf) - len(data)
 			r.err = fmt.Errorf("codec: truncated int column at record %d", index)
 			return

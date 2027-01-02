@@ -131,15 +131,19 @@ func ToInt(v any) (int64, error) {
 
 // FloatToInt converts a float64 to int64 with NaN/Inf/overflow guards.
 func FloatToInt(f float64) (int64, error) {
-	if gomath.IsNaN(f) || gomath.IsInf(f, 0) {
-		return 0, fmt.Errorf("convert: float %v cannot be converted to int64", f)
-	}
-	r := gomath.Round(f)
 	// MaxInt64 rounds up to 2^63 in float64; that endpoint is exclusive.
-	if r >= 0x1p63 || r < -0x1p63 {
-		return 0, fmt.Errorf("convert: float %v overflows int64", f)
+	// Values near either endpoint are integral, so rounding cannot cross it.
+	if f >= -0x1p63 && f < 0x1p63 {
+		return int64(gomath.Round(f)), nil
 	}
-	return int64(r), nil
+	return 0, floatToIntError(f)
+}
+
+func floatToIntError(f float64) error {
+	if gomath.IsNaN(f) || gomath.IsInf(f, 0) {
+		return fmt.Errorf("convert: float %v cannot be converted to int64", f)
+	}
+	return fmt.Errorf("convert: float %v overflows int64", f)
 }
 
 func toIntReflect(v any) (int64, error) {

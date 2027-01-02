@@ -934,6 +934,63 @@ func TestExtractDirectiveInfosEmpty(t *testing.T) {
 
 // ===== collectIndexes =====
 
+func TestCollectIndexesSkipsFieldsWithoutIndexDirectives(t *testing.T) {
+	model := &ast.ModelDecl{Name: "User", Fields: []*ast.FieldDecl{
+		{Name: "givenName", Type: &ast.TypeRef{Name: "String"}},
+		{Name: "familyName", Type: &ast.TypeRef{Name: "String"}},
+		{Name: "displayName", Type: &ast.TypeRef{Name: "String"}},
+	}}
+	dialect := pgDialect()
+	for _, annotated := range []bool{false, true} {
+		if annotated {
+			model.Fields[0].Directives = []*ast.Directive{{Name: "notBlank"}}
+			model.Fields[1].Directives = []*ast.Directive{{Name: "immutable"}}
+			model.Fields[2].Directives = []*ast.Directive{{Name: "unique"}}
+		}
+		allocations := testing.AllocsPerRun(20, func() {
+			if indexes := collectIndexes(model, "users", dialect); len(indexes) != 0 {
+				t.Fatalf("unexpected indexes: %+v", indexes)
+			}
+		})
+		if allocations != 0 {
+			t.Errorf("collectIndexes allocated %g times without index directives (annotated=%t)", allocations, annotated)
+		}
+	}
+}
+
+func TestCollectIndexesPreservesFieldIndexOrder(t *testing.T) {
+	field := &ast.FieldDecl{Name: "displayName", Type: &ast.TypeRef{Name: "String"},
+		Directives: []*ast.Directive{{Name: "brin"}, {Name: "search"}, {Name: "filterable"}, {Name: "index"}}}
+	model := &ast.ModelDecl{Name: "User", Fields: []*ast.FieldDecl{field}}
+	got := collectIndexes(model, "users", pgDialect())
+	want := []lux.IndexKind{lux.BTreeIndex, lux.SearchIndex, lux.BrinIndex}
+	if len(got) != len(want) {
+		t.Fatalf("expected a single B-tree, search and BRIN index, got %+v", got)
+	}
+	for i, kind := range want {
+		if got[i].Kind != kind || len(got[i].Columns) != 1 || got[i].Columns[0] != "display_name" {
+			t.Fatalf("index %d: %+v, want %v on display_name", i, got[i], kind)
+		}
+	}
+}
+
+func TestCollectIndexesModelUniqueValidatesPlainColumns(t *testing.T) {
+	model := &ast.ModelDecl{Name: "User", Fields: []*ast.FieldDecl{
+		{Name: "givenName", Type: &ast.TypeRef{Name: "String"}},
+		{Name: "familyName", Type: &ast.TypeRef{Name: "String"}},
+	}}
+	fields := &ast.ListExpr{Items: []ast.Expr{&ast.Ident{Name: "givenName"}, &ast.Ident{Name: "familyName"}}}
+	model.Directives = []*ast.Directive{{Name: "unique", Args: []*ast.NamedArg{{Name: "fields", Value: fields}}}}
+	input := &semantic.Result{Files: []*ast.File{{Models: []*ast.ModelDecl{model}}}}
+	if err := validateDatabaseIdentifiers(input, nil, pgDialect()); err != nil {
+		t.Fatalf("model uniqueness rejected plain stored fields: %v", err)
+	}
+	model.Fields[1].Computed = &ast.ComputedField{}
+	if err := validateDatabaseIdentifiers(input, nil, pgDialect()); err == nil || !strings.Contains(err.Error(), `non-stored column "family_name"`) {
+		t.Fatalf("computed column must be rejected by model-level unique validation: %v", err)
+	}
+}
+
 func TestCollectIndexesFieldLevel(t *testing.T) {
 	m := &ast.ModelDecl{
 		Name: "User",
